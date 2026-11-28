@@ -8,6 +8,10 @@ The application combines a local or network-based **software archive** (e.g., on
 
 ---
 
+![Benutzeroberfläche von SoftwareKatalogApp](https://raw.githubusercontent.com/RaptorXilef/SoftwareKatalogApp/refs/heads/main/docs/images/GUI-20261128.png)
+
+---
+
 ## Highlights at a Glance
 
 - **Centralized Update Management:** Detects updates from your own archive, Windows package managers, GitHub Releases, and websites, processing them via a strictly sequential **update queue** (with drag-and-drop prioritization and cancellation support).
