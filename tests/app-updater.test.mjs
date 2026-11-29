@@ -294,7 +294,8 @@ describe('app-update-logic: formatInstallModeInfo, normalizeArch & PowerShell-Sk
     });
     assert.match(allUsersPs, /OutputEncoding = \[System\.Text\.Encoding\]::UTF8/);
     assert.match(allUsersPs, /Wait-Process -Id 4321/);
-    assert.match(allUsersPs, /'\/allusers', '\/S'/);
+    assert.match(allUsersPs, /\/allusers \/S/);
+    assert.match(allUsersPs, /\/D=\$installDir/);
     assert.match(allUsersPs, /-Verb RunAs/);
 
     const perUserPs = buildUpdatePowerShellScript({
@@ -305,7 +306,8 @@ describe('app-update-logic: formatInstallModeInfo, normalizeArch & PowerShell-Sk
       appFolder: 'C:\\Users\\Max\\AppData\\Local\\Programs\\Software Katalog',
       pid: 1234,
     });
-    assert.match(perUserPs, /'\/currentuser', '\/S'/);
+    assert.match(perUserPs, /\/currentuser \/S/);
+    assert.match(perUserPs, /\/D=\$installDir/);
     assert.doesNotMatch(perUserPs, /-Verb RunAs/);
 
     const portablePs = buildUpdatePowerShellScript({

@@ -71,6 +71,10 @@ export async function checkAppUpdate() {
   }
 }
 
+/**
+ * @param {string} updateScriptPath
+ * @returns {Promise<void>}
+ */
 function launchDetachedPowerShellUpdater(updateScriptPath) {
   if (process.platform === 'win32') {
     // Ueber cmd start /min vollstaendig aus dem Electron-Prozessbaum loesen, damit app.quit() den Updater nie beendet
@@ -105,7 +109,7 @@ function launchDetachedPowerShellUpdater(updateScriptPath) {
       const done = () => {
         if (finished) return;
         finished = true;
-        resolve();
+        resolve(undefined);
       };
       launcher.once('exit', done);
       launcher.once('error', done);
