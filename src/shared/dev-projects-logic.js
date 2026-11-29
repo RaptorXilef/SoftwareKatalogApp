@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { isValidCargoCrateName } from './cargo-parser.js';
 import { extractComposerJson, isValidComposerPackageName } from './composer-parser.js';
 import { isValidDotnetToolId } from './dotnet-parser.js';
@@ -7,6 +6,72 @@ import { isValidPythonPackageName, normalizePythonPackageName } from './python-p
 import { isValidVcpkgPortName } from './vcpkg-parser.js';
 import { compareVersions } from './version.js';
 import { cleanCliLines } from './winget-parser.js';
+
+function normalizeCrossPlatformPath(rawPath) {
+  const value = String(rawPath || '');
+  if (!value) return '.';
+
+  const isWinStyle = value.includes('\\') || /^[A-Za-z]:/.test(value) || value.startsWith('//');
+  const sep = isWinStyle ? '\\' : '/';
+  const unified = isWinStyle ? value.replace(/\//g, '\\') : value;
+
+  let root = '';
+  let rest = unified;
+
+  if (isWinStyle) {
+    if (unified.startsWith('\\\\')) {
+      const uncMatch = unified.match(/^\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/);
+      if (uncMatch) {
+        root = `\\\\${uncMatch[1]}\\${uncMatch[2]}\\`;
+        rest = uncMatch[3] || '';
+      } else {
+        root = '\\\\';
+        rest = unified.replace(/^\\+/, '');
+      }
+    } else if (/^[A-Za-z]:/.test(unified)) {
+      const drive = unified.slice(0, 2);
+      if (unified[2] === '\\') {
+        root = `${drive}\\`;
+        rest = unified.slice(3);
+      } else {
+        root = drive;
+        rest = unified.slice(2);
+      }
+    } else if (unified.startsWith('\\')) {
+      root = '\\';
+      rest = unified.replace(/^\\+/, '');
+    }
+  } else if (unified.startsWith('/')) {
+    root = '/';
+    rest = unified.replace(/^\/+/, '');
+  }
+
+  const isAbsolute = root.endsWith(sep);
+  const stack = [];
+  for (const part of rest.split(sep)) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop();
+      } else if (!isAbsolute) {
+        stack.push('..');
+      }
+    } else {
+      stack.push(part);
+    }
+  }
+
+  const joined = stack.join(sep);
+  if (!root && !joined) return '.';
+  return `${root}${joined}`;
+}
+
+function getPathBasename(filePath) {
+  const trimmed = String(filePath || '').replace(/[\\/]+$/, '');
+  if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) return '';
+  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+}
 
 export const SUPPORTED_DEV_MANAGERS = Object.freeze([
   'npm',
@@ -42,7 +107,7 @@ function normalizeProjectPath(rawPath) {
   if (typeof rawPath !== 'string') return '';
   const cleaned = rawPath.replace(/[\r\n\0]/g, '').trim();
   if (!cleaned) return '';
-  const normalized = path.normalize(cleaned);
+  const normalized = normalizeCrossPlatformPath(cleaned);
   if (/^[A-Za-z]:[\\/]?$/.test(normalized)) {
     return `${normalized[0].toUpperCase()}:\\`;
   }
@@ -88,7 +153,7 @@ export function validateDevProjectInput(input = {}) {
   }
 
   const rawName = typeof input?.name === 'string' ? input.name.replace(/[\r\n\0]/g, '').trim() : '';
-  const fallbackName = path.basename(normalizedPath) || normalizedPath;
+  const fallbackName = getPathBasename(normalizedPath) || normalizedPath;
   const name = rawName || fallbackName;
   const icon = typeof input?.icon === 'string' ? input.icon.replace(/[\r\n\0]/g, '').trim() : '';
   const notes = typeof input?.notes === 'string' ? input.notes.replace(/\0/g, '').trim() : '';
@@ -112,7 +177,7 @@ export function normalizeDevProjectRecord(raw, { now = Date.now(), fallbackId = 
   const src = raw && typeof raw === 'object' ? raw : {};
   const id = String(src.id || fallbackId || '').trim();
   const projectPath = normalizeProjectPath(src.path);
-  const fallbackName = projectPath ? path.basename(projectPath) || projectPath : 'Projekt';
+  const fallbackName = projectPath ? getPathBasename(projectPath) || projectPath : 'Projekt';
   const name =
     typeof src.name === 'string' && src.name.trim() ? src.name.replace(/[\r\n\0]/g, '').trim() : fallbackName;
   const icon = typeof src.icon === 'string' ? src.icon.replace(/[\r\n\0]/g, '').trim() : '';

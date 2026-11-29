@@ -1,6 +1,55 @@
-import path from 'node:path';
 import { normalizeProviderVersion } from './provider-lifecycle-logic.js';
 import { cleanCliLines } from './winget-parser.js';
+
+function normalizeWin32Path(rawPath) {
+  const value = String(rawPath || '').replace(/\//g, '\\');
+  if (!value) return '.';
+
+  let root = '';
+  let rest = value;
+
+  if (value.startsWith('\\\\')) {
+    const uncMatch = value.match(/^\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/);
+    if (uncMatch) {
+      root = `\\\\${uncMatch[1]}\\${uncMatch[2]}\\`;
+      rest = uncMatch[3] || '';
+    } else {
+      root = '\\\\';
+      rest = value.replace(/^\\+/, '');
+    }
+  } else if (/^[A-Za-z]:/.test(value)) {
+    const drive = value.slice(0, 2);
+    if (value[2] === '\\') {
+      root = `${drive}\\`;
+      rest = value.slice(3);
+    } else {
+      root = drive;
+      rest = value.slice(2);
+    }
+  } else if (value.startsWith('\\')) {
+    root = '\\';
+    rest = value.replace(/^\\+/, '');
+  }
+
+  const isAbsolute = root.endsWith('\\');
+  const stack = [];
+  for (const part of rest.split('\\')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop();
+      } else if (!isAbsolute) {
+        stack.push('..');
+      }
+    } else {
+      stack.push(part);
+    }
+  }
+
+  const joined = stack.join('\\');
+  if (!root && !joined) return '.';
+  return `${root}${joined}`;
+}
 
 const VCPKG_PORT_SPEC_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9._,-]+\])?(?::[A-Za-z0-9._-]+)?$/;
 
@@ -255,7 +304,7 @@ export function isSafeVcpkgUninstallDir(dirPath) {
   const trimmed = dirPath.trim();
   if (!trimmed) return false;
 
-  const normalized = path.win32.normalize(trimmed).replace(/[\\/]+$/, '');
+  const normalized = normalizeWin32Path(trimmed).replace(/[\\/]+$/, '');
   const lower = normalized.toLowerCase();
 
   // Laufwerkswurzeln, Windows-, Programme-, Benutzer- und AppData-Wurzeln strikt sperren
