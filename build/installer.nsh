@@ -97,9 +97,9 @@
     WriteRegStr HKCU "Software\SoftwareKatalog" "CreateDesktopShortcut" "$CreateDesktopShortcut"
     WriteRegStr HKCU "Software\SoftwareKatalog" "CreateStartMenuShortcut" "$CreateStartMenuShortcut"
 
-    ; AppUserModelId explizit auf das eigene Icon binden (verhindert Electron-Default-Icon in der Taskleiste)
-    WriteRegStr HKCU "Software\Classes\AppUserModelId\${APP_ID}" "DisplayName" "${SHORTCUT_NAME}"
-    WriteRegStr HKCU "Software\Classes\AppUserModelId\${APP_ID}" "IconUri" "$INSTDIR\resources\icon.ico"
+    ; AppUserModelId explizit auf Name & Icon binden
+    WriteRegStr SHCTX "Software\Classes\AppUserModelId\${APP_ID}" "DisplayName" "${SHORTCUT_NAME}"
+    WriteRegStr SHCTX "Software\Classes\AppUserModelId\${APP_ID}" "IconUri" "$INSTDIR\resources\icon.ico"
 
     SetOutPath "$INSTDIR"
 
@@ -119,6 +119,7 @@
       Delete "$DESKTOP\${SHORTCUT_NAME}.lnk"
     ${EndIf}
 
+    System::Call 'shell32::SHChangeNotify(i 0x00001000, i 0x0005, t "$SMPROGRAMS", p 0)'
     System::Call "shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)"
   !macroend
 !endif
@@ -128,8 +129,18 @@
   Delete "$SMPROGRAMS\${SHORTCUT_NAME}.lnk"
   WinShell::UninstShortcut "$DESKTOP\${SHORTCUT_NAME}.lnk"
   Delete "$DESKTOP\${SHORTCUT_NAME}.lnk"
+
+  ; Temporaere Laufzeitdaten und lokalen Icon-Cache entfernen (Nutzerdaten in %APPDATA%\SoftwareKatalog bleiben erhalten)
+  RMDir /r "$TEMP\SoftwareKatalog_Data"
+  RMDir /r "$LOCALAPPDATA\SoftwareKatalog\icon-cache"
+  RMDir "$LOCALAPPDATA\SoftwareKatalog"
+
+  DeleteRegKey SHCTX "Software\Classes\AppUserModelId\${APP_ID}"
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\${APP_ID}"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\${APP_ID}"
   DeleteRegValue HKCU "Software\SoftwareKatalog" "CreateDesktopShortcut"
   DeleteRegValue HKCU "Software\SoftwareKatalog" "CreateStartMenuShortcut"
+
+  System::Call 'shell32::SHChangeNotify(i 0x00001000, i 0x0005, t "$SMPROGRAMS", p 0)'
   System::Call "shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)"
 !macroend
