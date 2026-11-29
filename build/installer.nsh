@@ -30,67 +30,67 @@
     ${EndIf}
   !macroend
 
-  Function ShortcutsPageCreate
-    ${If} $LANGUAGE == 1031
-      !insertmacro MUI_HEADER_TEXT "Verknüpfungen auswählen" "Lege fest, welche Verknüpfungen für ${SHORTCUT_NAME} erstellt werden sollen."
-    ${Else}
-      !insertmacro MUI_HEADER_TEXT "Select Shortcuts" "Choose which shortcuts should be created for ${SHORTCUT_NAME}."
-    ${EndIf}
-
-    nsDialogs::Create 1018
-    Pop $ShortcutDialog
-
-    ${If} $ShortcutDialog == error
-      Abort
-    ${EndIf}
-
-    ${If} $LANGUAGE == 1031
-      ${NSD_CreateLabel} 0 0 100% 24u "Wähle die gewünschten Verknüpfungen aus:"
-      Pop $0
-      ${NSD_CreateCheckbox} 0 32u 100% 14u "Desktop-Verknüpfung erstellen"
-      Pop $CheckboxDesktop
-      ${NSD_CreateCheckbox} 0 54u 100% 14u "Startmenü-Verknüpfung erstellen"
-      Pop $CheckboxStartMenu
-    ${Else}
-      ${NSD_CreateLabel} 0 0 100% 24u "Select the shortcuts you want to create:"
-      Pop $0
-      ${NSD_CreateCheckbox} 0 32u 100% 14u "Create Desktop shortcut"
-      Pop $CheckboxDesktop
-      ${NSD_CreateCheckbox} 0 54u 100% 14u "Create Start Menu shortcut"
-      Pop $CheckboxStartMenu
-    ${EndIf}
-
-    ${If} $CreateDesktopShortcut == "1"
-      ${NSD_Check} $CheckboxDesktop
-    ${EndIf}
-
-    ${If} $CreateStartMenuShortcut == "1"
-      ${NSD_Check} $CheckboxStartMenu
-    ${EndIf}
-
-    nsDialogs::Show
-  FunctionEnd
-
-  Function ShortcutsPageLeave
-    ${NSD_GetState} $CheckboxDesktop $0
-
-    ${If} $0 == ${BST_CHECKED}
-      StrCpy $CreateDesktopShortcut "1"
-    ${Else}
-      StrCpy $CreateDesktopShortcut "0"
-    ${EndIf}
-
-    ${NSD_GetState} $CheckboxStartMenu $0
-
-    ${If} $0 == ${BST_CHECKED}
-      StrCpy $CreateStartMenuShortcut "1"
-    ${Else}
-      StrCpy $CreateStartMenuShortcut "0"
-    ${EndIf}
-  FunctionEnd
-
   !macro customPageAfterChangeDir
     Page custom ShortcutsPageCreate ShortcutsPageLeave
+
+    Function ShortcutsPageCreate
+      ${If} $LANGUAGE == 1031
+        !insertmacro MUI_HEADER_TEXT "Verknüpfungen auswählen" "Lege fest, welche Verknüpfungen für ${SHORTCUT_NAME} erstellt werden sollen."
+      ${Else}
+        !insertmacro MUI_HEADER_TEXT "Select Shortcuts" "Choose which shortcuts should be created for ${SHORTCUT_NAME}."
+      ${EndIf}
+
+      nsDialogs::Create 1018
+      Pop $ShortcutDialog
+
+      ${If} $ShortcutDialog == error
+        Abort
+      ${EndIf}
+
+      ${If} $LANGUAGE == 1031
+        ${NSD_CreateLabel} 0 0 100% 24u "Wähle die gewünschten Verknüpfungen aus:"
+        Pop $0
+        ${NSD_CreateCheckbox} 0 32u 100% 14u "Desktop-Verknüpfung erstellen"
+        Pop $CheckboxDesktop
+        ${NSD_CreateCheckbox} 0 54u 100% 14u "Startmenü-Verknüpfung erstellen"
+        Pop $CheckboxStartMenu
+      ${Else}
+        ${NSD_CreateLabel} 0 0 100% 24u "Select the shortcuts you want to create:"
+        Pop $0
+        ${NSD_CreateCheckbox} 0 32u 100% 14u "Create Desktop shortcut"
+        Pop $CheckboxDesktop
+        ${NSD_CreateCheckbox} 0 54u 100% 14u "Create Start Menu shortcut"
+        Pop $CheckboxStartMenu
+      ${EndIf}
+
+      ${If} $CreateDesktopShortcut == "1"
+        ${NSD_Check} $CheckboxDesktop
+      ${EndIf}
+
+      ${If} $CreateStartMenuShortcut == "1"
+        ${NSD_Check} $CheckboxStartMenu
+      ${EndIf}
+
+      nsDialogs::Show
+    FunctionEnd
+
+    Function ShortcutsPageLeave
+      ${NSD_GetState} $CheckboxDesktop $0
+
+      ${If} $0 == ${BST_CHECKED}
+        StrCpy $CreateDesktopShortcut "1"
+      ${Else}
+        StrCpy $CreateDesktopShortcut "0"
+      ${EndIf}
+
+      ${NSD_GetState} $CheckboxStartMenu $0
+
+      ${If} $0 == ${BST_CHECKED}
+        StrCpy $CreateStartMenuShortcut "1"
+      ${Else}
+        StrCpy $CreateStartMenuShortcut "0"
+      ${EndIf}
+    FunctionEnd
   !macroend
 
   !macro customInstall
