@@ -27,6 +27,9 @@ const STATE_KEYS = [
   'lastKnownAppUpdate',
 ];
 
+const DATA_BACKUP_DIRNAME = 'data-backup';
+const DATA_BACKUP_FILES = ['config.json', 'bundles.json', 'ignored-updates.json', 'admin-policy.json', 'catalog.json'];
+
 const DEFAULT_CONFIG = {
   archivePaths: ['../software'],
   targetPath: '../software',
@@ -69,6 +72,7 @@ const DEFAULT_STATE = {
 
 let migrationChecked = false;
 let userStateMigrationChecked = false;
+let dataBackupChecked = false;
 /** @type {{ installKind: 'installed' | 'portable-exe' | 'portable-dir', isAllUsersInstall: boolean, arch: 'x64' | 'ia32' | 'arm64', isPackaged: boolean, platform: string } | null} */
 let cachedInstallInfo = null;
 /** @type {string | null} */
@@ -216,6 +220,105 @@ export function getUserDataFolder() {
 }
 
 /**
+ * Kopiert Dateien aus einem Verzeichnis (inkl. locales/-Unterordner) sicher in ein Zielverzeichnis.
+ * @param {string} srcDir
+ * @param {string} destDir
+ * @param {{ overwrite?: boolean }} [options]
+ */
+function copyDirectorySafe(srcDir, destDir, { overwrite = true } = {}) {
+  if (!fs.existsSync(srcDir)) return;
+  try {
+    if (!fs.existsSync(destDir)) {
+      fs.mkdirSync(destDir, { recursive: true });
+    }
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      if (entry.name.endsWith('.tmp') || entry.name.startsWith('.sk-write-test-')) continue;
+      const srcPath = path.join(srcDir, entry.name);
+      const destPath = path.join(destDir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'icon-cache') continue;
+        copyDirectorySafe(srcPath, destPath, { overwrite });
+      } else if (entry.isFile()) {
+        if (!overwrite && fs.existsSync(destPath)) continue;
+        try {
+          fs.copyFileSync(srcPath, destPath);
+        } catch {
+          // Einzelne gesperrte Datei nicht fatal machen
+        }
+      }
+    }
+  } catch {
+    // Backup-/Restore-Fehler duerfen Start/Speichern nicht blockieren
+  }
+}
+
+function getUserDataBackupFolder() {
+  return path.join(getUserDataFolder(), DATA_BACKUP_DIRNAME);
+}
+
+function shouldUseInstalledDataBackup(dataDir) {
+  if (getInstallInfo().installKind !== 'installed') return false;
+  const backupDir = getUserDataBackupFolder();
+  return path.resolve(dataDir) !== path.resolve(backupDir);
+}
+
+/**
+ * Spiegelt Einstellungen und zentrale data/-Dateien der installierten App automatisch
+ * in %APPDATA%\SoftwareKatalog\data-backup, damit eine Neuinstallation sie wiederherstellen kann.
+ * @param {string} dataDir
+ * @param {{ configJson?: string | null }} [options]
+ */
+function syncInstalledDataBackup(dataDir, { configJson = null } = {}) {
+  if (!shouldUseInstalledDataBackup(dataDir)) return;
+  const backupDir = getUserDataBackupFolder();
+  try {
+    if (!fs.existsSync(backupDir)) {
+      fs.mkdirSync(backupDir, { recursive: true });
+    }
+    if (typeof configJson === 'string') {
+      fs.writeFileSync(path.join(backupDir, 'config.json'), configJson, 'utf-8');
+    }
+    for (const fileName of DATA_BACKUP_FILES) {
+      if (fileName === 'config.json' && typeof configJson === 'string') continue;
+      const srcPath = path.join(dataDir, fileName);
+      if (!fs.existsSync(srcPath)) continue;
+      try {
+        fs.copyFileSync(srcPath, path.join(backupDir, fileName));
+      } catch {
+        // Ignorieren
+      }
+    }
+    const localesSrc = path.join(dataDir, 'locales');
+    if (fs.existsSync(localesSrc)) {
+      copyDirectorySafe(localesSrc, path.join(backupDir, 'locales'), { overwrite: true });
+    }
+  } catch {
+    // Backup-Fehler nicht fatal machen
+  }
+}
+
+/**
+ * Stellt bei einer Neuinstallation (data/config.json fehlt noch, aber %APPDATA%\SoftwareKatalog\data-backup existiert)
+ * die gesicherten Einstellungen automatisch wieder her; ansonsten wird das Backup initial synchronisiert.
+ * @param {string} dataDir
+ */
+function ensureInstalledDataBackupSyncedOrRestored(dataDir) {
+  if (dataBackupChecked) return;
+  dataBackupChecked = true;
+  if (!shouldUseInstalledDataBackup(dataDir)) return;
+
+  const configPath = path.join(dataDir, 'config.json');
+  const backupDir = getUserDataBackupFolder();
+  const backupConfigPath = path.join(backupDir, 'config.json');
+
+  if (!fs.existsSync(configPath) && fs.existsSync(backupConfigPath)) {
+    copyDirectorySafe(backupDir, dataDir, { overwrite: false });
+  } else if (fs.existsSync(configPath)) {
+    syncInstalledDataBackup(dataDir);
+  }
+}
+
+/**
  * Migriert eine einzelne Datei einmalig aus einem Legacy-Ordner in den persistenten User-Ordner,
  * falls sie im Ziel noch nicht existiert.
  * @param {string} fileName
@@ -316,6 +419,7 @@ export function getConfig() {
     migrateLegacyFiles(appFolder, dataDir);
   }
   ensureUserStateMigrated();
+  ensureInstalledDataBackupSyncedOrRestored(dataDir);
 
   const configPath = path.join(dataDir, 'config.json');
   const statePath = path.join(getUserDataFolder(), 'state.json');
@@ -335,7 +439,9 @@ export function getConfig() {
     }
   } else {
     try {
-      fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf-8');
+      const serialized = JSON.stringify(config, null, 2);
+      fs.writeFileSync(configPath, serialized, 'utf-8');
+      syncInstalledDataBackup(dataDir, { configJson: serialized });
     } catch (e) {
       console.error('Fehler beim Erstellen der data/config.json:', e);
     }
@@ -480,8 +586,10 @@ export function saveConfig(newSettings) {
     }
   }
 
-  fs.writeFileSync(configPath, JSON.stringify(newConfig, null, 2), 'utf-8');
+  const serializedConfig = JSON.stringify(newConfig, null, 2);
+  fs.writeFileSync(configPath, serializedConfig, 'utf-8');
   fs.writeFileSync(statePath, JSON.stringify(newState, null, 2), 'utf-8');
+  syncInstalledDataBackup(dataDir, { configJson: serializedConfig });
 }
 
 function isPathInsideBase(targetPath, baseDir) {
