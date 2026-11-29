@@ -4,7 +4,12 @@ import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createConfigSourceManager, getPrimaryCustomRegistryUrl } from './config-sources-helper.js';
 import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';
-import { checkNpmRegistryUpdates, searchNpmRegistry, showNpmRegistryPackage } from './npm-registry-client.js';
+import {
+  checkNpmRegistryUpdates,
+  listNpmRegistryVersions,
+  searchNpmRegistry,
+  showNpmRegistryPackage,
+} from './npm-registry-client.js';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 20 * 60 * 1000;
@@ -144,7 +149,6 @@ export const pnpmProvider = {
   },
 
   async listVersions(packageId, { forceRefresh = false, signal = null } = {}) {
-    const { listNpmRegistryVersions } = await import('./npm-registry-client.js');
     return listNpmRegistryVersions(packageId, {
       registryUrl: getPrimaryCustomRegistryUrl('pnpm'),
       forceRefresh,

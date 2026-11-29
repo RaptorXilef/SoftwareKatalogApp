@@ -9,7 +9,7 @@ import {
   getPrimaryCustomRegistryUrl,
 } from './config-sources-helper.js';
 import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';
-import { checkPyPiUpdates, searchPyPiPackages, showPyPiPackage } from './pypi-client.js';
+import { checkPyPiUpdates, listPyPiPackageVersions, searchPyPiPackages, showPyPiPackage } from './pypi-client.js';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 20 * 60 * 1000;
@@ -133,7 +133,6 @@ export const uvProvider = {
   },
 
   async listVersions(packageId, { forceRefresh = false, signal = null } = {}) {
-    const { listPyPiPackageVersions } = await import('./pypi-client.js');
     return listPyPiPackageVersions(packageId, {
       indexUrl: getPrimaryCustomRegistryUrl('uv'),
       forceRefresh,

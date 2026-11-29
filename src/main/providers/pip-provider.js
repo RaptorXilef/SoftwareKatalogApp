@@ -14,7 +14,7 @@ import {
   getPrimaryCustomRegistryUrl,
 } from './config-sources-helper.js';
 import { createWingetBootstrapRunner } from './manager-bootstrap.js';
-import { searchPyPiPackages, showPyPiPackage } from './pypi-client.js';
+import { listPyPiPackageVersions, searchPyPiPackages, showPyPiPackage } from './pypi-client.js';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 20 * 60 * 1000;
@@ -239,7 +239,6 @@ export const pipProvider = {
   },
 
   async listVersions(packageId, { forceRefresh = false, signal = null } = {}) {
-    const { listPyPiPackageVersions } = await import('./pypi-client.js');
     return listPyPiPackageVersions(packageId, {
       indexUrl: getPrimaryCustomRegistryUrl('pip'),
       forceRefresh,
