@@ -18,7 +18,14 @@ import {
 } from '../shared/provider-lifecycle-logic.js';
 import { DEFAULT_SORT_MODES, normalizeDefaultSortModes, normalizeStartTab } from '../shared/unified-packages.js';
 
-const STATE_KEYS = ['lastUpdateCheck', 'favorites', 'installedVersions', 'notifiedUpdateVersions', 'scanOnStartup'];
+const STATE_KEYS = [
+  'lastUpdateCheck',
+  'favorites',
+  'installedVersions',
+  'notifiedUpdateVersions',
+  'scanOnStartup',
+  'lastKnownAppUpdate',
+];
 
 const DEFAULT_CONFIG = {
   archivePaths: ['../software'],
@@ -57,6 +64,7 @@ const DEFAULT_STATE = {
   installedVersions: {},
   notifiedUpdateVersions: {},
   scanOnStartup: true,
+  lastKnownAppUpdate: null,
 };
 
 let migrationChecked = false;

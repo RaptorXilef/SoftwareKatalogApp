@@ -209,12 +209,20 @@ function applyWindowTaskbarIcon(win, windowIcon, iconPath) {
   if (windowIcon && !windowIcon.isEmpty()) {
     win.setIcon(windowIcon);
   }
-  if (process.platform === 'win32' && iconPath) {
+  if (process.platform === 'win32') {
+    const effectiveIconPath = app.isPackaged ? process.execPath : iconPath;
+    if (!effectiveIconPath) return;
     try {
       win.setAppDetails({
         appId: APP_USER_MODEL_ID,
-        appIconPath: iconPath,
+        appIconPath: effectiveIconPath,
         appIconIndex: 0,
+        ...(app.isPackaged
+          ? {
+              relaunchCommand: `"${process.execPath}"`,
+              relaunchDisplayName: 'Software Katalog',
+            }
+          : {}),
       });
     } catch {
       // Ignorieren, falls Windows-Shell-Properties nicht verfuegbar sind

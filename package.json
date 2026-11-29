@@ -120,9 +120,10 @@
       "perMachine": false,
       "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": false,
       "shortcutName": "Software Katalog",
+      "include": "build/installer.nsh",
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true
     },

@@ -9,7 +9,12 @@
     "title": "Software Catalog",
     "byAuthor": "by (c) Felix Maywald",
     "updatePill": "App Update v{version}",
-    "loadFailed": "Could not load catalog: {error}"
+    "loadFailed": "Could not load catalog: {error}",
+    "updateBannerTitle": "New App Update available: v{version}",
+    "updateBannerDesc": "Installed: v{current} - click Update now to install automatically.",
+    "updateBannerNowBtn": "Update now",
+    "updateBannerGithubBtn": "View on GitHub",
+    "updateBannerDismissTitle": "Dismiss update notice"
   },
   "common": {
     "all": "All",

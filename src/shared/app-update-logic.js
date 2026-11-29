@@ -423,32 +423,67 @@ export function buildUpdatePowerShellScript({
   const safeExecPath = escapePsSingleQuoted(execPath);
   const safePortableTarget = escapePsSingleQuoted(portableExecutableFile || execPath);
   const safeAppFolder = escapePsSingleQuoted(appFolder);
+  const tempDir = dirnameWin(tempFilePath);
+  const safeLogPath = escapePsSingleQuoted(joinSegments('win32', tempDir, 'sk_update.log'));
   const cleanPid = Number.isFinite(pid) && pid > 0 ? Math.trunc(pid) : 0;
 
   const waitBlock = [
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
     '$OutputEncoding = [System.Text.Encoding]::UTF8',
+    `$logPath = '${safeLogPath}'`,
+    'function Write-UpdLog($msg) { try { Add-Content -LiteralPath $logPath -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] " + $msg) -Encoding UTF8 } catch {} }',
+    'Write-UpdLog "Updater gestartet."',
     cleanPid > 0 ? `Wait-Process -Id ${cleanPid} -Timeout 30 -ErrorAction SilentlyContinue` : '',
+    `$waitExecPath = '${safeExecPath}'`,
+    'if ($waitExecPath) {',
+    '  $exeBase = [System.IO.Path]::GetFileNameWithoutExtension($waitExecPath)',
+    '  for ($i = 0; $i -lt 20; $i++) {',
+    '    $procs = @(Get-Process -Name $exeBase -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -eq $waitExecPath } catch { $false } })',
+    '    if ($procs.Count -eq 0) { break }',
+    '    if ($i -ge 10) {',
+    '      foreach ($p in $procs) { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {} }',
+    '    }',
+    '    Start-Sleep -Milliseconds 500',
+    '  }',
+    '}',
     'Start-Sleep -Seconds 1',
   ]
     .filter(Boolean)
     .join('\n');
 
   if (installKind === 'installed') {
-    const scopeArg = isAllUsersInstall ? "'/allusers'" : "'/currentuser'";
+    const scopeFlag = isAllUsersInstall ? '/allusers' : '/currentuser';
     const elevPart = isAllUsersInstall ? ' -Verb RunAs' : '';
     return [
       waitBlock,
       `$installerPath = '${safeTempFile}'`,
       `$execPath = '${safeExecPath}'`,
-      `$argList = @(${scopeArg}, '/S')`,
+      '$installDir = if ($execPath) { Split-Path -Path $execPath -Parent } else { "" }',
+      `$argLine = if ($installDir) { "${scopeFlag} /S /D=$installDir" } else { "${scopeFlag} /S" }`,
+      '$keepInstaller = $false',
       'try {',
-      `  $proc = Start-Process -FilePath $installerPath -ArgumentList $argList${elevPart} -Wait -PassThru`,
-      '  if ($proc -and $proc.ExitCode -eq 0 -and $execPath -and (Test-Path -LiteralPath $execPath)) {',
+      '  Write-UpdLog "Starte Silent-Setup: $installerPath $argLine"',
+      `  $proc = Start-Process -FilePath $installerPath -ArgumentList $argLine${elevPart} -Wait -PassThru`,
+      '  $exitCode = if ($proc) { $proc.ExitCode } else { -1 }',
+      '  Write-UpdLog "Setup beendet mit ExitCode $exitCode"',
+      '  if ($exitCode -eq 0 -and $execPath -and (Test-Path -LiteralPath $execPath)) {',
+      '    Start-Sleep -Seconds 1',
       '    Start-Process -FilePath $execPath',
+      '  } elseif ($exitCode -ne 0 -and (Test-Path -LiteralPath $installerPath)) {',
+      '    Write-UpdLog "Silent-Setup fehlgeschlagen - starte interaktiven Fallback."',
+      '    $keepInstaller = $true',
+      '    Start-Process -FilePath $installerPath',
+      '  }',
+      '} catch {',
+      '  Write-UpdLog ("Fehler beim Update: " + $_.Exception.Message)',
+      '  if (Test-Path -LiteralPath $installerPath) {',
+      '    $keepInstaller = $true',
+      '    Start-Process -FilePath $installerPath',
       '  }',
       '} finally {',
-      '  Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue',
+      '  if (-not $keepInstaller) {',
+      '    Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue',
+      '  }',
       '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
       '}',
       '',
@@ -472,6 +507,8 @@ export function buildUpdatePowerShellScript({
       '  if (Test-Path -LiteralPath $targetExe) {',
       '    Start-Process -FilePath $targetExe',
       '  }',
+      '} catch {',
+      '  Write-UpdLog ("Fehler beim Portable-Update: " + $_.Exception.Message)',
       '} finally {',
       '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
       '}',
@@ -479,7 +516,6 @@ export function buildUpdatePowerShellScript({
     ].join('\n');
   }
 
-  const tempDir = dirnameWin(tempFilePath);
   const safeExtractPath = escapePsSingleQuoted(joinSegments('win32', tempDir, 'sk_update_extract'));
   const safeBackupDir = escapePsSingleQuoted(joinSegments('win32', tempDir, 'sk_update_backup'));
 
@@ -517,6 +553,8 @@ export function buildUpdatePowerShellScript({
     '    $exe = Get-ChildItem -LiteralPath $appPath -Filter "*.exe" | Where-Object { $_.Name -notlike "Uninstall*" } | Select-Object -First 1',
     '    if ($exe) { Start-Process -FilePath $exe.FullName }',
     '  }',
+    '} catch {',
+    '  Write-UpdLog ("Fehler beim ZIP-Update: " + $_.Exception.Message)',
     '} finally {',
     '  Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue',
     '  Remove-Item -LiteralPath $extractPath -Recurse -Force -ErrorAction SilentlyContinue',

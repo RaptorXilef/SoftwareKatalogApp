@@ -1,6 +1,7 @@
 import { buildBundleDraftFromInstalled } from '../shared/bundles-logic.js';
 import { buildIgnoreEntryFromPackage } from '../shared/ignore-logic.js';
 import { normalizeStartTab } from '../shared/unified-packages.js';
+import { compareVersions } from '../shared/version.js';
 import { initBundlesView, renderBundlesView } from './components/bundles-view.js';
 import {
   getPendingArchiveWebUpdateItems,
@@ -75,15 +76,92 @@ async function ensureProviderAvailabilityChecked() {
   }
 }
 
-function renderHeaderUpdateNotice() {
-  const notice = document.getElementById('headerUpdateNotice');
-  if (!notice) return;
-  if (!state.availableAppUpdateVersion) {
-    notice.innerHTML = '';
+function setAvailableAppUpdate(updateInfo) {
+  const latestVer = String(updateInfo?.latestVersion || '').trim();
+  if (!latestVer) {
+    state.availableAppUpdate = null;
+    state.availableAppUpdateVersion = null;
+    renderHeaderUpdateNotice();
     return;
   }
-  notice.innerHTML = `<button type="button" class="update-pill" id="btnHeaderAppUpdate">🎁 ${escapeHTML(t('app.updatePill', { version: state.availableAppUpdateVersion }))}</button>`;
-  document.getElementById('btnHeaderAppUpdate')?.addEventListener('click', () => openSettingsModal('updates'));
+  state.availableAppUpdate = {
+    latestVersion: latestVer,
+    currentVersion: updateInfo.currentVersion || state.appVersion || '',
+    releaseUrl: updateInfo.releaseUrl || '',
+    updateAssetUrl: updateInfo.updateAssetUrl || null,
+    installKind: updateInfo.installKind || 'portable-dir',
+    isPortable: Boolean(updateInfo.isPortable),
+  };
+  state.availableAppUpdateVersion = latestVer;
+  renderHeaderUpdateNotice();
+}
+
+function renderHeaderUpdateNotice() {
+  const notice = document.getElementById('headerUpdateNotice');
+  const bannerHost = document.getElementById('appUpdateBanner');
+  const upd = state.availableAppUpdate;
+  const isVisible = Boolean(upd?.latestVersion && state.dismissedAppUpdateVersion !== upd.latestVersion);
+
+  if (notice) {
+    if (!isVisible) {
+      notice.innerHTML = '';
+    } else {
+      notice.innerHTML = `<button type="button" class="update-pill" id="btnHeaderAppUpdate">🎁 ${escapeHTML(t('app.updatePill', { version: upd.latestVersion }))}</button>`;
+      document.getElementById('btnHeaderAppUpdate')?.addEventListener('click', () => openSettingsModal('updates'));
+    }
+  }
+
+  if (!bannerHost) return;
+  if (!isVisible) {
+    bannerHost.hidden = true;
+    bannerHost.innerHTML = '';
+    return;
+  }
+
+  const currentVer = upd.currentVersion || state.appVersion || '';
+  const primaryActionHtml = upd.updateAssetUrl
+    ? `<button type="button" class="btn btn-primary btn-xs" id="btnBannerInstallAppUpdate">⬆️ ${escapeHTML(t('app.updateBannerNowBtn'))}</button>`
+    : upd.releaseUrl
+      ? `<button type="button" class="btn btn-primary btn-xs" id="btnBannerOpenAppRelease">🎁 ${escapeHTML(t('app.updateBannerGithubBtn'))}</button>`
+      : '';
+
+  bannerHost.hidden = false;
+  bannerHost.innerHTML = `
+    <div class="app-update-banner" role="status" aria-live="polite">
+      <div class="app-update-banner-text">
+        <strong>🎁 ${escapeHTML(t('app.updateBannerTitle', { version: upd.latestVersion }))}</strong>
+        <span>${escapeHTML(t('app.updateBannerDesc', { current: currentVer }))}</span>
+      </div>
+      <div class="app-update-banner-actions">
+        ${primaryActionHtml}
+        <button type="button" class="btn btn-ghost btn-xs" id="btnBannerDismissAppUpdate" title="${escapeHTML(t('app.updateBannerDismissTitle'))}" aria-label="${escapeHTML(t('app.updateBannerDismissTitle'))}">✕</button>
+      </div>
+    </div>
+  `;
+
+  bannerHost.querySelector('#btnBannerInstallAppUpdate')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    if (btn instanceof HTMLButtonElement) btn.disabled = true;
+    showToast(t('settings.updates.downloadingBgToast'), { type: 'info' });
+    const targetKind = upd.installKind || (upd.isPortable ? 'portable-exe' : 'portable-dir');
+    const res = await window.electronAPI.installAppUpdate(upd.updateAssetUrl, targetKind);
+    if (!res?.success && !res?.canceled) {
+      if (btn instanceof HTMLButtonElement) btn.disabled = false;
+      showToast(t('settings.updates.updateFailedToast', { error: res?.error || t('common.unknownError') }), {
+        type: 'error',
+        duration: 6000,
+      });
+    }
+  });
+
+  bannerHost.querySelector('#btnBannerOpenAppRelease')?.addEventListener('click', () => {
+    if (upd.releaseUrl) window.electronAPI.openUrl(upd.releaseUrl);
+  });
+
+  bannerHost.querySelector('#btnBannerDismissAppUpdate')?.addEventListener('click', () => {
+    state.dismissedAppUpdateVersion = upd.latestVersion;
+    renderHeaderUpdateNotice();
+  });
 }
 
 function handleLanguageChanged() {
@@ -185,9 +263,15 @@ async function reloadUI({
   }
 }
 
-async function checkAppUpdateInBackground() {
+async function checkAppUpdateInBackground(currentVersion = '') {
   if (state.hasCheckedAppUpdate) return;
   state.hasCheckedAppUpdate = true;
+
+  // Zuletzt erkanntes App-Update aus state.json sofort einblenden (auch innerhalb des 24h-Intervalls)
+  const cachedUpd = state.settings.lastKnownAppUpdate;
+  if (cachedUpd?.latestVersion && currentVersion && compareVersions(cachedUpd.latestVersion, currentVersion, 0) > 0) {
+    setAvailableAppUpdate({ ...cachedUpd, currentVersion });
+  }
 
   const interval = state.settings.updateInterval ?? 24;
   if (interval === -1) return;
@@ -196,9 +280,12 @@ async function checkAppUpdateInBackground() {
   if (elapsed < interval * 60 * 60 * 1000) return;
 
   const res = await window.electronAPI.checkAppUpdate();
-  if (res && !res.error && res.updateAvailable) {
-    state.availableAppUpdateVersion = res.latestVersion;
-    renderHeaderUpdateNotice();
+  if (res && !res.error) {
+    if (res.updateAvailable) {
+      setAvailableAppUpdate(res);
+    } else {
+      setAvailableAppUpdate(null);
+    }
   }
 }
 
@@ -1192,8 +1279,11 @@ async function bootstrap() {
     }
 
     const info = await window.electronAPI.getAppInfo();
+    state.appVersion = info.version || '';
     const verEl = document.getElementById('appVersion');
     if (verEl) verEl.textContent = `(v${info.version})`;
+
+    window.addEventListener('sk-app-update-changed', () => renderHeaderUpdateNotice());
 
     if (typeof window.electronAPI?.onInstalledScanProgress === 'function') {
       window.electronAPI.onInstalledScanProgress((progress) => {
@@ -1215,7 +1305,7 @@ async function bootstrap() {
     }
 
     await reloadUI({ preserveScroll: false, applyStartTab: true });
-    checkAppUpdateInBackground();
+    checkAppUpdateInBackground(info.version || '');
 
     if (state.settings.scanOnStartup !== false) {
       void (async () => {

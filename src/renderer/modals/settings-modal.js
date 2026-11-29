@@ -2004,12 +2004,37 @@ export async function renderSettingsModal(initialTab = 'general') {
         liveBox.textContent = t('settings.updates.statusFailed');
         if (manual) showToast(t('settings.updates.statusFailedToast'), { type: 'error' });
       } else if (res?.updateAvailable && res.updateAssetUrl) {
+        state.availableAppUpdate = {
+          latestVersion: res.latestVersion,
+          currentVersion: res.currentVersion || info.version || '',
+          releaseUrl: res.releaseUrl || '',
+          updateAssetUrl: res.updateAssetUrl,
+          installKind: res.installKind || info.installKind || 'portable-dir',
+          isPortable: Boolean(res.isPortable),
+        };
+        state.availableAppUpdateVersion = res.latestVersion;
+        state.dismissedAppUpdateVersion = null;
+        window.dispatchEvent(new CustomEvent('sk-app-update-changed'));
         liveBox.innerHTML = `<button type="button" class="btn btn-local btn-xs" data-install-app-url="${escapeHTML(res.updateAssetUrl)}" data-install-kind="${escapeHTML(res.installKind || info.installKind || 'portable-dir')}" data-portable="${res.isPortable}">⬆️ ${escapeHTML(t('settings.updates.updateBtn', { version: res.latestVersion }))}</button>`;
         if (manual) showToast(t('settings.updates.updateToast', { version: res.latestVersion }), { type: 'info' });
       } else if (res?.updateAvailable) {
+        state.availableAppUpdate = {
+          latestVersion: res.latestVersion,
+          currentVersion: res.currentVersion || info.version || '',
+          releaseUrl: res.releaseUrl || '',
+          updateAssetUrl: null,
+          installKind: res.installKind || info.installKind || 'portable-dir',
+          isPortable: Boolean(res.isPortable),
+        };
+        state.availableAppUpdateVersion = res.latestVersion;
+        state.dismissedAppUpdateVersion = null;
+        window.dispatchEvent(new CustomEvent('sk-app-update-changed'));
         liveBox.innerHTML = `<button type="button" class="btn btn-local btn-xs" data-open-release="${escapeHTML(res.releaseUrl)}">🎁 ${escapeHTML(t('settings.updates.githubBtn', { version: res.latestVersion }))}</button>`;
         if (manual) showToast(t('settings.updates.githubToast', { version: res.latestVersion }), { type: 'info' });
       } else {
+        state.availableAppUpdate = null;
+        state.availableAppUpdateVersion = null;
+        window.dispatchEvent(new CustomEvent('sk-app-update-changed'));
         liveBox.innerHTML = `<span class="text-ok">✓ ${escapeHTML(t('settings.updates.statusUpToDate'))}</span>`;
         if (manual) showToast(t('settings.updates.upToDateToast'), { type: 'success' });
       }

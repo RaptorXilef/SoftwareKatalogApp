@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import { buildUpdatePowerShellScript, selectReleaseAsset } from '../shared/app-update-logic.js';
+import { compareVersions } from '../shared/version.js';
 import { getAppFolder, getInstallInfo, saveConfig } from './config.js';
 import { createJob } from './jobs.js';
 
@@ -31,16 +32,17 @@ export async function checkAppUpdate() {
     if (!response.ok) return { error: `GitHub API Fehler: ${response.statusText}` };
 
     const data = await response.json();
-    const latestVersion = String(data.tag_name || '').replace(/^v/, '');
-    saveConfig({ lastUpdateCheck: Date.now() });
-
+    const latestVersion = String(data.tag_name || '')
+      .replace(/^v/i, '')
+      .trim();
+    const updateAvailable = Boolean(latestVersion && compareVersions(latestVersion, currentVersion, 0) > 0);
     const selected = selectReleaseAsset(data.assets, { installKind, arch, platform });
 
-    return {
-      updateAvailable: currentVersion !== latestVersion,
+    const payload = {
+      updateAvailable,
       latestVersion,
       currentVersion,
-      releaseUrl: data.html_url,
+      releaseUrl: data.html_url || '',
       updateAssetUrl: selected?.url || null,
       updateAssetName: selected?.name || null,
       installKind,
@@ -48,9 +50,91 @@ export async function checkAppUpdate() {
       isAllUsersInstall,
       isPortable: installKind === 'portable-exe',
     };
+
+    saveConfig({
+      lastUpdateCheck: Date.now(),
+      lastKnownAppUpdate: updateAvailable
+        ? {
+            latestVersion,
+            releaseUrl: payload.releaseUrl,
+            updateAssetUrl: payload.updateAssetUrl,
+            installKind,
+            isPortable: payload.isPortable,
+            checkedAt: Date.now(),
+          }
+        : null,
+    });
+
+    return payload;
   } catch (e) {
     return { error: e.message };
   }
+}
+
+function launchDetachedPowerShellUpdater(updateScriptPath) {
+  if (process.platform === 'win32') {
+    // Ueber cmd start /min vollstaendig aus dem Electron-Prozessbaum loesen, damit app.quit() den Updater nie beendet
+    return new Promise((resolve) => {
+      const launcher = spawn(
+        'cmd.exe',
+        [
+          '/d',
+          '/c',
+          'start',
+          '""',
+          '/min',
+          'powershell.exe',
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-WindowStyle',
+          'Hidden',
+          '-File',
+          updateScriptPath,
+        ],
+        {
+          detached: true,
+          stdio: 'ignore',
+          shell: false,
+          windowsHide: true,
+        }
+      );
+
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        resolve();
+      };
+      launcher.once('exit', done);
+      launcher.once('error', done);
+      launcher.unref();
+      setTimeout(done, 1000);
+    });
+  }
+
+  const child = spawn(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-WindowStyle',
+      'Hidden',
+      '-File',
+      updateScriptPath,
+    ],
+    {
+      detached: true,
+      stdio: 'ignore',
+      shell: false,
+      windowsHide: true,
+    }
+  );
+  child.unref();
+  return Promise.resolve();
 }
 
 export async function downloadAndInstallAppUpdate(url, installKindOrIsPortable) {
@@ -121,28 +205,13 @@ export async function downloadAndInstallAppUpdate(url, installKindOrIsPortable) 
     // UTF-8 BOM stellt sicher, dass PowerShell 5.1 Sonderzeichen/Umlaute in Pfaden korrekt liest
     fs.writeFileSync(updateScriptPath, `\uFEFF${psScript}`, 'utf-8');
 
-    const child = spawn(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        updateScriptPath,
-      ],
-      {
-        detached: true,
-        stdio: 'ignore',
-        shell: false,
-        windowsHide: true,
-      }
-    );
-    child.unref();
+    await launchDetachedPowerShellUpdater(updateScriptPath);
 
-    setTimeout(() => app.quit(), 500);
+    setTimeout(() => {
+      app.quit();
+      // Sicherheits-Fallback, damit das Setup nie durch haengende Fenster/Handles blockiert wird
+      setTimeout(() => app.exit(0), 2500).unref();
+    }, 300);
     return { success: true };
   } catch (err) {
     if (err.name === 'AbortError') return { success: false, canceled: true };

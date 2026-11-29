@@ -76,7 +76,8 @@
     "redhat.vscode-xml",
     "neontoolkit.vscode-neon-toolkit",
     "rhevorn.confetti",
-    "dansysanalyst.pest-snippets"
+    "dansysanalyst.pest-snippets",
+    "idleberg.nsis"
   ],
   // List of extensions recommended by VS Code that should not be recommended for users of this workspace.
   "unwantedRecommendations": ["htmlhint.vscode-htmlhint", "mikebovenlander.formate"]

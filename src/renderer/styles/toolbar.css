@@ -589,3 +589,42 @@
     color: var(--color-warn);
   }
 }
+
+.app-update-banner-host {
+  margin: 0 0 12px;
+}
+
+.app-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--color-ok) 55%, var(--border));
+  background: color-mix(in srgb, var(--color-ok) 13%, var(--surface));
+}
+
+.app-update-banner-text {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 13px;
+
+  & strong {
+    color: var(--color-ok);
+  }
+
+  & span {
+    color: var(--text-muted);
+  }
+}
+
+.app-update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

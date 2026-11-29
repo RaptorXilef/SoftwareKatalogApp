@@ -60,6 +60,8 @@ export const state = {
   isEditModalOpen: false,
   hasCheckedAppUpdate: false,
   availableAppUpdateVersion: null,
+  availableAppUpdate: null,
+  dismissedAppUpdateVersion: null,
   selectedUpdateIds: new Set(),
   isBatchActionRunning: false,
   isBundleInstallRunning: false,
