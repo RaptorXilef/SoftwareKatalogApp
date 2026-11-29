@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.34.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.33.0...v1.34.0) (2026-11-29)
+
+### 🚀 Features
+
+* **nsis,config:** Add optional user-data removal to uninstaller and automatic settings backup/restore ([fe369b1](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/fe369b16abe70e2613bf37b2914e11ef3dd7fc8d))
+
+### 🐛 Bug Fixes
+
+* **nsis:** Clean up temp/cache folders on uninstall and notify Start Menu shell refresh ([98aaab0](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/98aaab0c9cb689a31bdc0c20d32e23d10124d2e4))
+* **nsis:** Define custom shortcut page functions inside customPageAfterChangeDir macro ([6e4fa86](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/6e4fa867e487e4ff3db21fa7425ea7418d616888))
+* **nsis:** Guard installer-only NSIS variables and macros from uninstaller pass ([ba7d1af](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/ba7d1affef01d45856ccdc0438748ca37ebc9f15))
+* **updater,nsis,icon,ui:** Add dismissible app update banner, fix detached self-updater, add NSIS shortcut checkboxes, and refresh Windows taskbar icon ([2ca5472](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/2ca54726f771b8cd42c8fe758601af1b1b28862d))
+* **updater,tests:** Fix TS2810 Promise typing in app-updater.js and update PowerShell script test assertions ([5b9082a](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/5b9082a78736407327a4d035d60f802ebddad891))
+
+### ⚙️ Refactoring
+
+* **providers:** Replace redundant dynamic imports with static imports in npm and PyPI providers ([472d311](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/472d3116f4bdd95bcec496dabc034b11a85f628b)), closes [#7](https://github.com/RaptorXilef/SoftwareKatalogApp/issues/7)
+* **shared:** Replace node:path imports with pure-JS path helpers for browser compatibility ([7de9e4f](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/7de9e4f723b8d86017e48662a9877b603c61a47b))
+
+### 📚 Dokumentation
+
+* Add GUI screenshot to README ([ea8bf51](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/ea8bf51d649e3bb614240026a419decd9707969c))
+
 ## [1.33.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.32.0...v1.33.0) (2026-11-28)
 
 ### 🚀 Features
