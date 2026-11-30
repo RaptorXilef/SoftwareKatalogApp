@@ -211,6 +211,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBackgroundStatus: () => ipcRenderer.invoke('background-get-status'),
   runBackgroundCheckNow: () => ipcRenderer.invoke('background-check-now'),
   setAutoUpdatePaused: (paused) => ipcRenderer.invoke('background-set-auto-update-paused', paused),
+  syncTrayUpdateCount: (count) => ipcRenderer.invoke('tray-sync-update-count', count),
 
   // Mehrsprachigkeit (i18n)
   getI18nState: () => ipcRenderer.invoke('i18n-get-state'),

@@ -400,6 +400,14 @@ export function createBackgroundUpdater(deps = {}) {
     return getStatus();
   }
 
+  function setAvailableUpdateCount(count) {
+    const nextCount = Number.isFinite(Number(count)) ? Math.max(0, Math.trunc(Number(count))) : 0;
+    if (nextCount === availableUpdateCount) return getStatus();
+    availableUpdateCount = nextCount;
+    emitStatus();
+    return getStatus();
+  }
+
   function stop() {
     clearTimers();
   }
@@ -410,6 +418,7 @@ export function createBackgroundUpdater(deps = {}) {
     reloadSchedule,
     runCheck,
     getStatus,
+    setAvailableUpdateCount,
     setAutoUpdatePaused,
     toggleAutoUpdatePaused,
     stop,

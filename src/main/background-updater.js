@@ -33,6 +33,7 @@ export const initBackgroundUpdater = (opts) => defaultBackgroundUpdater.init(opt
 export const reloadBackgroundUpdaterSchedule = (opts) => defaultBackgroundUpdater.reloadSchedule(opts);
 export const runBackgroundUpdateCheck = (opts) => defaultBackgroundUpdater.runCheck(opts);
 export const getBackgroundUpdaterStatus = () => defaultBackgroundUpdater.getStatus();
+export const setBackgroundUpdateCount = (count) => defaultBackgroundUpdater.setAvailableUpdateCount(count);
 export const setAutoUpdatePaused = (paused) => defaultBackgroundUpdater.setAutoUpdatePaused(paused);
 export const toggleAutoUpdatePaused = () => defaultBackgroundUpdater.toggleAutoUpdatePaused();
 export const stopBackgroundUpdater = () => defaultBackgroundUpdater.stop();

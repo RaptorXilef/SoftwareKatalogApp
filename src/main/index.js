@@ -30,6 +30,7 @@ import {
   reloadBackgroundUpdaterSchedule,
   runBackgroundUpdateCheck,
   setAutoUpdatePaused,
+  setBackgroundUpdateCount,
   stopBackgroundUpdater,
   toggleAutoUpdatePaused,
 } from './background-updater.js';
@@ -633,6 +634,11 @@ function registerIpcHandlers() {
 
   // Autostart & Hintergrund-Updater
   handleIpc('autostart-get-status', () => getAutostartStatus());
+  handleIpc('tray-sync-update-count', (_e, count) => {
+    const status = setBackgroundUpdateCount(count);
+    updateTrayState({ updateCount: status.availableUpdateCount });
+    return { success: true, updateCount: status.availableUpdateCount };
+  });
   handleIpc('autostart-apply', (_e, payload) => applyAutostartSettings(payload || {}));
   handleIpc('background-get-status', () => getBackgroundUpdaterStatus());
   handleIpc('background-check-now', () => runBackgroundUpdateCheck({ manual: true }));

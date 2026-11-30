@@ -114,6 +114,8 @@ export function renderAdminSessionButton() {
   btn.title = t('header.adminModeOffTitle');
 }
 
+let lastSyncedTrayUpdateCount = null;
+
 export function updateNavCounts() {
   const counts = getTabCounts();
   const updatesEl = document.getElementById('navCountUpdates');
@@ -132,6 +134,14 @@ export function updateNavCounts() {
   if (devEl) {
     devEl.textContent = String(counts.dev ?? 0);
     devEl.classList.toggle('has-updates', getTotalDevPendingUpdates() > 0);
+  }
+
+  const updateCount = Number.isFinite(counts.updates) ? Math.max(0, Math.trunc(counts.updates)) : 0;
+  if (updateCount !== lastSyncedTrayUpdateCount) {
+    lastSyncedTrayUpdateCount = updateCount;
+    if (typeof window.electronAPI?.syncTrayUpdateCount === 'function') {
+      void window.electronAPI.syncTrayUpdateCount(updateCount);
+    }
   }
 }
 
