@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.34.1](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.34.0...v1.34.1) (2026-11-30)
+
+### 🐛 Bug Fixes
+
+* **tray:** Sync system tray tooltip live with detected update count from main view ([2a1eee7](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/2a1eee7ad775fa8c3e841bfaad4b6a8f9a050d74))
+
+### 🧹 Chore / Maintenance
+
+* update vite und node ([2c05303](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/2c053033ed08bd5791c62f755dbd90a9eaaa8332))
+
 ## [1.34.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.33.0...v1.34.0) (2026-11-29)
 
 ### 🚀 Features
