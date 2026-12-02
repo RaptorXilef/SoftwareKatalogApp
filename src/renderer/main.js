@@ -1458,6 +1458,35 @@ async function bootstrap() {
       }
     },
     onOpenWingetMatcher: () => openWingetMatcherModal(),
+    onAutoResolveArchive: async () => {
+      const ok = await ensureAdminAuthenticated({
+        reason: t('modals.authReasonAutoResolve'),
+      });
+      if (!ok) return;
+      await ensureProviderAvailabilityChecked();
+      showToast(t('toasts.autoResolveRunning'), { type: 'info' });
+      const res = await window.electronAPI.resolveArchiveProviders({ forceRefresh: true });
+      if (res?.alreadyRunning) {
+        showToast(t('toasts.autoResolveAlreadyRunning'), { type: 'info' });
+        return;
+      }
+      if (res?.canceled) {
+        showToast(t('common.operationCanceled'), { type: 'info' });
+        return;
+      }
+      if (res?.success) {
+        await reloadUI();
+        showToast(
+          t('toasts.autoResolveDone', {
+            auto: res.autoMatched || 0,
+            suggested: res.suggested || 0,
+          }),
+          { type: 'success', duration: 5500 }
+        );
+      } else if (res?.error) {
+        showToast(t('common.errorPrefix', { error: res.error }), { type: 'error', duration: 6000 });
+      }
+    },
     onOpenArchiveCleaner: () => openCleanupModal(),
   });
 

@@ -23,6 +23,7 @@ import {
   updateAccessPolicy,
   updateAuthConfig,
 } from './auth-service.js';
+import { resolveArchiveProviders } from './auto-resolver.js';
 import { applyAutostartSettings, getAutostartStatus } from './autostart-service.js';
 import {
   configureBackgroundUpdater,
@@ -49,13 +50,16 @@ import {
 import {
   addIconFile,
   addMediaFiles,
+  confirmItemProviderBinding,
   createBackup,
   createSoftwareEntry,
   deleteMediaFile,
   loadCatalogWithLiveStatus,
+  rejectItemProviderBinding,
   resetAllPaths,
   restoreBackup,
   saveMetaJson,
+  setItemPinnedProvider,
 } from './catalog-service.js';
 import {
   getAppFolder,
@@ -580,6 +584,14 @@ function registerIpcHandlers() {
 
   // Online-Updates (GitHub, Winget, Web-Scraper, Downloads)
   handleIpc('check-web-versions', () => checkAllWebVersions());
+  handleIpc('resolve-archive-providers', (_e, opts) => resolveArchiveProviders(opts || {}));
+  handleIpc('set-pinned-provider', (_e, itemId, providerId) => setItemPinnedProvider(itemId, providerId));
+  handleIpc('confirm-provider-binding', (_e, itemId, providerId, packageId) =>
+    confirmItemProviderBinding(itemId, providerId, packageId)
+  );
+  handleIpc('reject-provider-binding', (_e, itemId, providerId, packageId) =>
+    rejectItemProviderBinding(itemId, providerId, packageId)
+  );
   handleIpc('check-single-web', (_e, payload) => checkSingleWebSource(payload));
   handleIpc('search-winget', (_e, query, opts) => searchWinget(query, opts || {}));
   handleIpc('download-web-update', (_e, item, opts) => downloadWebUpdate(item, opts));

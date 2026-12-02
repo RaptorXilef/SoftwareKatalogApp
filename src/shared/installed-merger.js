@@ -1,5 +1,6 @@
 import { parseDisplayIcon } from './icon-logic.js';
-import { extractMsiProductCodeFromEntry } from './msi-parser.js';
+import { extractMsiProductCodeFromEntry, normalizeMsiProductCode } from './msi-parser.js';
+import { clusterInstalledPackages } from './multi-provider-logic.js';
 import { compareVersions, extractVersion } from './version.js';
 
 const GENERIC_ID_TAILS = new Set([
@@ -579,6 +580,7 @@ function findMatchingRegistryIndex(
 
 function buildArchiveLookup(catalogItems) {
   const byPackageKey = new Map();
+  const byProductCode = new Map();
   const byName = new Map();
 
   for (const item of catalogItems || []) {
@@ -587,7 +589,21 @@ function buildArchiveLookup(catalogItems) {
     if (pm && pid) {
       byPackageKey.set(`${pm}:${pid}`, item);
     }
-    const candidates = [item.name, ...(item.searchNames || [])].filter(Boolean);
+    if (Array.isArray(item.providerBindings)) {
+      for (const b of item.providerBindings) {
+        if (!b || b.origin === 'suggested') continue;
+        const bPm = String(b.provider || '').toLowerCase();
+        const bPid = String(b.packageId || '').toLowerCase();
+        if (bPm && bPid && !byPackageKey.has(`${bPm}:${bPid}`)) {
+          byPackageKey.set(`${bPm}:${bPid}`, item);
+        }
+      }
+    }
+    const fpCode = normalizeMsiProductCode(item.binaryFingerprint?.productCode || '');
+    if (fpCode && !byProductCode.has(fpCode)) {
+      byProductCode.set(fpCode, item);
+    }
+    const candidates = [item.name, item.binaryFingerprint?.productName, ...(item.searchNames || [])].filter(Boolean);
     for (const c of candidates) {
       const norm = normalizeText(c);
       if (norm && !byName.has(norm)) {
@@ -596,13 +612,17 @@ function buildArchiveLookup(catalogItems) {
     }
   }
 
-  return { byPackageKey, byName };
+  return { byPackageKey, byProductCode, byName };
 }
 
-function findArchiveMatch(lookup, { packageManager, packageId, name }) {
+function findArchiveMatch(lookup, { packageManager, packageId, name, productCode = '' }) {
   if (packageManager && packageId) {
     const direct = lookup.byPackageKey.get(`${packageManager.toLowerCase()}:${packageId.toLowerCase()}`);
     if (direct) return direct;
+  }
+  const cleanCode = normalizeMsiProductCode(productCode || (packageManager === 'msi' ? packageId : ''));
+  if (cleanCode && lookup.byProductCode.has(cleanCode)) {
+    return lookup.byProductCode.get(cleanCode);
   }
   const baseName = normalizeText(stripVersionSuffix(name));
   if (baseName && lookup.byName.has(baseName)) {
@@ -654,6 +674,11 @@ export function mergeInstalledSoftware({
   catalogItems = [],
   includeSystemComponents = false,
   msiEnabled = false,
+  providerPriority = [],
+  multiProviderStrategy = 'priority-first',
+  strictOriginLock = true,
+  enabledProviders = null,
+  versionCompareDepth = 3,
 }) {
   const cleanRegistry = cleanRegistryEntries(registryEntries, includeSystemComponents);
   const archiveLookup = buildArchiveLookup(catalogItems);
@@ -1086,6 +1111,14 @@ export function mergeInstalledSoftware({
     });
   }
 
-  programs.sort((a, b) => a.name.localeCompare(b.name, 'de', { sensitivity: 'base', numeric: true }));
-  return programs;
+  const clustered = clusterInstalledPackages(programs, {
+    providerPriority,
+    multiProviderStrategy,
+    strictOriginLock,
+    enabledProviders,
+    versionCompareDepth,
+  });
+
+  clustered.sort((a, b) => a.name.localeCompare(b.name, 'de', { sensitivity: 'base', numeric: true }));
+  return clustered;
 }

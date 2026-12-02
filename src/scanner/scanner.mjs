@@ -11,7 +11,18 @@ import {
   normalizePathKey,
   sortArchiveSetupFiles,
 } from '../shared/multi-archive-logic.js';
+import {
+  deriveManualBindingsFromItem,
+  mergeProviderBindings,
+  normalizeRejectedBindings,
+} from '../shared/multi-provider-logic.js';
+import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
 import { resolveScannerAppDir } from '../shared/scanner-path-logic.js';
+import {
+  extractExeFingerprint,
+  extractMsiFingerprintsBatch,
+  isFingerprintCacheValid,
+} from './binary-metadata-reader.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = resolveScannerAppDir(__dirname, process.env);
@@ -109,7 +120,7 @@ async function getFolderSignature(softwareDir) {
   return Math.floor(maxMtime);
 }
 
-async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo) {
+async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, existingItem = null) {
   let customName = '';
   let description = '';
   let iconPath = null;
@@ -131,6 +142,9 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo) {
   let packageManager = '';
   let packageId = '';
   let wingetId = '';
+  let pinnedProvider = null;
+  let metaProviderBindings = [];
+  let rejectedBindings = [];
   let keepAllVersions = false;
   let githubAssetPattern = '';
   let webVersionUrl = '';
@@ -228,9 +242,18 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo) {
 
         // Online-Update & Paketmanager-Felder (inkl. Abwärtskompatibilität auf wingetId)
         if (data.webSourceType) webSourceType = String(data.webSourceType).trim();
-        if (data.packageManager) packageManager = String(data.packageManager).trim();
+        if (data.packageManager) packageManager = normalizeProviderId(data.packageManager);
         if (data.packageId) packageId = String(data.packageId).trim();
         if (data.wingetId) wingetId = String(data.wingetId).trim();
+        if (typeof data.pinnedProvider === 'string' && data.pinnedProvider.trim()) {
+          pinnedProvider = normalizeProviderId(data.pinnedProvider);
+        }
+        if (Array.isArray(data.providerBindings)) {
+          metaProviderBindings = data.providerBindings;
+        }
+        if (Array.isArray(data.rejectedBindings)) {
+          rejectedBindings = normalizeRejectedBindings(data.rejectedBindings);
+        }
         if (typeof data.keepAllVersions === 'boolean') keepAllVersions = data.keepAllVersions;
         if (data.installMode === 'silent' || data.installMode === 'interactive-required') {
           installMode = data.installMode;
@@ -353,6 +376,51 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo) {
     };
   }
 
+  const mergedRejectedBindings = normalizeRejectedBindings([
+    ...(Array.isArray(existingItem?.rejectedBindings) ? existingItem.rejectedBindings : []),
+    ...rejectedBindings,
+  ]);
+  const legacyManualBindings = deriveManualBindingsFromItem({
+    packageManager,
+    packageId,
+    wingetId,
+    webVersion,
+  });
+  const mergedProviderBindings = mergeProviderBindings(
+    mergeProviderBindings(existingItem?.providerBindings || [], metaProviderBindings, {
+      rejectedBindings: mergedRejectedBindings,
+    }),
+    legacyManualBindings,
+    { rejectedBindings: mergedRejectedBindings }
+  );
+
+  // Stufe A: Binary-Fingerprint fuer primaere Setup-Datei (.exe in Node.js, .msi gesammelt als Batch)
+  let binaryFingerprint = null;
+  let pendingMsiTarget = null;
+  const primarySetupAbs = lastFiles[0] || '';
+  if (primarySetupAbs) {
+    const lowerSetup = primarySetupAbs.toLowerCase();
+    if (lowerSetup.endsWith('.exe') || lowerSetup.endsWith('.msi')) {
+      try {
+        const setupStat = await fs.stat(primarySetupAbs);
+        const statMeta = {
+          fileName: path.basename(primarySetupAbs),
+          fileSize: setupStat.size,
+          fileMtimeMs: Math.floor(setupStat.mtimeMs),
+        };
+        if (isFingerprintCacheValid(existingItem?.binaryFingerprint, statMeta)) {
+          binaryFingerprint = existingItem.binaryFingerprint;
+        } else if (lowerSetup.endsWith('.exe')) {
+          binaryFingerprint = await extractExeFingerprint(primarySetupAbs, statMeta);
+        } else if (lowerSetup.endsWith('.msi')) {
+          pendingMsiTarget = { absFilePath: primarySetupAbs, ...statMeta };
+        }
+      } catch {
+        // Datei nicht lesbar -> Fingerprint bleibt null
+      }
+    }
+  }
+
   return {
     id: Buffer.from(relSoftwarePath).toString('base64url'),
     name: customName || path.basename(softwareDir),
@@ -384,6 +452,11 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo) {
     packageManager,
     packageId,
     wingetId,
+    pinnedProvider: pinnedProvider || existingItem?.pinnedProvider || null,
+    providerBindings: mergedProviderBindings,
+    rejectedBindings: mergedRejectedBindings,
+    binaryFingerprint,
+    ...(pendingMsiTarget ? { _pendingMsiTarget: pendingMsiTarget } : {}),
     keepAllVersions,
     githubAssetPattern,
     webVersionUrl,
@@ -400,6 +473,30 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo) {
     updatedAt,
     scanMtime,
   };
+}
+
+async function resolvePendingMsiFingerprints(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const targets = [];
+  for (const item of list) {
+    if (item?._pendingMsiTarget) {
+      targets.push(item._pendingMsiTarget);
+    }
+  }
+  if (targets.length > 0) {
+    const msiMap = await extractMsiFingerprintsBatch(targets);
+    for (const item of list) {
+      if (item?._pendingMsiTarget) {
+        const fp = msiMap.get(item._pendingMsiTarget.absFilePath) || null;
+        if (fp) item.binaryFingerprint = fp;
+        delete item._pendingMsiTarget;
+      }
+    }
+  } else {
+    for (const item of list) {
+      if (item && '_pendingMsiTarget' in item) delete item._pendingMsiTarget;
+    }
+  }
 }
 
 async function scanDirectory(currentDir, cacheMap, config, rootInfo, currentDepth = 0, maxDepth = 6, nestedDepth = 0) {
@@ -420,8 +517,12 @@ async function scanDirectory(currentDir, cacheMap, config, rootInfo, currentDept
       if (!IS_FULL_RESCAN && cached) {
         // Smart-Check: Nur neu parsen, wenn sich Ordner, _last oder meta.json verändert haben
         const currentSig = await getFolderSignature(currentDir);
+        const hasCachedFingerprintOrNoBin =
+          Boolean(cached.binaryFingerprint) ||
+          !cached.lastFiles?.[0] ||
+          !/\.(exe|msi)$/i.test(String(cached.lastFiles[0]));
         currentItem =
-          cached.scanMtime && cached.scanMtime === currentSig
+          cached.scanMtime && cached.scanMtime === currentSig && hasCachedFingerprintOrNoBin
             ? {
                 ...cached,
                 archiveRootIndex: rootInfo.index,
@@ -430,9 +531,15 @@ async function scanDirectory(currentDir, cacheMap, config, rootInfo, currentDept
                 archiveRootLabel: rootInfo.label,
                 archiveOffline: false,
               }
-            : await parseSoftwareMetadata(currentDir, path.join(currentDir, metaEntry.name), config, rootInfo);
+            : await parseSoftwareMetadata(currentDir, path.join(currentDir, metaEntry.name), config, rootInfo, cached);
       } else {
-        currentItem = await parseSoftwareMetadata(currentDir, path.join(currentDir, metaEntry.name), config, rootInfo);
+        currentItem = await parseSoftwareMetadata(
+          currentDir,
+          path.join(currentDir, metaEntry.name),
+          config,
+          rootInfo,
+          cached || null
+        );
       }
 
       let results = [currentItem];
@@ -517,8 +624,12 @@ async function runSingleScan(config) {
   }
 
   const targetRoot = resolveRootForDir(SINGLE_TARGET, config.ROOTS);
-  const parsed = await parseSoftwareMetadata(SINGLE_TARGET, metaDir, config, targetRoot);
   const targetKey = normalizePathKey(SINGLE_TARGET);
+  const existingForTarget =
+    existingList.find((i) => normalizePathKey(path.resolve(APP_DIR, i.primaryPath || i.path || '')) === targetKey) ||
+    null;
+  const parsed = await parseSoftwareMetadata(SINGLE_TARGET, metaDir, config, targetRoot, existingForTarget);
+  await resolvePendingMsiFingerprints([parsed]);
   const parsedKeys = buildSoftwareMergeKeys(parsed);
 
   const unrelatedEntries = [];
@@ -683,6 +794,7 @@ async function run() {
       offlineRootIndices,
       roots: config.ROOTS,
     });
+    await resolvePendingMsiFingerprints(softwareList);
 
     await writeCatalogAtomic(config.OUTPUT_FILE, softwareList);
     const duration = ((Date.now() - startTime) / 1000).toFixed(2);

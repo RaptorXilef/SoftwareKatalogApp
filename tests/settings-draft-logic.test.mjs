@@ -6,6 +6,7 @@ import {
   hasSettingsDraftChanges,
   normalizeSettingsTab,
   parseAutoExtensionsInput,
+  reorderDraftProviderPriority,
   SETTINGS_TABS,
   toggleDraftProvider,
 } from '../src/shared/settings-draft-logic.js';
@@ -52,6 +53,9 @@ describe('settings-draft-logic: createSettingsDraft & toggleDraftProvider', () =
     assert.equal(defaults.filenamePattern, '{Name}_v{Version}{Arch}{Ext}');
     assert.equal(defaults.archiveSaveMode, 'ask');
     assert.deepEqual(defaults.enabledProviders, ['winget', 'archive']);
+    assert.deepEqual(defaults.providerPriority, ['winget', 'archive']);
+    assert.equal(defaults.multiProviderStrategy, 'priority-first');
+    assert.equal(defaults.strictOriginLock, true);
     assert.equal(defaults.vcpkgRoot, '');
     assert.equal(defaults.updateInterval, 24);
     assert.equal(defaults.scanOnStartup, true);
@@ -134,6 +138,11 @@ describe('settings-draft-logic: createSettingsDraft & toggleDraftProvider', () =
 
     const emptyProviders = toggleDraftProvider(toggleDraftProvider(initial, 'winget', false), 'archive', false);
     assert.deepEqual(emptyProviders.enabledProviders, []);
+    assert.deepEqual(emptyProviders.providerPriority, []);
+
+    const reordered = reorderDraftProviderPriority(withScoop, 2, 0);
+    assert.deepEqual(reordered.providerPriority, ['scoop', 'winget', 'archive']);
+    assert.equal(hasSettingsDraftChanges(withScoop, reordered), true);
   });
 });
 
@@ -177,6 +186,9 @@ describe('settings-draft-logic: hasSettingsDraftChanges', () => {
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, keepOriginalNameIfVersioned: false }), true);
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, filenamePattern: '{Name}.{Ext}' }), true);
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, archiveSaveMode: 'auto-id' }), true);
+    assert.equal(hasSettingsDraftChanges(initial, { ...initial, multiProviderStrategy: 'newest-version' }), true);
+    assert.equal(hasSettingsDraftChanges(initial, { ...initial, strictOriginLock: false }), true);
+    assert.equal(hasSettingsDraftChanges(initial, { ...initial, providerPriority: ['archive', 'winget'] }), true);
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, vcpkgRoot: 'C:\\vcpkg' }), true);
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, updateInterval: 168 }), true);
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, scanOnStartup: false }), true);

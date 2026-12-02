@@ -155,6 +155,11 @@ function rebuildUnifiedPackages() {
     catalogItems: state.catalog,
     installedApps: state.installedApps,
     pcIconCache: state.pcIconCache,
+    providerPriority: state.settings?.providerPriority || [],
+    multiProviderStrategy: state.settings?.multiProviderStrategy,
+    strictOriginLock: state.settings?.strictOriginLock,
+    enabledProviders: Array.isArray(state.settings?.enabledProviders) ? state.settings.enabledProviders : null,
+    versionCompareDepth: state.settings?.versionCompareDepth ?? 3,
   });
 }
 

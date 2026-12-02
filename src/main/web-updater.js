@@ -3,8 +3,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserWindow, dialog, session } from 'electron';
 import { resolveBestArchivePath } from '../shared/multi-archive-logic.js';
+import {
+  deriveManualBindingsFromItem,
+  mergeProviderBindings,
+  normalizeRejectedBindings,
+  resolveActiveUpdateProvider,
+} from '../shared/multi-provider-logic.js';
+import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
 import { buildArchiveFilename, extractVersion } from '../shared/version.js';
 import { extractLinkFromHtml, extractVersionFromHtml } from '../shared/web-scraper-logic.js';
+import { resolveArchiveProviders } from './auto-resolver.js';
 import { persistWebVersion, writeCatalogAtomic } from './catalog-service.js';
 import { getConfig } from './config.js';
 import { createJob } from './jobs.js';
@@ -288,8 +296,9 @@ export async function checkSingleWebSource(
   }
 }
 
-export async function checkAllWebVersions({ silent = false } = {}) {
-  const { absJsonPath, appFolder } = getConfig();
+export async function checkAllWebVersions({ silent = false, runAutoResolve = true } = {}) {
+  const cfg = getConfig();
+  const { absJsonPath, appFolder } = cfg;
   if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
 
   let job = null;
@@ -306,14 +315,35 @@ export async function checkAllWebVersions({ silent = false } = {}) {
   const signal = job?.signal || null;
 
   try {
+    // Stufe B: Nicht zugeordnete Archiv-Programme ueber 14-Tage-Cache automatisch aufloesen
+    if (runAutoResolve && !signal?.aborted) {
+      job?.update(5, 'Prüfe automatische Archiv-Zuordnungen...');
+      await resolveArchiveProviders({ silent: true });
+    }
+    if (signal?.aborted) return { success: false, canceled: true };
+
+    const enabledSet = new Set((cfg.enabledProviders || []).map((id) => normalizeProviderId(id)));
     const catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+
+    const getCheckableBindings = (item) => {
+      const rejected = normalizeRejectedBindings(item.rejectedBindings);
+      const merged = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
+        rejectedBindings: rejected,
+      });
+      return merged.filter((b) => {
+        if (b.origin === 'suggested') return false;
+        if (b.provider === 'archive' || b.provider === 'msi') return false;
+        if (enabledSet.size > 0 && !enabledSet.has(b.provider)) return false;
+        return Boolean(getProvider(b.provider)?.capabilities?.show);
+      });
+    };
+
     const itemsToCheck = catData.filter((i) => {
+      if (getCheckableBindings(i).length > 0) return true;
       if ((i.webSourceType && i.webSourceType !== 'none') || getEffectiveWingetId(i) || i.webVersionUrl) {
         return true;
       }
-      const pm = String(i.packageManager || '')
-        .trim()
-        .toLowerCase();
+      const pm = normalizeProviderId(i.packageManager);
       return Boolean(pm && pm !== 'archive' && i.packageId && getProvider(pm)?.capabilities?.show);
     });
 
@@ -324,15 +354,16 @@ export async function checkAllWebVersions({ silent = false } = {}) {
 
     let checked = 0;
     let updatedCount = 0;
+    let bindingsDirty = false;
     const cliProviderIds = new Set(['winget', 'msstore', 'scoop', 'chocolatey', 'vcpkg', 'pwsh7', 'pwsh5']);
     const cliItems = [];
     const httpItems = [];
 
     for (const item of itemsToCheck) {
-      const pm = String(item.packageManager || (getEffectiveWingetId(item) ? 'winget' : ''))
-        .trim()
-        .toLowerCase();
+      const bindings = getCheckableBindings(item);
+      const pm = normalizeProviderId(item.packageManager || (getEffectiveWingetId(item) ? 'winget' : ''));
       const isCli =
+        bindings.some((b) => cliProviderIds.has(b.provider)) ||
         item.webSourceType === 'winget' ||
         (!item.webSourceType && Boolean(getEffectiveWingetId(item))) ||
         cliProviderIds.has(pm);
@@ -342,33 +373,102 @@ export async function checkAllWebVersions({ silent = false } = {}) {
 
     const processItem = async (item) => {
       if (signal?.aborted) return;
-      const res = await checkSingleWebSource(
-        {
-          sourceType: item.webSourceType,
-          packageManager: item.packageManager,
-          packageId: item.packageId,
-          wingetId: item.wingetId,
-          githubAssetPattern: item.githubAssetPattern,
-          url: item.webVersionUrl,
-          prefix: item.webVersionPrefix,
-          suffix: item.webVersionSuffix,
-          persist: false,
-        },
-        signal
+      const now = Date.now();
+      const rejected = normalizeRejectedBindings(item.rejectedBindings);
+      const baseBindings = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
+        rejectedBindings: rejected,
+      });
+      const checkableBindings = getCheckableBindings(item);
+      const updatedBindings = [];
+
+      // Alle aktiven Provider-Bindings pruefen
+      for (const binding of checkableBindings) {
+        if (signal?.aborted) return;
+        const bRes = await checkSingleWebSource(
+          {
+            sourceType: binding.provider === 'winget' ? 'winget' : 'provider',
+            packageManager: binding.provider,
+            packageId: binding.packageId,
+            wingetId: binding.provider === 'winget' ? binding.packageId : '',
+            persist: false,
+          },
+          signal
+        );
+        if (bRes?.success && bRes.version) {
+          updatedBindings.push({
+            ...binding,
+            latestVersion: bRes.version,
+            checkedAt: now,
+          });
+        }
+      }
+
+      // Optional Custom-Web / GitHub URL pruefen
+      let customWebVersion = null;
+      const hasCustomUrl = Boolean(
+        item.webVersionUrl && (item.webSourceType === 'web' || item.webSourceType === 'github')
       );
+      if (hasCustomUrl && !signal?.aborted) {
+        const webRes = await checkSingleWebSource(
+          {
+            sourceType: item.webSourceType,
+            githubAssetPattern: item.githubAssetPattern,
+            url: item.webVersionUrl,
+            prefix: item.webVersionPrefix,
+            suffix: item.webVersionSuffix,
+            persist: false,
+          },
+          signal
+        );
+        if (webRes?.success && webRes.version) {
+          customWebVersion = webRes.version;
+        }
+      }
+
+      const nextBindings = mergeProviderBindings(baseBindings, updatedBindings, { rejectedBindings: rejected });
+      if (updatedBindings.length > 0) {
+        item.providerBindings = nextBindings;
+        bindingsDirty = true;
+      }
+
+      const archiveSetupVer = item.lastFiles?.[0] ? extractVersion(path.basename(item.lastFiles[0])) : null;
+      const resolution = resolveActiveUpdateProvider({
+        bindings: nextBindings,
+        installedVersion: archiveSetupVer,
+        pinnedProvider: item.pinnedProvider || null,
+        customWebSource: hasCustomUrl
+          ? {
+              type: item.webSourceType,
+              url: item.webVersionUrl,
+              latestVersion: customWebVersion || item.webVersion || null,
+            }
+          : null,
+        providerPriority: cfg.providerPriority,
+        multiProviderStrategy: cfg.multiProviderStrategy,
+        strictOriginLock: cfg.strictOriginLock,
+        enabledProviders: cfg.enabledProviders,
+        rejectedBindings: rejected,
+        versionCompareDepth: cfg.versionCompareDepth ?? 3,
+      });
+
+      const resolvedVersion = resolution.availableVersion || customWebVersion || null;
 
       checked++;
       job?.update((checked / itemsToCheck.length) * 100, `Prüfe ${item.name} (${checked}/${itemsToCheck.length})...`);
 
-      if (res.success && res.version && item.webVersion !== res.version) {
-        item.webVersion = res.version;
+      const versionChanged = Boolean(resolvedVersion && item.webVersion !== resolvedVersion);
+      if (versionChanged) {
+        item.webVersion = resolvedVersion;
         updatedCount++;
+      }
 
+      if (versionChanged || updatedBindings.length > 0) {
         const metaPath = path.join(appFolder, item.path, '_metadata', 'meta.json');
         if (fs.existsSync(metaPath)) {
           try {
             const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
-            meta.webVersion = res.version;
+            if (versionChanged) meta.webVersion = resolvedVersion;
+            if (updatedBindings.length > 0) meta.providerBindings = nextBindings;
             fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
           } catch (e) {
             console.warn(`meta.json Update fehlgeschlagen für ${item.name}:`, e);
@@ -393,11 +493,11 @@ export async function checkAllWebVersions({ silent = false } = {}) {
     await Promise.all([runPool(httpItems, 6), runPool(cliItems, 2)]);
 
     if (signal?.aborted) {
-      if (updatedCount > 0) writeCatalogAtomic(catData);
+      if (updatedCount > 0 || bindingsDirty) writeCatalogAtomic(catData);
       return { success: false, canceled: true };
     }
 
-    if (updatedCount > 0) {
+    if (updatedCount > 0 || bindingsDirty) {
       writeCatalogAtomic(catData);
     }
 

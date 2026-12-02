@@ -153,6 +153,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Online-Updates (GitHub, Winget, Web-Scraper)
   checkWebVersions: () => ipcRenderer.invoke('check-web-versions'),
+  resolveArchiveProviders: (opts) => ipcRenderer.invoke('resolve-archive-providers', opts),
+  setPinnedProvider: (itemId, providerId) => ipcRenderer.invoke('set-pinned-provider', itemId, providerId),
+  confirmProviderBinding: (itemId, providerId, packageId) =>
+    ipcRenderer.invoke('confirm-provider-binding', itemId, providerId, packageId),
+  rejectProviderBinding: (itemId, providerId, packageId) =>
+    ipcRenderer.invoke('reject-provider-binding', itemId, providerId, packageId),
   checkSingleWeb: (payload) => ipcRenderer.invoke('check-single-web', payload),
   searchWinget: (query, opts) => ipcRenderer.invoke('search-winget', query, opts),
   downloadWebUpdate: (item, opts) => ipcRenderer.invoke('download-web-update', item, opts),

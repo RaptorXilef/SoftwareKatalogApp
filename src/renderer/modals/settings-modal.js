@@ -13,13 +13,18 @@ import {
   updatePolicyEntryExecutionMode,
   upsertPolicyEntry,
 } from '../../shared/policy-logic.js';
-import { formatProviderStatusBadge, groupProvidersByUiCategory } from '../../shared/provider-lifecycle-logic.js';
+import {
+  formatProviderStatusBadge,
+  groupProvidersByUiCategory,
+  isIsolatedProvider,
+} from '../../shared/provider-lifecycle-logic.js';
 import {
   buildSettingsSavePlan,
   createSettingsDraft,
   hasSettingsDraftChanges,
   normalizeSettingsTab,
   parseAutoExtensionsInput,
+  reorderDraftProviderPriority,
   SETTINGS_TABS,
   toggleDraftProvider,
 } from '../../shared/settings-draft-logic.js';
@@ -991,6 +996,37 @@ export async function renderSettingsModal(initialTab = 'general') {
     }),
   ].join('');
 
+  const renderProviderPriorityListHtml = () => {
+    const priorityList = Array.isArray(draftSettings.providerPriority) ? draftSettings.providerPriority : [];
+    if (priorityList.length === 0) {
+      return `<div class="path-empty">${escapeHTML(t('settings.providers.priorityEmpty'))}</div>`;
+    }
+
+    return priorityList
+      .map((providerId, idx) => {
+        const providerObj = providers.find((p) => p.id === providerId);
+        const badge = getLocalizedProviderBadge(providerId, providers);
+        const label = providerObj ? getLocalizedProviderName(providerObj) : badge?.label || providerId;
+        const badgeCls = badge?.badgeClass || `is-${providerId}`;
+        const isolatedHtml = isIsolatedProvider(providerId)
+          ? `<span class="provider-isolated-pill" title="${escapeHTML(t('settings.providers.isolatedPillTitle'))}">🔒 ${escapeHTML(t('settings.providers.isolatedPill'))}</span>`
+          : '';
+        return `
+          <div class="provider-priority-row" data-priority-idx="${idx}" draggable="${priorityList.length > 1 ? 'true' : 'false'}">
+            <span class="archive-drag-handle" title="${escapeHTML(t('settings.archive.dragTitle'))}" aria-hidden="true">⋮⋮</span>
+            <span class="archive-rank-pill ${idx === 0 ? 'is-primary' : ''}">#${idx + 1}</span>
+            <span class="provider-badge ${escapeHTML(badgeCls)}">${escapeHTML(label)}</span>
+            ${isolatedHtml}
+            <div class="archive-path-actions">
+              <button type="button" class="btn btn-ghost btn-xs" data-priority-move="up" data-priority-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="${escapeHTML(t('settings.archive.moveUpTitle'))}">↑</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-priority-move="down" data-priority-idx="${idx}" ${idx === priorityList.length - 1 ? 'disabled' : ''} title="${escapeHTML(t('settings.archive.moveDownTitle'))}">↓</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  };
+
   const tabsNavHtml = SETTINGS_TABS.map(
     (tab) => `
       <button
@@ -1614,6 +1650,33 @@ export async function renderSettingsModal(initialTab = 'general') {
           ${renderPanelHeaderHtml('providers')}
 
           <section class="settings-card">
+            <h4>🔀 ${escapeHTML(t('settings.providers.priorityTitle'))}</h4>
+            <p class="panel-hint">${escapeHTML(t('settings.providers.priorityHint'))}</p>
+            <div class="form-grid-2">
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.providers.strategyLabel'))}</span>
+                <select id="cfgMultiProviderStrategy">
+                  <option value="priority-first" ${draftSettings.multiProviderStrategy === 'priority-first' ? 'selected' : ''}>${escapeHTML(t('settings.providers.strategyPriorityFirst'))}</option>
+                  <option value="newest-version" ${draftSettings.multiProviderStrategy === 'newest-version' ? 'selected' : ''}>${escapeHTML(t('settings.providers.strategyNewestVersion'))}</option>
+                </select>
+              </label>
+              <div class="form-field">
+                <span>${escapeHTML(t('settings.providers.originLockTitle'))}</span>
+                <label class="check-row">
+                  <input type="checkbox" id="cfgStrictOriginLock" ${draftSettings.strictOriginLock ? 'checked' : ''}>
+                  <span>${escapeHTML(t('settings.providers.strictOriginLockLabel'))}</span>
+                </label>
+              </div>
+            </div>
+            <div class="form-field">
+              <span>${escapeHTML(t('settings.providers.priorityOrderLabel'))}</span>
+              <div id="providerPriorityList" class="provider-priority-list">
+                ${renderProviderPriorityListHtml()}
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-card">
             <div class="settings-card-head">
               <h4>📦 ${escapeHTML(t('settings.providers.title'))}</h4>
               <button type="button" class="btn btn-ghost btn-xs" id="btnRecheckProviders" data-settings-action="recheck-providers">🔄 ${escapeHTML(t('settings.providers.recheckBtn'))}</button>
@@ -1826,6 +1889,10 @@ export async function renderSettingsModal(initialTab = 'general') {
       filenamePattern: getInputEl(modal, '#cfgFilenamePattern')?.value.trim() || draftSettings.filenamePattern,
       archiveSaveMode: getSelectEl(modal, '#cfgArchiveSaveMode')?.value || draftSettings.archiveSaveMode,
       enabledProviders: draftSettings.enabledProviders,
+      providerPriority: draftSettings.providerPriority,
+      multiProviderStrategy:
+        getSelectEl(modal, '#cfgMultiProviderStrategy')?.value || draftSettings.multiProviderStrategy,
+      strictOriginLock: getInputEl(modal, '#cfgStrictOriginLock')?.checked !== false,
       vcpkgRoot: vcpkgInput ? vcpkgInput.value.trim() : draftSettings.vcpkgRoot,
       updateInterval: Number.isFinite(parsedUpdateInterval) ? parsedUpdateInterval : draftSettings.updateInterval,
       scanOnStartup: Boolean(getInputEl(modal, '#cfgScanOnStartup')?.checked),
@@ -1979,6 +2046,67 @@ export async function renderSettingsModal(initialTab = 'general') {
     };
     updateDirtyUi();
   };
+
+  const refreshProviderPriorityUi = () => {
+    const prioEl = modal.querySelector('#providerPriorityList');
+    if (prioEl instanceof HTMLElement) {
+      prioEl.innerHTML = renderProviderPriorityListHtml();
+    }
+    updateDirtyUi();
+  };
+
+  // Drag & Drop zum Umsortieren der Provider-Priorität
+  const prioListEl = modal.querySelector('#providerPriorityList');
+  let draggedPrioIdx = -1;
+  if (prioListEl instanceof HTMLElement) {
+    prioListEl.addEventListener('dragstart', (e) => {
+      if (!(e.target instanceof Element)) return;
+      const row = e.target.closest('.provider-priority-row');
+      if (!(row instanceof HTMLElement)) return;
+      draggedPrioIdx = parseInt(row.dataset.priorityIdx || '-1', 10);
+      row.classList.add('is-dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(draggedPrioIdx));
+      }
+    });
+
+    prioListEl.addEventListener('dragover', (e) => {
+      if (draggedPrioIdx < 0 || !(e.target instanceof Element)) return;
+      const row = e.target.closest('.provider-priority-row');
+      if (!(row instanceof HTMLElement)) return;
+      e.preventDefault();
+      prioListEl.querySelectorAll('.provider-priority-row').forEach((el) => {
+        el.classList.remove('is-drag-over');
+      });
+      row.classList.add('is-drag-over');
+    });
+
+    prioListEl.addEventListener('dragleave', (e) => {
+      if (!(e.target instanceof Element)) return;
+      const row = e.target.closest('.provider-priority-row');
+      if (row instanceof HTMLElement) row.classList.remove('is-drag-over');
+    });
+
+    prioListEl.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (!(e.target instanceof Element)) return;
+      const targetRow = e.target.closest('.provider-priority-row');
+      const targetIdx = targetRow instanceof HTMLElement ? parseInt(targetRow.dataset.priorityIdx || '-1', 10) : -1;
+      if (draggedPrioIdx >= 0 && targetIdx >= 0 && draggedPrioIdx !== targetIdx) {
+        draftSettings = reorderDraftProviderPriority(draftSettings, draggedPrioIdx, targetIdx);
+        refreshProviderPriorityUi();
+      }
+      draggedPrioIdx = -1;
+    });
+
+    prioListEl.addEventListener('dragend', () => {
+      draggedPrioIdx = -1;
+      prioListEl.querySelectorAll('.provider-priority-row').forEach((el) => {
+        el.classList.remove('is-dragging', 'is-drag-over');
+      });
+    });
+  }
 
   // Drag & Drop zum Umsortieren der Archiv-Priorität
   const listEl = modal.querySelector('#archivePathsList');
@@ -2221,7 +2349,7 @@ export async function renderSettingsModal(initialTab = 'general') {
           ? t('settings.providers.toggleDisableTitle')
           : t('settings.providers.toggleEnableTitle');
       }
-      updateDirtyUi();
+      refreshProviderPriorityUi();
       return;
     }
 
@@ -2234,6 +2362,16 @@ export async function renderSettingsModal(initialTab = 'general') {
     const tabBtn = e.target.closest('[data-settings-tab]');
     if (tabBtn instanceof HTMLElement) {
       switchTab(tabBtn.dataset.settingsTab);
+      return;
+    }
+
+    const prioMoveBtn = e.target.closest('[data-priority-move]');
+    if (prioMoveBtn instanceof HTMLElement) {
+      const idx = parseInt(prioMoveBtn.dataset.priorityIdx || '-1', 10);
+      const dir = prioMoveBtn.dataset.priorityMove;
+      const targetIdx = dir === 'up' ? idx - 1 : idx + 1;
+      draftSettings = reorderDraftProviderPriority(draftSettings, idx, targetIdx);
+      refreshProviderPriorityUi();
       return;
     }
 

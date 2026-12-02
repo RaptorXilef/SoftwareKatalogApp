@@ -3,6 +3,7 @@
  * (ohne Node/Electron-Abhängigkeiten, für Main, Scanner, Renderer & Tests nutzbar).
  */
 
+import { mergeProviderBindings, normalizeRejectedBindings } from './multi-provider-logic.js';
 import { compareVersions, extractVersion } from './version.js';
 
 /**
@@ -486,6 +487,23 @@ export function mergeMultiRootCatalogEntries(
         primary.innoInfExists = Boolean(primary.innoInfExists || rawEntry.innoInfExists);
         if ((!primary.webSourceType || primary.webSourceType === 'none') && rawEntry.webSourceType) {
           primary.webSourceType = rawEntry.webSourceType;
+        }
+        if (!primary.binaryFingerprint && rawEntry.binaryFingerprint) {
+          primary.binaryFingerprint = rawEntry.binaryFingerprint;
+        }
+        if (!primary.pinnedProvider && rawEntry.pinnedProvider) {
+          primary.pinnedProvider = rawEntry.pinnedProvider;
+        }
+        if (Array.isArray(rawEntry.rejectedBindings) && rawEntry.rejectedBindings.length > 0) {
+          primary.rejectedBindings = normalizeRejectedBindings([
+            ...(Array.isArray(primary.rejectedBindings) ? primary.rejectedBindings : []),
+            ...rawEntry.rejectedBindings,
+          ]);
+        }
+        if (Array.isArray(rawEntry.providerBindings) && rawEntry.providerBindings.length > 0) {
+          primary.providerBindings = mergeProviderBindings(primary.providerBindings || [], rawEntry.providerBindings, {
+            rejectedBindings: primary.rejectedBindings || [],
+          });
         }
 
         for (const field of STRING_FALLBACK_FIELDS) {

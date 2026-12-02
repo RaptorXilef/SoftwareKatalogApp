@@ -12,9 +12,15 @@ import {
 } from '../shared/multi-archive-logic.js';
 import {
   DEFAULT_ENABLED_PROVIDERS,
+  DEFAULT_MULTI_PROVIDER_STRATEGY,
+  DEFAULT_PROVIDER_PRIORITY,
   DEFAULT_PROVIDER_SETTINGS,
+  DEFAULT_STRICT_ORIGIN_LOCK,
   normalizeEnabledProviders,
+  normalizeMultiProviderStrategy,
+  normalizeProviderPriority,
   normalizeProviderSettings,
+  normalizeStrictOriginLock,
 } from '../shared/provider-lifecycle-logic.js';
 import {
   DEFAULT_CATALOG_VIEW_MODE,
@@ -60,6 +66,9 @@ const DEFAULT_CONFIG = {
   // Paketquellen & Archiv-Verknüpfung
   archiveSaveMode: 'ask', // 'ask' | 'auto-id' | 'none'
   enabledProviders: [...DEFAULT_ENABLED_PROVIDERS],
+  providerPriority: [...DEFAULT_PROVIDER_PRIORITY.filter((id) => DEFAULT_ENABLED_PROVIDERS.includes(id))],
+  multiProviderStrategy: DEFAULT_MULTI_PROVIDER_STRATEGY,
+  strictOriginLock: DEFAULT_STRICT_ORIGIN_LOCK,
   providerSettings: { ...DEFAULT_PROVIDER_SETTINGS },
   // Sitzungsbasierter Admin-Ausfuehrungsmodus & Policy-Datei
   autoRequestAdminForBatch: false,
@@ -489,6 +498,9 @@ export function getConfig() {
   const language = normalizeConfiguredLanguage(config.language);
   const defaultSortModes = normalizeDefaultSortModes(config.defaultSortModes);
   const enabledProviders = normalizeEnabledProviders(config.enabledProviders);
+  const providerPriority = normalizeProviderPriority(config.providerPriority, enabledProviders);
+  const multiProviderStrategy = normalizeMultiProviderStrategy(config.multiProviderStrategy);
+  const strictOriginLock = normalizeStrictOriginLock(config.strictOriginLock);
   const providerSettings = normalizeProviderSettings(config.providerSettings);
   const backgroundSettings = normalizeBackgroundSettings(config);
   const scanOnStartup = state.scanOnStartup !== false;
@@ -523,6 +535,9 @@ export function getConfig() {
     language,
     defaultSortModes,
     enabledProviders,
+    providerPriority,
+    multiProviderStrategy,
+    strictOriginLock,
     providerSettings,
   };
 }
@@ -546,6 +561,17 @@ export function saveConfig(newSettings) {
   } else {
     merged.enabledProviders = normalizeEnabledProviders(merged.enabledProviders);
   }
+
+  merged.providerPriority = normalizeProviderPriority(
+    newSettings?.providerPriority !== undefined ? newSettings.providerPriority : merged.providerPriority,
+    merged.enabledProviders
+  );
+  merged.multiProviderStrategy = normalizeMultiProviderStrategy(
+    newSettings?.multiProviderStrategy !== undefined ? newSettings.multiProviderStrategy : merged.multiProviderStrategy
+  );
+  merged.strictOriginLock = normalizeStrictOriginLock(
+    newSettings?.strictOriginLock !== undefined ? newSettings.strictOriginLock : merged.strictOriginLock
+  );
 
   if (newSettings?.providerSettings && typeof newSettings.providerSettings === 'object') {
     merged.providerSettings = normalizeProviderSettings({

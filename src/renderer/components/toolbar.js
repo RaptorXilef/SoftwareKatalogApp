@@ -471,6 +471,7 @@ export function initToolbar(handlers) {
     if (act === 'add-software') handlers.onAddSoftware();
     else if (act === 'auto-detect-all') handlers.onAutoDetectAll();
     else if (act === 'winget-matcher') handlers.onOpenWingetMatcher?.();
+    else if (act === 'auto-resolve-archive') handlers.onAutoResolveArchive?.();
     else if (act === 'archive-cleaner') handlers.onOpenArchiveCleaner?.();
     else if (act === 'scan-update') handlers.onScanArchive('update');
     else if (act === 'scan-full') handlers.onScanArchive('full');

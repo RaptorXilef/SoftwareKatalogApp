@@ -2,6 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { dialog } from 'electron';
 import { buildPersistentIconIndexKeys, createIconCacheIndex } from '../shared/icon-cache-store.js';
+import {
+  deriveManualBindingsFromItem,
+  isBindingRejected,
+  mergeProviderBindings,
+  normalizeProviderBinding,
+  normalizeRejectedBindings,
+} from '../shared/multi-provider-logic.js';
+import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
 import { invalidateArchiveIcon, lookupCachedArchiveIcon, queueArchiveIconWarm } from './archive-icon-cache.js';
 import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig } from './config.js';
 import { scanSingleFolder } from './scanner-bridge.js';
@@ -143,6 +151,277 @@ export function persistWebVersion(itemId, webVersion) {
 
   writeCatalogAtomic(catData);
   return true;
+}
+
+function writeMetaJsonFields(appFolder, itemPath, patch) {
+  if (!itemPath) return;
+  const absItemDir = path.resolve(appFolder, itemPath);
+  const metaPath = path.join(absItemDir, '_metadata', 'meta.json');
+  if (!fs.existsSync(metaPath)) return;
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+    Object.assign(meta, patch);
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+  } catch (e) {
+    console.warn(`Konnte meta.json unter ${metaPath} nicht aktualisieren:`, e);
+  }
+}
+
+/**
+ * Aktualisiert `providerBindings`, `rejectedBindings`, `pinnedProvider` und optional `webVersion`
+ * eines Archiv-Eintrags atomar in `catalog.json` und `_metadata/meta.json`.
+ */
+export function updateItemProviderBindings(
+  itemId,
+  { incomingBindings = [], rejectedBindings = null, pinnedProvider = undefined, webVersion = undefined } = {}
+) {
+  const { absJsonPath, appFolder } = getConfig();
+  if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
+
+  const catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+  const item = catData.find((i) => i.id === itemId);
+  if (!item) return { success: false, error: 'Archiv-Eintrag nicht gefunden.' };
+
+  const nextRejected =
+    rejectedBindings !== null
+      ? normalizeRejectedBindings(rejectedBindings)
+      : normalizeRejectedBindings(item.rejectedBindings);
+  const existingBase = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
+    rejectedBindings: nextRejected,
+  });
+  const nextBindings = mergeProviderBindings(existingBase, incomingBindings, {
+    rejectedBindings: nextRejected,
+  });
+
+  item.providerBindings = nextBindings;
+  item.rejectedBindings = nextRejected;
+  if (pinnedProvider !== undefined) {
+    item.pinnedProvider = pinnedProvider ? normalizeProviderId(pinnedProvider) : null;
+  }
+  if (typeof webVersion === 'string' && webVersion.trim()) {
+    item.webVersion = webVersion.trim();
+  }
+
+  writeMetaJsonFields(appFolder, item.path, {
+    providerBindings: item.providerBindings,
+    rejectedBindings: item.rejectedBindings,
+    ...(pinnedProvider !== undefined ? { pinnedProvider: item.pinnedProvider } : {}),
+    ...(typeof webVersion === 'string' && webVersion.trim() ? { webVersion: item.webVersion } : {}),
+  });
+  writeCatalogAtomic(catData);
+  return {
+    success: true,
+    providerBindings: item.providerBindings,
+    rejectedBindings: item.rejectedBindings,
+    pinnedProvider: item.pinnedProvider || null,
+  };
+}
+
+/**
+ * Pinnt (oder loest) den bevorzugten Update-Provider fuer ein Archiv-Programm.
+ */
+export function setItemPinnedProvider(itemId, providerId) {
+  const cleanPin = providerId ? normalizeProviderId(providerId) : null;
+  return updateItemProviderBindings(itemId, { pinnedProvider: cleanPin });
+}
+
+/**
+ * Bestaetigt einen vorgeschlagenen oder automatischen Provider-Treffer (1-Klick-Aktion -> origin: 'manual').
+ */
+export function confirmItemProviderBinding(itemId, providerId, packageId) {
+  const cleanPm = normalizeProviderId(providerId);
+  const cleanPid = String(packageId || '').trim();
+  if (!cleanPm || !cleanPid) {
+    return { success: false, error: 'Ungueltige Provider-Angabe.' };
+  }
+
+  const { absJsonPath, appFolder } = getConfig();
+  if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
+  const catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+  const item = catData.find((i) => i.id === itemId);
+  if (!item) return { success: false, error: 'Archiv-Eintrag nicht gefunden.' };
+
+  const nextRejected = normalizeRejectedBindings(item.rejectedBindings).filter(
+    (r) => !(r.provider === cleanPm && r.packageId.toLowerCase() === cleanPid.toLowerCase())
+  );
+  const existing = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
+    rejectedBindings: nextRejected,
+  });
+  const prevMatch = existing.find(
+    (b) => b.provider === cleanPm && b.packageId.toLowerCase() === cleanPid.toLowerCase()
+  );
+  const confirmed = normalizeProviderBinding({
+    provider: cleanPm,
+    packageId: cleanPid,
+    latestVersion: prevMatch?.latestVersion || null,
+    installedViaThisProvider: Boolean(prevMatch?.installedViaThisProvider),
+    confidence: 1,
+    origin: 'manual',
+    checkedAt: prevMatch?.checkedAt || Date.now(),
+  });
+  const nextBindings = mergeProviderBindings(existing, confirmed ? [confirmed] : [], {
+    rejectedBindings: nextRejected,
+  });
+
+  item.providerBindings = nextBindings;
+  item.rejectedBindings = nextRejected;
+  // Legacy-Felder synchron halten, falls noch kein manuelles Hauptmapping existierte
+  if (!item.packageId && !item.wingetId) {
+    item.packageManager = cleanPm;
+    item.packageId = cleanPid;
+    if (cleanPm === 'winget') {
+      item.wingetId = cleanPid;
+      item.webSourceType = 'winget';
+    } else if (!item.webSourceType || item.webSourceType === 'none') {
+      item.webSourceType = 'provider';
+    }
+  }
+
+  writeMetaJsonFields(appFolder, item.path, {
+    providerBindings: item.providerBindings,
+    rejectedBindings: item.rejectedBindings,
+    packageManager: item.packageManager || '',
+    packageId: item.packageId || '',
+    wingetId: item.wingetId || '',
+    webSourceType: item.webSourceType || 'none',
+  });
+  writeCatalogAtomic(catData);
+  return { success: true, providerBindings: item.providerBindings, rejectedBindings: item.rejectedBindings };
+}
+
+/**
+ * Lehnt einen Provider-Vorschlag dauerhaft ab (`rejectedBindings`), sodass der Auto-Resolver ihn nicht mehr vorschlaegt.
+ */
+export function rejectItemProviderBinding(itemId, providerId, packageId) {
+  const cleanPm = normalizeProviderId(providerId);
+  const cleanPid = String(packageId || '').trim();
+  if (!cleanPm || !cleanPid) {
+    return { success: false, error: 'Ungueltige Provider-Angabe.' };
+  }
+
+  const { absJsonPath, appFolder } = getConfig();
+  if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
+  const catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+  const item = catData.find((i) => i.id === itemId);
+  if (!item) return { success: false, error: 'Archiv-Eintrag nicht gefunden.' };
+
+  const nextRejected = normalizeRejectedBindings([
+    ...(Array.isArray(item.rejectedBindings) ? item.rejectedBindings : []),
+    { provider: cleanPm, packageId: cleanPid, rejectedAt: Date.now() },
+  ]);
+  const nextBindings = (Array.isArray(item.providerBindings) ? item.providerBindings : []).filter(
+    (b) =>
+      !(
+        normalizeProviderId(b?.provider) === cleanPm &&
+        String(b?.packageId || '')
+          .trim()
+          .toLowerCase() === cleanPid.toLowerCase() &&
+        b?.origin !== 'manual'
+      )
+  );
+
+  item.providerBindings = nextBindings;
+  item.rejectedBindings = nextRejected;
+  if (normalizeProviderId(item.pinnedProvider) === cleanPm && !nextBindings.some((b) => b.provider === cleanPm)) {
+    item.pinnedProvider = null;
+  }
+
+  writeMetaJsonFields(appFolder, item.path, {
+    providerBindings: item.providerBindings,
+    rejectedBindings: item.rejectedBindings,
+    pinnedProvider: item.pinnedProvider || null,
+  });
+  writeCatalogAtomic(catData);
+  return { success: true, providerBindings: item.providerBindings, rejectedBindings: item.rejectedBindings };
+}
+
+/**
+ * Stufe C (Cross-Learning): Hinterlegt verifizierte Provider-IDs lokal erkannter Programme
+ * automatisch mit confidence: 1.0 und origin: 'installed' am zugehoerigen Archiv-Eintrag.
+ * Manuelle Overrides und abgelehnte Bindings werden strikt geschuetzt.
+ * @param {Array<Record<string, any>>} installedPrograms
+ */
+export function crossLearnArchiveBindings(installedPrograms = []) {
+  const { absJsonPath, appFolder } = getConfig();
+  if (!fs.existsSync(absJsonPath) || !Array.isArray(installedPrograms) || installedPrograms.length === 0) {
+    return { learnedCount: 0 };
+  }
+
+  let catData;
+  try {
+    catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+  } catch {
+    return { learnedCount: 0 };
+  }
+
+  const byId = new Map(catData.map((item) => [item.id, item]));
+  let learnedCount = 0;
+  let dirty = false;
+  const now = Date.now();
+
+  for (const prog of installedPrograms) {
+    const archiveId = prog?.archiveItemId;
+    if (!archiveId || !byId.has(archiveId)) continue;
+    const item = byId.get(archiveId);
+    const rejected = normalizeRejectedBindings(item.rejectedBindings);
+
+    const rawInstalledBindings = Array.isArray(prog.providerBindings)
+      ? prog.providerBindings
+      : prog.packageManager && prog.packageId
+        ? [
+            {
+              provider: prog.packageManager,
+              packageId: prog.packageId,
+              latestVersion: prog.availableVersion || null,
+              installedViaThisProvider: true,
+              confidence: 1,
+              origin: 'installed',
+              checkedAt: now,
+            },
+          ]
+        : [];
+
+    const verifiable = rawInstalledBindings
+      .map((b) => {
+        const pm = normalizeProviderId(b?.provider);
+        const pid = String(b?.packageId || '').trim();
+        if (!pm || !pid || pm === 'archive' || pm === 'registry' || pm === 'msi') return null;
+        if (isBindingRejected(pm, pid, rejected)) return null;
+        return normalizeProviderBinding({
+          provider: pm,
+          packageId: pid,
+          latestVersion: b?.latestVersion || null,
+          installedViaThisProvider: true,
+          confidence: 1,
+          origin: 'installed',
+          checkedAt: b?.checkedAt || now,
+        });
+      })
+      .filter(Boolean);
+
+    if (verifiable.length === 0) continue;
+
+    const prevBindings = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
+      rejectedBindings: rejected,
+    });
+    const nextBindings = mergeProviderBindings(prevBindings, verifiable, { rejectedBindings: rejected });
+
+    if (JSON.stringify(prevBindings) !== JSON.stringify(nextBindings)) {
+      item.providerBindings = nextBindings;
+      item.rejectedBindings = rejected;
+      writeMetaJsonFields(appFolder, item.path, {
+        providerBindings: nextBindings,
+        rejectedBindings: rejected,
+      });
+      learnedCount++;
+      dirty = true;
+    }
+  }
+
+  if (dirty) {
+    writeCatalogAtomic(catData);
+  }
+  return { learnedCount };
 }
 
 export async function saveMetaJson(targetPath, data) {

@@ -119,7 +119,7 @@ export async function readMsiFileMetadata(msiFilePath) {
     $wi = New-Object -ComObject WindowsInstaller.Installer
     $db = $wi.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $wi, @('${escapeSingleQuotedPs(cleanPath)}', 0))
     $props = @{}
-    foreach ($key in @('ProductName', 'ProductVersion', 'Manufacturer', 'ProductCode')) {
+    foreach ($key in @('ProductName', 'ProductVersion', 'Manufacturer', 'ProductCode', 'UpgradeCode')) {
       $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Value FROM Property WHERE Property = '$key'"))
       $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
       $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
@@ -145,6 +145,7 @@ export async function readMsiFileMetadata(msiFilePath) {
         extractVersion(String(props.ProductVersion || '')) || String(props.ProductVersion || fallbackVersion).trim(),
       publisher: String(props.Manufacturer || '').trim(),
       productCode: normalizeMsiProductCode(props.ProductCode || ''),
+      upgradeCode: normalizeMsiProductCode(props.UpgradeCode || ''),
     };
   } catch {
     return {
@@ -155,6 +156,7 @@ export async function readMsiFileMetadata(msiFilePath) {
       version: fallbackVersion,
       publisher: '',
       productCode: '',
+      upgradeCode: '',
     };
   }
 }

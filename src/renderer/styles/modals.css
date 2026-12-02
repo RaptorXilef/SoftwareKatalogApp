@@ -4343,3 +4343,182 @@
   justify-content: flex-end;
   padding-top: 4px;
 }
+
+/* Provider Priority List (Settings -> Package Managers) */
+.provider-priority-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.provider-priority-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    opacity 0.15s ease;
+
+  &.is-dragging {
+    opacity: 0.45;
+  }
+
+  &.is-drag-over {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  }
+}
+
+.provider-isolated-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+/* Detail Modal Multi-Provider Sources & Bindings */
+.detail-bindings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 58%, var(--surface));
+}
+
+.detail-bindings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.detail-binding-lock-note {
+  font-size: 12px;
+  color: var(--color-warn);
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--color-warn) 40%, var(--border));
+  background: color-mix(in srgb, var(--color-warn) 10%, var(--bg));
+}
+
+.detail-bindings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-binding-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  background: var(--bg);
+
+  &.is-active {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+  }
+
+  &.is-suggested {
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--color-warn) 55%, var(--border));
+  }
+}
+
+.detail-binding-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.detail-binding-id {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.detail-binding-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.detail-binding-ver {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.detail-binding-origin-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface);
+  color: var(--text-muted);
+
+  &.is-manual {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+
+  &.is-installed {
+    color: var(--color-ok);
+    background: color-mix(in srgb, var(--color-ok) 16%, transparent);
+  }
+
+  &.is-auto {
+    color: var(--color-web);
+    background: color-mix(in srgb, var(--color-web) 16%, transparent);
+  }
+
+  &.is-suggested {
+    color: var(--color-warn);
+    background: color-mix(in srgb, var(--color-warn) 16%, transparent);
+  }
+}
+
+.detail-binding-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+
+  &.is-active {
+    color: var(--color-ok);
+    background: color-mix(in srgb, var(--color-ok) 15%, transparent);
+  }
+
+  &.is-pinned {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+}

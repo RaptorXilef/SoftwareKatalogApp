@@ -41,7 +41,7 @@ import {
 import { compareVersions, extractVersion } from '../shared/version.js';
 import { clearArchiveIconCache, getArchiveIconCacheStats, invalidateArchiveIcon } from './archive-icon-cache.js';
 import { evaluatePackageAccess } from './auth-service.js';
-import { loadCatalogWithLiveStatus, saveMetaJson } from './catalog-service.js';
+import { crossLearnArchiveBindings, loadCatalogWithLiveStatus, saveMetaJson } from './catalog-service.js';
 import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig } from './config.js';
 import { isAdminSessionActive, runStartProcessElevated } from './elevated-helper.js';
 import { detectInstallerFile } from './installer-detector.js';
@@ -1334,6 +1334,7 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
       for (const pkg of providerInstalled) collectCachedMeta(pkg.packageManager, pkg.packageId || pkg.id);
       for (const up of providerUpgrades) collectCachedMeta(up.packageManager, up.packageId || up.id);
 
+      const cfgForMerge = getConfig();
       /** @type {Array<ReturnType<typeof mergeInstalledSoftware>[number] & { cachedIconPath?: string }>} */
       const programs = mergeInstalledSoftware({
         wingetExports,
@@ -1346,6 +1347,11 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
         catalogItems,
         includeSystemComponents,
         msiEnabled,
+        providerPriority: cfgForMerge.providerPriority,
+        multiProviderStrategy: cfgForMerge.multiProviderStrategy,
+        strictOriginLock: cfgForMerge.strictOriginLock,
+        enabledProviders: cfgForMerge.enabledProviders,
+        versionCompareDepth: cfgForMerge.versionCompareDepth ?? 3,
       });
 
       // Fuer MS-Store-Apps, die noch keinen lesbaren Namen haben, optional `msstore.show()` (max. 12, Parallelitaet 3)
@@ -1397,6 +1403,7 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
       }
 
       syncArchiveInstalledVersions(programs);
+      crossLearnArchiveBindings(programs);
 
       const iconIndex = getIconCacheIndex();
       for (const prog of programs) {

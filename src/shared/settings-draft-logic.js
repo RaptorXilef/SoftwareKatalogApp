@@ -1,7 +1,14 @@
 import { normalizeBackgroundSettings } from './background-update-logic.js';
 import { normalizeConfiguredLanguage } from './i18n.js';
 import { normalizeArchivePaths } from './multi-archive-logic.js';
-import { normalizeEnabledProviders, normalizeProviderSettings } from './provider-lifecycle-logic.js';
+import {
+  normalizeEnabledProviders,
+  normalizeMultiProviderStrategy,
+  normalizeProviderId,
+  normalizeProviderPriority,
+  normalizeProviderSettings,
+  normalizeStrictOriginLock,
+} from './provider-lifecycle-logic.js';
 import { normalizeCatalogViewMode, normalizeDefaultSortModes, normalizeStartTab } from './unified-packages.js';
 
 export const SETTINGS_TABS = Object.freeze([
@@ -158,6 +165,9 @@ function normalizeVisibleHiddenCats(raw) {
  *   filenamePattern: string,
  *   archiveSaveMode: 'ask' | 'auto-id' | 'none',
  *   enabledProviders: string[],
+ *   providerPriority: string[],
+ *   multiProviderStrategy: 'priority-first' | 'newest-version',
+ *   strictOriginLock: boolean,
  *   vcpkgRoot: string,
  *   updateInterval: number,
  *   scanOnStartup: boolean,
@@ -187,6 +197,10 @@ export function createSettingsDraft(rawSettings = {}) {
         : '';
   const bg = normalizeBackgroundSettings(src);
   const showDevTab = src.showDevTab !== false;
+  const enabledProviders = normalizeEnabledProviders(src.enabledProviders);
+  const providerPriority = normalizeProviderPriority(src.providerPriority, enabledProviders);
+  const multiProviderStrategy = normalizeMultiProviderStrategy(src.multiProviderStrategy);
+  const strictOriginLock = normalizeStrictOriginLock(src.strictOriginLock);
 
   return {
     language: normalizeConfiguredLanguage(src.language),
@@ -205,7 +219,10 @@ export function createSettingsDraft(rawSettings = {}) {
     keepOriginalNameIfVersioned: src.keepOriginalNameIfVersioned !== false,
     filenamePattern: rawPattern || DEFAULT_FILENAME_PATTERN,
     archiveSaveMode: normalizeArchiveSaveMode(src.archiveSaveMode),
-    enabledProviders: normalizeEnabledProviders(src.enabledProviders),
+    enabledProviders,
+    providerPriority,
+    multiProviderStrategy,
+    strictOriginLock,
     vcpkgRoot: rawVcpkgRoot.trim(),
     updateInterval: normalizeUpdateInterval(src.updateInterval),
     scanOnStartup: src.scanOnStartup !== false,
@@ -223,9 +240,7 @@ export function createSettingsDraft(rawSettings = {}) {
  */
 export function toggleDraftProvider(draft, providerId, enabled) {
   const normalizedDraft = createSettingsDraft(draft);
-  const cleanId = String(providerId || '')
-    .trim()
-    .toLowerCase();
+  const cleanId = normalizeProviderId(providerId);
   if (!cleanId) return normalizedDraft;
 
   const nextList = normalizedDraft.enabledProviders.filter((id) => id !== cleanId);
@@ -236,6 +251,36 @@ export function toggleDraftProvider(draft, providerId, enabled) {
   return {
     ...normalizedDraft,
     enabledProviders: nextList,
+    providerPriority: normalizeProviderPriority(normalizedDraft.providerPriority, nextList),
+  };
+}
+
+/**
+ * Verschiebt einen Provider innerhalb von `providerPriority` an eine neue Position (ohne Mutation).
+ * @param {ReturnType<typeof createSettingsDraft>} draft
+ * @param {number} fromIndex
+ * @param {number} toIndex
+ * @returns {ReturnType<typeof createSettingsDraft>}
+ */
+export function reorderDraftProviderPriority(draft, fromIndex, toIndex) {
+  const normalizedDraft = createSettingsDraft(draft);
+  const list = [...normalizedDraft.providerPriority];
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= list.length ||
+    toIndex >= list.length ||
+    fromIndex === toIndex
+  ) {
+    return normalizedDraft;
+  }
+  const [moved] = list.splice(fromIndex, 1);
+  list.splice(toIndex, 0, moved);
+  return {
+    ...normalizedDraft,
+    providerPriority: list,
   };
 }
 
@@ -279,6 +324,8 @@ export function hasSettingsDraftChanges(initialDraft, currentDraft) {
   if (initial.keepOriginalNameIfVersioned !== current.keepOriginalNameIfVersioned) return true;
   if (initial.filenamePattern !== current.filenamePattern) return true;
   if (initial.archiveSaveMode !== current.archiveSaveMode) return true;
+  if (initial.multiProviderStrategy !== current.multiProviderStrategy) return true;
+  if (initial.strictOriginLock !== current.strictOriginLock) return true;
   if (initial.vcpkgRoot !== current.vcpkgRoot) return true;
   if (initial.updateInterval !== current.updateInterval) return true;
   if (initial.scanOnStartup !== current.scanOnStartup) return true;
@@ -298,6 +345,7 @@ export function hasSettingsDraftChanges(initialDraft, currentDraft) {
 
   if (!areArraysEqual(initial.archivePaths, current.archivePaths)) return true;
   if (!areArraysEqual(initial.autoExtensions, current.autoExtensions)) return true;
+  if (!areArraysEqual(initial.providerPriority, current.providerPriority)) return true;
   if (!areSetsEqual(initial.visibleHiddenCats, current.visibleHiddenCats)) return true;
   if (!areSetsEqual(initial.enabledProviders, current.enabledProviders)) return true;
 
@@ -326,6 +374,9 @@ export function buildSettingsSavePlan(initialDraft, currentDraft, baseProviderSe
   const payload = {
     language: current.language,
     enabledProviders: current.enabledProviders,
+    providerPriority: current.providerPriority,
+    multiProviderStrategy: current.multiProviderStrategy,
+    strictOriginLock: current.strictOriginLock,
     providerSettings,
     archiveSaveMode: current.archiveSaveMode,
     archivePaths: current.archivePaths,
@@ -363,10 +414,20 @@ export function buildSettingsSavePlan(initialDraft, currentDraft, baseProviderSe
     initial.autoExtensions.join(',') !== current.autoExtensions.join(',');
 
   const initialEnabledSet = new Set(initial.enabledProviders);
+  const currentEnabledSet = new Set(current.enabledProviders);
   const newlyEnabledProvider = current.enabledProviders.some((id) => !initialEnabledSet.has(id));
   const providersChanged = !areSetsEqual(initial.enabledProviders, current.enabledProviders);
+  const survivingInitialPrio = initial.providerPriority.filter((id) => currentEnabledSet.has(id));
+  const survivingCurrentPrio = current.providerPriority.filter((id) => initialEnabledSet.has(id));
+  const providerResolutionChanged =
+    !areArraysEqual(survivingInitialPrio, survivingCurrentPrio) ||
+    initial.multiProviderStrategy !== current.multiProviderStrategy ||
+    initial.strictOriginLock !== current.strictOriginLock;
   const vcpkgRootChanged = initial.vcpkgRoot !== current.vcpkgRoot;
-  const rescanInstalled = newlyEnabledProvider || (vcpkgRootChanged && current.enabledProviders.includes('vcpkg'));
+  const rescanInstalled =
+    newlyEnabledProvider ||
+    providerResolutionChanged ||
+    (vcpkgRootChanged && current.enabledProviders.includes('vcpkg'));
   const autostartChanged =
     initial.autostartEnabled !== current.autostartEnabled || initial.autostartMode !== current.autostartMode;
   const sortDefaultsChanged =

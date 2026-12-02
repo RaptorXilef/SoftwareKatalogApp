@@ -1,7 +1,18 @@
 import { resolvePackageIcon } from './icon-logic.js';
 import { findMatchingIgnoreRule } from './ignore-logic.js';
 import { isIdLikeDisplayName } from './installed-merger.js';
+import {
+  deriveManualBindingsFromItem,
+  mergeProviderBindings,
+  normalizeRejectedBindings,
+  resolveActiveUpdateProvider,
+} from './multi-provider-logic.js';
 import { evaluatePackagePolicy } from './policy-logic.js';
+import {
+  DEFAULT_MULTI_PROVIDER_STRATEGY,
+  DEFAULT_STRICT_ORIGIN_LOCK,
+  normalizeProviderId,
+} from './provider-lifecycle-logic.js';
 import { compareVersions, extractVersion } from './version.js';
 
 const GENERIC_DIRS = new Set([
@@ -287,7 +298,16 @@ function resolvePcIcon(pcApp, pcIconCache) {
  * Führt Archiv-Einträge (`catalogItems`) und erkannte PC-Programme (`installedApps`)
  * zu einer einheitlichen Paketliste mit `origin` ('both' | 'archive' | 'pc') zusammen.
  */
-export function buildUnifiedPackages({ catalogItems = [], installedApps = [], pcIconCache = null } = {}) {
+export function buildUnifiedPackages({
+  catalogItems = [],
+  installedApps = [],
+  pcIconCache = null,
+  providerPriority = [],
+  multiProviderStrategy = DEFAULT_MULTI_PROVIDER_STRATEGY,
+  strictOriginLock = DEFAULT_STRICT_ORIGIN_LOCK,
+  enabledProviders = null,
+  versionCompareDepth = 3,
+} = {}) {
   const usedPcIndices = new Set();
   const pcByKey = new Map();
 
@@ -295,6 +315,15 @@ export function buildUnifiedPackages({ catalogItems = [], installedApps = [], pc
     const key = getPcPackageKey(installedApps[i]);
     if (key && !pcByKey.has(key)) {
       pcByKey.set(key, i);
+    }
+    if (Array.isArray(installedApps[i]?.providerBindings)) {
+      for (const b of installedApps[i].providerBindings) {
+        const bKey =
+          b?.provider && b?.packageId ? `${normalizeProviderId(b.provider)}:${String(b.packageId).toLowerCase()}` : '';
+        if (bKey && !pcByKey.has(bKey)) {
+          pcByKey.set(bKey, i);
+        }
+      }
     }
   }
 
@@ -313,10 +342,62 @@ export function buildUnifiedPackages({ catalogItems = [], installedApps = [], pc
       ? extractVersion(matchedPc.installedVersion) || matchedPc.installedVersion
       : null;
     const installedVersion = pcVer || item.installedVersion || null;
-    const webVersion = pickHigherWebVersion(item.webVersion, matchedPc?.availableVersion);
 
-    const packageManager = item.packageManager || matchedPc?.packageManager || (item.wingetId ? 'winget' : null);
-    const packageId = item.packageId || item.wingetId || matchedPc?.packageId || null;
+    const rejectedBindings = normalizeRejectedBindings(item.rejectedBindings);
+    const manualBindings = deriveManualBindingsFromItem(item);
+    const pcBindings = Array.isArray(matchedPc?.providerBindings)
+      ? matchedPc.providerBindings
+      : matchedPc?.packageManager && matchedPc?.packageId
+        ? [
+            {
+              provider: matchedPc.packageManager,
+              packageId: matchedPc.packageId,
+              latestVersion: matchedPc.availableVersion || null,
+              installedViaThisProvider: true,
+              confidence: 1,
+              origin: 'installed',
+              checkedAt: 0,
+            },
+          ]
+        : [];
+    const providerBindings = mergeProviderBindings(
+      mergeProviderBindings(manualBindings, item.providerBindings || [], { rejectedBindings }),
+      pcBindings,
+      { rejectedBindings }
+    );
+
+    const customWebSource =
+      item.webVersionUrl && (item.webSourceType === 'web' || item.webSourceType === 'github')
+        ? { type: item.webSourceType, url: item.webVersionUrl, latestVersion: item.webVersion || null }
+        : null;
+
+    const resolution = resolveActiveUpdateProvider({
+      bindings: providerBindings,
+      installedVersion,
+      pinnedProvider: item.pinnedProvider || matchedPc?.pinnedProvider || null,
+      customWebSource,
+      providerPriority,
+      multiProviderStrategy,
+      strictOriginLock,
+      enabledProviders,
+      rejectedBindings,
+      versionCompareDepth,
+    });
+
+    const resolvedBinding = resolution.activeBinding;
+    const resolvedWebVersion =
+      resolution.availableVersion || pickHigherWebVersion(item.webVersion, matchedPc?.availableVersion);
+    const webVersion =
+      multiProviderStrategy === 'newest-version'
+        ? pickHigherWebVersion(resolvedWebVersion, pickHigherWebVersion(item.webVersion, matchedPc?.availableVersion))
+        : resolution.availableVersion || pickHigherWebVersion(item.webVersion, matchedPc?.availableVersion);
+
+    const packageManager =
+      resolvedBinding?.provider ||
+      item.packageManager ||
+      matchedPc?.packageManager ||
+      (item.wingetId ? 'winget' : null);
+    const packageId = resolvedBinding?.packageId || item.packageId || item.wingetId || matchedPc?.packageId || null;
     const wingetId = item.wingetId || (packageManager === 'winget' ? packageId : '') || '';
 
     const archiveIcon = item.icon || null;
@@ -363,8 +444,17 @@ export function buildUnifiedPackages({ catalogItems = [], installedApps = [], pc
       installLocation: matchedPc?.installLocation || '',
       displayIcon: matchedPc?.displayIcon || '',
       pcSource: matchedPc?.source || null,
-      hasWingetUpgrade: Boolean(matchedPc?.hasUpdate),
-      hasProviderUpgrade: Boolean(matchedPc?.hasUpdate),
+      hasWingetUpgrade: Boolean(matchedPc?.hasUpdate || resolution.hasUpdate),
+      hasProviderUpgrade: Boolean(matchedPc?.hasUpdate || resolution.hasUpdate),
+      pinnedProvider: item.pinnedProvider || matchedPc?.pinnedProvider || null,
+      providerBindings,
+      rejectedBindings,
+      binaryFingerprint: item.binaryFingerprint || null,
+      activeProviderResolution: {
+        provider: resolution.activeProvider,
+        lockedToOriginProvider: resolution.lockedToOriginProvider,
+        reason: resolution.reason,
+      },
       installMode: item.installMode || 'interactive',
       silentArgs: item.silentArgs || '',
       innoInfFile: item.innoInfFile || '',
@@ -433,6 +523,25 @@ export function buildUnifiedPackages({ catalogItems = [], installedApps = [], pc
       pcSource: pcApp.source || 'registry',
       hasWingetUpgrade: Boolean(pcApp.hasUpdate),
       hasProviderUpgrade: Boolean(pcApp.hasUpdate),
+      pinnedProvider: pcApp.pinnedProvider || null,
+      providerBindings: Array.isArray(pcApp.providerBindings)
+        ? pcApp.providerBindings
+        : pkgManager && pkgId
+          ? [
+              {
+                provider: normalizeProviderId(pkgManager),
+                packageId: pkgId,
+                latestVersion: webVersion,
+                installedViaThisProvider: true,
+                confidence: 1,
+                origin: 'installed',
+                checkedAt: 0,
+              },
+            ]
+          : [],
+      rejectedBindings: [],
+      binaryFingerprint: null,
+      activeProviderResolution: pcApp.activeProviderResolution || null,
       installMode: 'interactive',
       silentArgs: '',
       innoInfFile: '',

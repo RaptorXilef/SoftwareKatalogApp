@@ -2,9 +2,141 @@ import { normalizeCustomSourcesList } from './provider-sources-parser.js';
 
 export const DEFAULT_ENABLED_PROVIDERS = Object.freeze(['winget', 'archive']);
 
+export const DEFAULT_PROVIDER_PRIORITY = Object.freeze([
+  'winget',
+  'chocolatey',
+  'scoop',
+  'msstore',
+  'archive',
+  'msi',
+  'npm',
+  'bun',
+  'nvm',
+  'pnpm',
+  'composer',
+  'pip',
+  'uv',
+  'cargo',
+  'vcpkg',
+  'dotnet',
+  'pwsh7',
+  'pwsh5',
+]);
+
+const ISOLATED_PROVIDERS = Object.freeze(
+  new Set([
+    'scoop',
+    'msstore',
+    'npm',
+    'bun',
+    'nvm',
+    'pnpm',
+    'composer',
+    'pip',
+    'uv',
+    'cargo',
+    'vcpkg',
+    'dotnet',
+    'pwsh7',
+    'pwsh5',
+  ])
+);
+
+export const DEFAULT_MULTI_PROVIDER_STRATEGY = 'priority-first';
+export const DEFAULT_STRICT_ORIGIN_LOCK = true;
+
 export const DEFAULT_PROVIDER_SETTINGS = Object.freeze({
   vcpkgRoot: '',
 });
+
+const PROVIDER_ID_ALIASES = Object.freeze({
+  choco: 'chocolatey',
+});
+
+/**
+ * Normalisiert eine Provider-ID auf ihre kanonische Schreibweise (z. B. "choco" -> "chocolatey").
+ * @param {unknown} rawId
+ * @returns {string}
+ */
+export function normalizeProviderId(rawId) {
+  const clean = String(rawId || '')
+    .trim()
+    .toLowerCase();
+  if (!clean) return '';
+  return PROVIDER_ID_ALIASES[clean] || clean;
+}
+
+/**
+ * Prueft, ob ein Provider ein isoliertes Oekosystem verwaltet (Schutz vor Cross-Manager-Updates).
+ * @param {unknown} providerId
+ * @returns {boolean}
+ */
+export function isIsolatedProvider(providerId) {
+  const clean = normalizeProviderId(providerId);
+  return Boolean(clean && ISOLATED_PROVIDERS.has(clean));
+}
+
+/**
+ * Normalisiert die Multi-Provider-Strategie auf 'priority-first' oder 'newest-version'.
+ * @param {unknown} raw
+ * @returns {'priority-first' | 'newest-version'}
+ */
+export function normalizeMultiProviderStrategy(raw) {
+  const clean = String(raw || '')
+    .trim()
+    .toLowerCase();
+  return clean === 'newest-version' ? 'newest-version' : DEFAULT_MULTI_PROVIDER_STRATEGY;
+}
+
+/**
+ * Normalisiert strictOriginLock (Standard: true).
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
+export function normalizeStrictOriginLock(raw) {
+  return raw !== false;
+}
+
+/**
+ * Normalisiert die Prioritaetsliste der Provider. Falls enabledProviders uebergeben wird,
+ * bleiben nur aktivierte Provider enthalten und neu aktivierte werden am Ende in Standardreihenfolge ergaenzt.
+ * @param {unknown} rawPriority
+ * @param {string[] | null} [enabledProviders]
+ * @returns {string[]}
+ */
+export function normalizeProviderPriority(rawPriority, enabledProviders = null) {
+  const enabledList = Array.isArray(enabledProviders) ? normalizeEnabledProviders(enabledProviders) : null;
+  const enabledSet = enabledList ? new Set(enabledList) : null;
+
+  const seen = new Set();
+  const ordered = [];
+  const source = Array.isArray(rawPriority) ? rawPriority : [];
+
+  for (const entry of source) {
+    const clean = normalizeProviderId(entry);
+    if (!clean || seen.has(clean)) continue;
+    if (enabledSet && !enabledSet.has(clean)) continue;
+    seen.add(clean);
+    ordered.push(clean);
+  }
+
+  const fallbackPool = enabledList || [...DEFAULT_PROVIDER_PRIORITY];
+  const defaultRank = new Map(DEFAULT_PROVIDER_PRIORITY.map((id, idx) => [id, idx]));
+  const remaining = fallbackPool
+    .filter((id) => !seen.has(id))
+    .sort((a, b) => {
+      const ra = defaultRank.has(a) ? defaultRank.get(a) : Number.MAX_SAFE_INTEGER;
+      const rb = defaultRank.has(b) ? defaultRank.get(b) : Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
+
+  for (const id of remaining) {
+    seen.add(id);
+    ordered.push(id);
+  }
+
+  return ordered;
+}
 
 const PROVIDER_UI_GROUPS = Object.freeze([
   { id: 'system', label: 'System', categories: ['system'] },
@@ -40,7 +172,7 @@ export function normalizeEnabledProviders(raw) {
   const normalized = [];
   for (const entry of raw) {
     if (typeof entry !== 'string') continue;
-    const clean = entry.trim().toLowerCase();
+    const clean = normalizeProviderId(entry);
     if (!clean || seen.has(clean)) continue;
     seen.add(clean);
     normalized.push(clean);

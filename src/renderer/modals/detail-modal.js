@@ -1,7 +1,7 @@
 import { isIdLikeDisplayName } from '../../shared/installed-merger.js';
 import { getInstallModeBadge, resolveDetailInstallMode } from '../../shared/installer-logic.js';
 import { formatMultiRootFileLabel, sortArchiveSetupFiles } from '../../shared/multi-archive-logic.js';
-import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.js';
+import { filterUsableProviders, normalizeProviderId } from '../../shared/provider-lifecycle-logic.js';
 import { buildRemotePackageItem, canDownloadOnline } from '../../shared/unified-packages.js';
 import { compareVersions, extractVersion } from '../../shared/version.js';
 import { getCachedIconForPackage, queueItemsForIconResolution } from '../components/cards.js';
@@ -181,6 +181,23 @@ function buildAvailableInstallSources(
       providerId: effectivePm,
       packageId: effectivePkgId,
       version: st.webVersion || '',
+    });
+  }
+
+  // Alle bestaetigten Multi-Provider-Bindings (in konfigurierter Prioritaetsreihenfolge) einbinden
+  const priorityList = Array.isArray(state.settings?.providerPriority) ? state.settings.providerPriority : [];
+  const confirmedBindings = (Array.isArray(item.providerBindings) ? item.providerBindings : [])
+    .filter((b) => b && b.origin !== 'suggested' && b.provider && b.packageId)
+    .sort((a, b) => {
+      const ia = priorityList.indexOf(normalizeProviderId(a.provider));
+      const ib = priorityList.indexOf(normalizeProviderId(b.provider));
+      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+    });
+  for (const b of confirmedBindings) {
+    pushProviderSource({
+      providerId: b.provider,
+      packageId: b.packageId,
+      version: b.latestVersion || '',
     });
   }
 
@@ -471,6 +488,108 @@ function buildHeroBarHtml(
 
   if (buttons.length === 0) return '';
   return `<div class="detail-hero-bar">${buttons.join('')}</div>`;
+}
+
+function buildProviderBindingsPanelHtml(item, { matchedArchive }) {
+  const bindings = Array.isArray(item.providerBindings) ? item.providerBindings : [];
+  const lockedOrigin = item.activeProviderResolution?.lockedToOriginProvider || null;
+  if (bindings.length === 0 && !lockedOrigin) return '';
+
+  const archiveTargetId = item.inArchive ? item.id : matchedArchive?.id || '';
+  const pinnedPm = normalizeProviderId(item.pinnedProvider || '');
+  const activePm = normalizeProviderId(item.activeProviderResolution?.provider || item.packageManager || '');
+  const priorityList = Array.isArray(state.settings?.providerPriority) ? state.settings.providerPriority : [];
+
+  const sortedBindings = [...bindings].sort((a, b) => {
+    const aSuggested = a.origin === 'suggested' ? 1 : 0;
+    const bSuggested = b.origin === 'suggested' ? 1 : 0;
+    if (aSuggested !== bSuggested) return aSuggested - bSuggested;
+    const ia = priorityList.indexOf(normalizeProviderId(a.provider));
+    const ib = priorityList.indexOf(normalizeProviderId(b.provider));
+    return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+  });
+
+  const formatOriginBadge = (binding) => {
+    const pct = Math.round((Number(binding.confidence) || 0) * 100);
+    if (binding.origin === 'manual') {
+      return `<span class="detail-binding-origin-pill is-manual">${escapeHTML(t('detail.bindingOriginManual'))}</span>`;
+    }
+    if (binding.origin === 'installed') {
+      return `<span class="detail-binding-origin-pill is-installed">${escapeHTML(t('detail.bindingOriginInstalled'))}</span>`;
+    }
+    if (binding.origin === 'auto') {
+      return `<span class="detail-binding-origin-pill is-auto">${escapeHTML(t('detail.bindingOriginAuto', { pct }))}</span>`;
+    }
+    return `<span class="detail-binding-origin-pill is-suggested">${escapeHTML(t('detail.bindingOriginSuggested', { pct }))}</span>`;
+  };
+
+  const rowsHtml = sortedBindings
+    .map((b) => {
+      const pm = normalizeProviderId(b.provider);
+      const badge = getLocalizedProviderBadge(pm, state.providers);
+      const label = badge?.label || pm;
+      const badgeCls = badge?.badgeClass || `is-${pm}`;
+      const isPinned = Boolean(pinnedPm && pinnedPm === pm);
+      const isActive = Boolean(activePm && activePm === pm && b.origin !== 'suggested');
+      const verText = b.latestVersion ? `v${b.latestVersion}` : '-';
+
+      let actionsHtml = '';
+      if (archiveTargetId) {
+        if (b.origin === 'suggested') {
+          actionsHtml = `
+            <button type="button" class="btn btn-primary btn-xs" data-detail-binding-confirm data-binding-archive-id="${escapeHTML(archiveTargetId)}" data-binding-provider="${escapeHTML(pm)}" data-binding-package-id="${escapeHTML(b.packageId)}">✓ ${escapeHTML(t('detail.bindingConfirmBtn'))}</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-detail-binding-reject data-binding-archive-id="${escapeHTML(archiveTargetId)}" data-binding-provider="${escapeHTML(pm)}" data-binding-package-id="${escapeHTML(b.packageId)}">✕ ${escapeHTML(t('detail.bindingRejectBtn'))}</button>
+          `;
+        } else {
+          actionsHtml = `
+            <button
+              type="button"
+              class="btn ${isPinned ? 'btn-primary' : 'btn-ghost'} btn-xs"
+              data-detail-pin-provider
+              data-binding-archive-id="${escapeHTML(archiveTargetId)}"
+              data-binding-provider="${escapeHTML(isPinned ? '' : pm)}"
+              data-binding-package-id="${escapeHTML(b.packageId)}"
+              title="${escapeHTML(isPinned ? t('detail.bindingUnpinTitle') : t('detail.bindingPinTitle'))}"
+            >
+              📌 ${escapeHTML(isPinned ? t('detail.bindingPinnedBtn') : t('detail.bindingPinBtn'))}
+            </button>
+          `;
+        }
+      }
+
+      return `
+        <div class="detail-binding-row ${b.origin === 'suggested' ? 'is-suggested' : ''} ${isActive ? 'is-active' : ''}">
+          <div class="detail-binding-main">
+            <span class="provider-badge ${escapeHTML(badgeCls)}">${escapeHTML(label)}</span>
+            <code class="detail-binding-id">${escapeHTML(b.packageId)}</code>
+            ${formatOriginBadge(b)}
+            ${isPinned ? `<span class="detail-binding-status-pill is-pinned">📌 ${escapeHTML(t('detail.bindingPinnedBadge'))}</span>` : isActive ? `<span class="detail-binding-status-pill is-active">✓ ${escapeHTML(t('detail.bindingActiveBadge'))}</span>` : ''}
+          </div>
+          <div class="detail-binding-right">
+            <span class="detail-binding-ver">${escapeHTML(verText)}</span>
+            ${actionsHtml}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const lockBannerHtml = lockedOrigin
+    ? `<div class="detail-binding-lock-note">🔒 ${escapeHTML(t('detail.bindingOriginLockHint', { provider: getLocalizedProviderBadge(lockedOrigin, state.providers)?.label || lockedOrigin }))}</div>`
+    : '';
+
+  return `
+    <div class="detail-bindings-card">
+      <div class="detail-bindings-head">
+        <strong>🌐 ${escapeHTML(t('detail.bindingsPanelTitle'))}</strong>
+        <span class="muted">${escapeHTML(t('detail.bindingsPanelCount', { count: sortedBindings.length }))}</span>
+      </div>
+      ${lockBannerHtml}
+      <div class="detail-bindings-list">
+        ${rowsHtml}
+      </div>
+    </div>
+  `;
 }
 
 /**
@@ -1118,9 +1237,19 @@ function renderDetailModalCore(
   let selectedSourceKey =
     initialSourceKey && availableSources.some((s) => s.key === initialSourceKey) ? initialSourceKey : null;
   if (!selectedSourceKey && availableSources.length > 0) {
-    const providerSrc = availableSources.find((s) => s.kind === 'provider');
+    const pinnedPm = normalizeProviderId(item.pinnedProvider || '');
+    const activeResolvedPm = normalizeProviderId(item.activeProviderResolution?.provider || '');
+    const pinnedSrc = pinnedPm
+      ? availableSources.find((s) => s.kind === 'provider' && s.providerId === pinnedPm)
+      : null;
+    const resolvedSrc = activeResolvedPm
+      ? availableSources.find((s) => s.kind === 'provider' && s.providerId === activeResolvedPm)
+      : null;
+    const providerSrc = pinnedSrc || resolvedSrc || availableSources.find((s) => s.kind === 'provider');
     const archiveSrc = availableSources.find((s) => s.kind === 'archive');
-    if (item.origin === 'remote' || item.origin === 'pc') {
+    if (pinnedSrc) {
+      selectedSourceKey = pinnedSrc.key;
+    } else if (item.origin === 'remote' || item.origin === 'pc') {
       selectedSourceKey = providerSrc?.key || availableSources[0].key;
     } else if (item.isInstalled && st.hasWebUpdate && providerSrc) {
       selectedSourceKey = providerSrc.key;
@@ -1376,6 +1505,7 @@ function renderDetailModalCore(
         ${buildVersionGridHtml(item, st, { matchedArchive })}
         ${postDownloadBanner}
         ${buildSourceSelectorBarHtml({ availableSources, selectedSourceKey, canDiscoverMoreSources })}
+        ${buildProviderBindingsPanelHtml(item, { matchedArchive })}
         ${buildHeroBarHtml(archiveViewItem, st, {
           provMeta,
           canUninstall,
@@ -1954,6 +2084,93 @@ function renderDetailModalCore(
           initialSourceKey: nextKey,
           discoveredSources,
         });
+      }
+      return;
+    }
+
+    const pinBtn = e.target.closest('[data-detail-pin-provider]');
+    if (pinBtn instanceof HTMLButtonElement) {
+      const targetArchiveId = pinBtn.dataset.bindingArchiveId || '';
+      const targetProvider = pinBtn.dataset.bindingProvider || '';
+      const targetPkgId = pinBtn.dataset.bindingPackageId || '';
+      if (!targetArchiveId) return;
+      const ok = await ensureAdminAuthenticated({ reason: t('modals.authReasonEdit') });
+      if (!ok || !isStillActive()) return;
+      pinBtn.disabled = true;
+      const res = await window.electronAPI.setPinnedProvider(targetArchiveId, targetProvider || null);
+      if (!isStillActive()) return;
+      if (res?.success) {
+        await triggerCatalogReload();
+        const refreshed = getItemById(item.id) || getItemById(targetArchiveId);
+        showToast(
+          targetProvider
+            ? t('detail.bindingPinnedToast', { provider: targetProvider })
+            : t('detail.bindingUnpinnedToast'),
+          { type: 'success' }
+        );
+        if (refreshed) {
+          const nextKey =
+            targetProvider && targetPkgId ? `provider:${targetProvider}:${targetPkgId.toLowerCase()}` : null;
+          renderDetailModalCore(refreshed, {
+            freshDownload,
+            initialTab: 'overview',
+            initialSourceKey: nextKey,
+            discoveredSources,
+          });
+        }
+      } else {
+        pinBtn.disabled = false;
+        showToast(res?.error || t('common.unknownError'), { type: 'error' });
+      }
+      return;
+    }
+
+    const confirmBindBtn = e.target.closest('[data-detail-binding-confirm]');
+    if (confirmBindBtn instanceof HTMLButtonElement) {
+      const targetArchiveId = confirmBindBtn.dataset.bindingArchiveId || '';
+      const targetProvider = confirmBindBtn.dataset.bindingProvider || '';
+      const targetPkgId = confirmBindBtn.dataset.bindingPackageId || '';
+      if (!targetArchiveId || !targetProvider || !targetPkgId) return;
+      const ok = await ensureAdminAuthenticated({ reason: t('modals.authReasonEdit') });
+      if (!ok || !isStillActive()) return;
+      confirmBindBtn.disabled = true;
+      const res = await window.electronAPI.confirmProviderBinding(targetArchiveId, targetProvider, targetPkgId);
+      if (!isStillActive()) return;
+      if (res?.success) {
+        await triggerCatalogReload();
+        const refreshed = getItemById(item.id) || getItemById(targetArchiveId);
+        showToast(t('detail.bindingConfirmedToast', { id: targetPkgId }), { type: 'success' });
+        if (refreshed) {
+          renderDetailModalCore(refreshed, { freshDownload, initialTab: 'overview', discoveredSources });
+        }
+      } else {
+        confirmBindBtn.disabled = false;
+        showToast(res?.error || t('common.unknownError'), { type: 'error' });
+      }
+      return;
+    }
+
+    const rejectBindBtn = e.target.closest('[data-detail-binding-reject]');
+    if (rejectBindBtn instanceof HTMLButtonElement) {
+      const targetArchiveId = rejectBindBtn.dataset.bindingArchiveId || '';
+      const targetProvider = rejectBindBtn.dataset.bindingProvider || '';
+      const targetPkgId = rejectBindBtn.dataset.bindingPackageId || '';
+      if (!targetArchiveId || !targetProvider || !targetPkgId) return;
+      const ok = await ensureAdminAuthenticated({ reason: t('modals.authReasonEdit') });
+      if (!ok || !isStillActive()) return;
+      rejectBindBtn.disabled = true;
+      const res = await window.electronAPI.rejectProviderBinding(targetArchiveId, targetProvider, targetPkgId);
+      if (!isStillActive()) return;
+      if (res?.success) {
+        await triggerCatalogReload();
+        const refreshed = getItemById(item.id) || getItemById(targetArchiveId);
+        showToast(t('detail.bindingRejectedToast', { id: targetPkgId }), { type: 'info' });
+        if (refreshed) {
+          renderDetailModalCore(refreshed, { freshDownload, initialTab: 'overview', discoveredSources });
+        }
+      } else {
+        rejectBindBtn.disabled = false;
+        showToast(res?.error || t('common.unknownError'), { type: 'error' });
       }
       return;
     }
