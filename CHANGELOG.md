@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.36.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.35.0...v1.36.0) (2026-12-02)
+
+### 🚀 Features
+
+* **providers:** add multi-provider update resolution, priority strategy and automatic archive recognition ([4c24cd0](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/4c24cd0325a05cf01d374d4312d5c6edb0a7380e))
+
+### 🐛 Bug Fixes
+
+* **scan:** isolate PC-only scan from online checks, rename scan buttons and harden multi-provider execution ([97de9a0](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/97de9a06990f41b8c8aca3a4f7998d05943b8ff6))
+
 ## [1.35.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.34.1...v1.35.0) (2026-12-02)
 
 ### 🚀 Features
