@@ -134,10 +134,22 @@ export async function renderSettingsModal(initialTab = 'general') {
       : Promise.resolve(state.authStatus),
     typeof window.electronAPI?.getAutostartStatus === 'function'
       ? window.electronAPI.getAutostartStatus()
-      : Promise.resolve({ supported: false, enabled: false, mode: 'normal' }),
+      : Promise.resolve({
+          supported: false,
+          enabled: false,
+          mode: 'normal',
+          adminTaskExists: false,
+          normalEnabled: false,
+        }),
     typeof window.electronAPI?.getBackgroundStatus === 'function'
       ? window.electronAPI.getBackgroundStatus()
-      : Promise.resolve({ isChecking: false, isElevated: false, autoUpdatePaused: false }),
+      : Promise.resolve({
+          isChecking: false,
+          isElevated: false,
+          autoUpdatePaused: false,
+          lastCheckAt: null,
+          availableUpdateCount: 0,
+        }),
     typeof window.electronAPI?.getI18nState === 'function' ? window.electronAPI.getI18nState() : Promise.resolve(null),
   ]);
 
@@ -159,8 +171,20 @@ export async function renderSettingsModal(initialTab = 'general') {
   let currentAuthStatus = applyAuthStatus(initialAuthStatus || state.authStatus);
   renderAuthHeaderControls();
 
-  let currentAutostartStatus = initialAutostartStatus || { supported: false, enabled: false, mode: 'normal' };
-  let currentBgStatus = initialBgStatus || { isChecking: false, isElevated: false, autoUpdatePaused: false };
+  let currentAutostartStatus = initialAutostartStatus || {
+    supported: false,
+    enabled: false,
+    mode: 'normal',
+    adminTaskExists: false,
+    normalEnabled: false,
+  };
+  let currentBgStatus = initialBgStatus || {
+    isChecking: false,
+    isElevated: false,
+    autoUpdatePaused: false,
+    lastCheckAt: null,
+    availableUpdateCount: 0,
+  };
   let autoUpdateSearchSource = 'all';
   let autoUpdateSearchQuery = '';
   let autoUpdateManualMatchType = 'packageId';
@@ -622,7 +646,14 @@ export async function renderSettingsModal(initialTab = 'general') {
     `;
   };
 
-  let currentAdminStatus = initialAdminStatus || state.adminSession || { mode: 'off', supported: true };
+  let currentAdminStatus = initialAdminStatus ||
+    state.adminSession || {
+      mode: 'off',
+      supported: true,
+      isProcessElevated: false,
+      isSessionActive: false,
+      canUseAdmin: false,
+    };
   if (initialAdminStatus) {
     state.adminSession = { ...state.adminSession, ...initialAdminStatus };
     renderAdminSessionButton();

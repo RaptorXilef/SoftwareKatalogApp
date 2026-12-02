@@ -1,4 +1,7 @@
-interface Window {
-  // biome-ignore lint/suspicious/noExplicitAny: Preload contextBridge exposes dynamic IPC methods
-  electronAPI: Record<string, any>;
+import type { ElectronAPI } from '../shared/ipc-contract.ts';
+
+declare global {
+  interface Window {
+    electronAPI: ElectronAPI;
+  }
 }

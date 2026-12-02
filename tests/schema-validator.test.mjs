@@ -8,7 +8,7 @@ import {
   validateRegistryDumpJson,
   validateStateJson,
   wrapCatalogEnvelope,
-} from '../src/shared/schema-validator.js';
+} from '../src/shared/schema-validator.ts';
 
 describe('schema-validator', () => {
   it('validiert config.json und faellt bei defekten Feldtypen auf Defaults zurueck', () => {

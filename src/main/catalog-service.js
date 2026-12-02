@@ -16,7 +16,7 @@ import {
   validateCatalogJson,
   validateMetaJson,
   wrapCatalogEnvelope,
-} from '../shared/schema-validator.js';
+} from '../shared/schema-validator.ts';
 import { invalidateArchiveIcon, lookupCachedArchiveIcon, queueArchiveIconWarm } from './archive-icon-cache.js';
 import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig } from './config.js';
 import {

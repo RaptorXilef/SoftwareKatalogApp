@@ -2,15 +2,32 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 Tage
+const DEFAULT_MAX_CACHE_ENTRIES = 1000;
 
 /**
- * Erstellt einen persistenten Offline-first-JSON-Cache.
+ * Erstellt einen persistenten Offline-first-JSON-Cache mit Groessenbegrenzung (maxEntries).
  * Läuft ein Eintrag ab (> ttlMs) und schlägt der Online-Abruf fehl, bleibt der bestehende
  * Cache dauerhaft gültig und wird mit `isStale: true` sowie seinem Zeitstempel ausgeliefert.
  */
-export function createProviderCache({ filePath, ttlMs = DEFAULT_CACHE_TTL_MS, now = () => Date.now() }) {
+export function createProviderCache({
+  filePath,
+  ttlMs = DEFAULT_CACHE_TTL_MS,
+  maxEntries = DEFAULT_MAX_CACHE_ENTRIES,
+  now = () => Date.now(),
+}) {
+  const safeMaxEntries = Math.max(50, Math.trunc(Number(maxEntries) || DEFAULT_MAX_CACHE_ENTRIES));
   let loaded = false;
   let store = { version: 1, entries: {} };
+
+  function pruneToLimit() {
+    const keys = Object.keys(store.entries);
+    if (keys.length <= safeMaxEntries) return;
+    keys.sort((a, b) => (Number(store.entries[a]?.updatedAt) || 0) - (Number(store.entries[b]?.updatedAt) || 0));
+    const excess = keys.length - safeMaxEntries;
+    for (let i = 0; i < excess; i++) {
+      delete store.entries[keys[i]];
+    }
+  }
 
   function ensureLoaded() {
     if (loaded) return;
@@ -60,6 +77,7 @@ export function createProviderCache({ filePath, ttlMs = DEFAULT_CACHE_TTL_MS, no
       data,
       updatedAt,
     };
+    pruneToLimit();
     persist();
     return updatedAt;
   }

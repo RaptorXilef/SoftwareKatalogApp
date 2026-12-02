@@ -5,6 +5,7 @@ import { hasTrayStartupArg } from '../shared/background-update-logic.js';
 import { t } from '../shared/i18n.js';
 import { buildExportPolicyPayload, validateImportPolicyPayload } from '../shared/policy-logic.js';
 import { normalizeCatalogViewMode } from '../shared/unified-packages.js';
+import { createWindowHibernateController, DEFAULT_TRAY_HIBERNATE_GRACE_MS } from '../shared/window-hibernate-logic.ts';
 import { checkAppUpdate, downloadAndInstallAppUpdate } from './app-updater.js';
 import { executeArchiveCleanup, previewArchiveCleanup, setKeepAllVersions } from './archive-cleaner.js';
 import { checkArchiveTargetCollision, findExistingArchiveLink, linkPackageToArchive } from './archive-linker.js';
@@ -71,6 +72,7 @@ import {
   inspectArchiveRootPath,
   migrateUserFileFromLegacy,
   saveConfig,
+  trimConfigCaches,
 } from './config.js';
 import {
   configureDevActions,
@@ -127,8 +129,9 @@ import {
 } from './ignore-service.js';
 import { loadInstalledSnapshotAsync, saveInstalledSnapshotAsync } from './installed-snapshot.js';
 import { detectInstallerFile } from './installer-detector.js';
+import { createTypedIpcRegistrar } from './ipc-typed.ts';
 import { cancelJob, createJob, dismissJob, getJobsSnapshot } from './jobs.js';
-import { flushAppLogsSync } from './logger.js';
+import { appLog, flushAppLogsSync } from './logger.js';
 import { registerMediaScheme, setupMediaProtocolHandler } from './media-protocol.js';
 import { installProviderManager, uninstallProviderManager } from './providers/manager-bootstrap.js';
 import { installLocalMsi, readMsiFileMetadata } from './providers/msi-provider.js';
@@ -183,6 +186,7 @@ import {
   getIconCacheStats,
   getInstalledApps,
   recordInnoInfFile,
+  releaseIdleMemoryCaches,
   scanInstalledSoftware,
   scanLocalVersions,
   uninstallSoftware,
@@ -209,6 +213,35 @@ let mainWindow = null;
 let isQuitting = false;
 let pendingNavTab = null;
 let pendingOpenSettings = false;
+
+const windowHibernate = createWindowHibernateController({
+  graceMs: DEFAULT_TRAY_HIBERNATE_GRACE_MS,
+  canHibernate: () => {
+    if (isQuitting || !isTrayActive()) return false;
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isVisible()) return false;
+    const hasRunningJob = getJobsSnapshot().some((j) => j.status === 'running');
+    if (hasRunningJob) return false;
+    const queueState = getQueueState();
+    if (queueState?.isRunning) return false;
+    return true;
+  },
+  onHibernate: ({ reason }) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        const isMax = mainWindow.isMaximized();
+        const b = isMax ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+        windowHibernate.captureWindowBounds(b, isMax);
+      } catch {
+        // Ignorieren
+      }
+      mainWindow.destroy();
+      mainWindow = null;
+    }
+    releaseIdleMemoryCaches();
+    trimConfigCaches();
+    appLog.info('tray-hibernate', `BrowserWindow im Tray-Leerlauf freigegeben (${reason})`);
+  },
+});
 
 function isSettingsLockedByAuth(authStatus) {
   return Boolean(authStatus?.enabled && !authStatus?.isAuthenticated);
@@ -243,12 +276,14 @@ function applyWindowTaskbarIcon(win, windowIcon, iconPath) {
 function createWindow({ showOnReady = true } = {}) {
   const iconPath = resolveAppIconPath();
   const windowIcon = loadAppWindowIcon(iconPath);
+  const { bounds: savedBounds, isMaximized: savedMaximized } = windowHibernate.getSavedBounds();
 
   /** @type {Electron.BrowserWindowConstructorOptions} */
   const windowOptions = {
     title: t('app.title'),
-    width: 1280,
-    height: 860,
+    width: savedBounds?.width ?? 1280,
+    height: savedBounds?.height ?? 860,
+    ...(savedBounds ? { x: savedBounds.x, y: savedBounds.y } : {}),
     minWidth: 900,
     minHeight: 640,
     show: false,
@@ -279,14 +314,32 @@ function createWindow({ showOnReady = true } = {}) {
   mainWindow.once('ready-to-show', () => {
     if (showOnReady && mainWindow && !mainWindow.isDestroyed()) {
       applyWindowTaskbarIcon(mainWindow, windowIcon, iconPath);
+      if (savedMaximized) {
+        mainWindow.maximize();
+      }
       mainWindow.show();
+      windowHibernate.markWindowShown();
     }
+  });
+
+  mainWindow.on('show', () => {
+    windowHibernate.markWindowShown();
+  });
+
+  mainWindow.on('focus', () => {
+    windowHibernate.markWindowShown();
   });
 
   mainWindow.on('close', (event) => {
     if (!isQuitting && isTrayActive() && getConfig().minimizeToTrayOnClose !== false) {
       event.preventDefault();
-      mainWindow?.hide();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const isMax = mainWindow.isMaximized();
+        const b = isMax ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+        windowHibernate.captureWindowBounds(b, isMax);
+        mainWindow.hide();
+        windowHibernate.scheduleHibernate({ reason: 'close-to-tray' });
+      }
     }
   });
 
@@ -296,14 +349,18 @@ function createWindow({ showOnReady = true } = {}) {
 }
 
 function showMainWindow({ targetTab = null, openSettings = false } = {}) {
+  windowHibernate.markWindowShown();
   if (!mainWindow || mainWindow.isDestroyed()) {
-    pendingNavTab = targetTab || null;
+    pendingNavTab = targetTab || windowHibernate.getLastActiveTab() || null;
     pendingOpenSettings = Boolean(openSettings);
     createWindow({ showOnReady: true });
-    if ((pendingNavTab || pendingOpenSettings) && mainWindow) {
+    if (mainWindow) {
       const targetWin = mainWindow;
       targetWin.webContents.once('did-finish-load', () => {
         if (targetWin.isDestroyed()) return;
+        targetWin.webContents.send('jobs-updated', getJobsSnapshot());
+        targetWin.webContents.send('queue-updated', getQueueState());
+        targetWin.webContents.send('background-status-updated', getBackgroundUpdaterStatus());
         if (pendingNavTab) {
           targetWin.webContents.send('navigate-tab', pendingNavTab);
           pendingNavTab = null;
@@ -334,26 +391,16 @@ function showMainWindow({ targetTab = null, openSettings = false } = {}) {
 
 function quitApp() {
   isQuitting = true;
+  windowHibernate.dispose();
   stopBackgroundUpdater();
   destroyTrayService();
   app.quit();
 }
 
-function handleIpc(channel, handler) {
-  ipcMain.removeHandler(channel);
-  ipcMain.handle(channel, async (event, ...args) => {
-    const access = checkAdminIpcAccess(channel);
-    if (!access.allowed) {
-      return {
-        success: false,
-        authRequired: true,
-        code: access.code || 'AUTH_REQUIRED',
-        error: access.error || t('dialogs.authRequiredError'),
-      };
-    }
-    return handler(event, ...args);
-  });
-}
+const handleIpc = createTypedIpcRegistrar(ipcMain, {
+  checkAccess: checkAdminIpcAccess,
+  getDefaultAuthError: () => t('dialogs.authRequiredError'),
+});
 
 function registerBundleIpcHandlers() {
   // Paketbündel (zentral in data/bundles.json)
@@ -454,6 +501,10 @@ function registerIpcHandlers() {
       } catch {
         console.warn('Ungültige URL blockiert:', url);
       }
+    });
+
+    ipcMain.on('ui-active-tab-changed', (_e, tab) => {
+      windowHibernate.setLastActiveTab(tab);
     });
   }
 
@@ -660,6 +711,7 @@ function registerIpcHandlers() {
   handleIpc('autostart-get-status', () => getAutostartStatus());
   handleIpc('tray-sync-update-count', (_e, count) => {
     const status = setBackgroundUpdateCount(count);
+    windowHibernate.setLastTrayUpdateCount(status.availableUpdateCount);
     updateTrayState({ updateCount: status.availableUpdateCount });
     return { success: true, updateCount: status.availableUpdateCount };
   });
@@ -725,7 +777,9 @@ function registerIpcHandlers() {
   });
   handleIpc('create-backup', () => createBackup());
   handleIpc('restore-backup', () => restoreBackup());
-  handleIpc('export-diagnostic-bundle', () => exportDiagnosticBundle());
+  handleIpc('export-diagnostic-bundle', () =>
+    exportDiagnosticBundle({ windowHibernateSnapshot: windowHibernate.getSnapshot() })
+  );
   handleIpc('open-logs-folder', () => openLogsFolder());
 
   // App Self-Update
@@ -951,6 +1005,7 @@ if (app.isPackaged && !app.requestSingleInstanceLock()) {
 
     configureBackgroundUpdater({
       onStatusChange: (status) => {
+        windowHibernate.setLastTrayUpdateCount(status.availableUpdateCount);
         updateTrayState({
           updateCount: status.availableUpdateCount,
           isChecking: status.isChecking,
@@ -968,13 +1023,18 @@ if (app.isPackaged && !app.requestSingleInstanceLock()) {
     });
 
     registerIpcHandlers();
-    createWindow({ showOnReady: !startedInTray });
+    if (windowHibernate.shouldCreateWindowOnStartup({ startedInTray, isTrayAvailable: isTrayActive() })) {
+      createWindow({ showOnReady: true });
+    } else {
+      appLog.info('tray-hibernate', 'App im --tray-Modus ohne Chromium-BrowserWindow gestartet');
+    }
     void initBackgroundUpdater({ startedInTray });
   });
 
   let isQuittingWithHelperCleanup = false;
   app.on('before-quit', (event) => {
     isQuitting = true;
+    windowHibernate.dispose();
     stopBackgroundUpdater();
     destroyTrayService();
     flushAppLogsSync();

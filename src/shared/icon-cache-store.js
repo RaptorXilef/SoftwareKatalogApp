@@ -131,6 +131,7 @@ export function buildPersistentIconIndexKeys({
  *   cacheDir?: string,
  *   positiveTtlMs?: number,
  *   negativeTtlMs?: number,
+ *   maxEntries?: number,
  *   now?: () => number,
  *   isOnline?: () => boolean,
  * }} [options]
@@ -139,14 +140,26 @@ export function createIconCacheIndex({
   cacheDir,
   positiveTtlMs = ICON_CACHE_POSITIVE_TTL_MS,
   negativeTtlMs = ICON_CACHE_NEGATIVE_TTL_MS,
+  maxEntries = 1500,
   now = () => Date.now(),
   isOnline = () => true,
 } = {}) {
+  const safeMaxEntries = Math.max(100, Math.trunc(Number(maxEntries) || 1500));
   const resolvedCacheDir = cacheDir ? path.resolve(cacheDir) : '';
   const indexPath = resolvedCacheDir ? path.join(resolvedCacheDir, ICON_CACHE_INDEX_FILENAME) : '';
   let loaded = false;
   /** @type {{ version: number, entries: Record<string, { status: 'hit' | 'miss', fileName?: string, sourceType?: string, updatedAt: number }> }} */
   let store = { version: 1, entries: {} };
+
+  function pruneEntriesToLimit() {
+    const keys = Object.keys(store.entries);
+    if (keys.length <= safeMaxEntries) return;
+    keys.sort((a, b) => (Number(store.entries[a]?.updatedAt) || 0) - (Number(store.entries[b]?.updatedAt) || 0));
+    const excess = keys.length - safeMaxEntries;
+    for (let i = 0; i < excess; i++) {
+      delete store.entries[keys[i]];
+    }
+  }
 
   function ensureLoaded() {
     if (loaded) return;
@@ -301,7 +314,10 @@ export function createIconCacheIndex({
         updatedAt: timestamp,
       };
     }
-    if (list.length > 0) persist();
+    if (list.length > 0) {
+      pruneEntriesToLimit();
+      persist();
+    }
   }
 
   /**
@@ -318,7 +334,10 @@ export function createIconCacheIndex({
         updatedAt: timestamp,
       };
     }
-    if (list.length > 0) persist();
+    if (list.length > 0) {
+      pruneEntriesToLimit();
+      persist();
+    }
   }
 
   function getStats() {

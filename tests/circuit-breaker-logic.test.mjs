@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createProviderCircuitBreaker, shouldTripProviderCircuit } from '../src/shared/circuit-breaker-logic.js';
+import { createProviderCircuitBreaker, shouldTripProviderCircuit } from '../src/shared/circuit-breaker-logic.ts';
 
 describe('circuit-breaker-logic', () => {
   it('oeffnet den Circuit nach Erreichen der Fehlerschwelle und erholt sich nach Cooldown (half-open -> closed)', () => {

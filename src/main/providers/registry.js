@@ -1,4 +1,4 @@
-import { createProviderCircuitBreaker, shouldTripProviderCircuit } from '../../shared/circuit-breaker-logic.js';
+import { createProviderCircuitBreaker, shouldTripProviderCircuit } from '../../shared/circuit-breaker-logic.ts';
 import { resolveUpdateExecutionTarget } from '../../shared/multi-provider-logic.js';
 import { normalizeProviderCategory, normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.js';
 import { evaluatePackageAccess } from '../auth-service.js';

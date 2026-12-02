@@ -23,7 +23,7 @@ import {
   normalizeProviderSettings,
   normalizeStrictOriginLock,
 } from '../shared/provider-lifecycle-logic.js';
-import { SCHEMA_VERSIONS, validateConfigJson, validateStateJson } from '../shared/schema-validator.js';
+import { SCHEMA_VERSIONS, validateConfigJson, validateStateJson } from '../shared/schema-validator.ts';
 import {
   DEFAULT_CATALOG_VIEW_MODE,
   DEFAULT_SORT_MODES,
@@ -35,6 +35,7 @@ import { readJsonWithBackupSync, writeJsonAtomicAsync, writeJsonAtomicSync } fro
 
 const CONFIG_MEMORY_CACHE_TTL_MS = 1000;
 const ARCHIVE_REACHABLE_CACHE_TTL_MS = 5000;
+const MAX_ARCHIVE_REACHABLE_CACHE_ENTRIES = 100;
 
 /** @type {{ path: string, data: Record<string, any>, fetchedAt: number } | null} */
 let cachedConfigFile = null;
@@ -429,8 +430,19 @@ function isArchiveRootReachable(absPath, { useCache = false } = {}) {
   } catch {
     reachable = false;
   }
+  if (archiveReachableCache.size >= MAX_ARCHIVE_REACHABLE_CACHE_ENTRIES) {
+    const oldestKey = archiveReachableCache.keys().next().value;
+    if (oldestKey) archiveReachableCache.delete(oldestKey);
+  }
   archiveReachableCache.set(key, { reachable, checkedAt: now });
   return reachable;
+}
+
+/**
+ * Leert temporaere In-Memory-Caches beim Wechsel in den Tray-Hibernate-Leerlauf.
+ */
+export function trimConfigCaches() {
+  archiveReachableCache.clear();
 }
 
 /**

@@ -8,7 +8,7 @@ import {
 } from '../shared/archive-matcher-logic.js';
 import { getI18nLocale } from '../shared/i18n.js';
 import { mergeInstalledSoftware } from '../shared/installed-merger.js';
-import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.js';
+import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.ts';
 import { loadCatalogWithLiveStatus } from './catalog-service.js';
 import { isInsideTargetDir } from './config.js';
 import { createJob } from './jobs.js';

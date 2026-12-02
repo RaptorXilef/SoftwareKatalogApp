@@ -8,11 +8,48 @@ import { buildDiagnosticBundlePayload } from './logger-core.js';
 import { getProviderCircuitStates, listProvidersInfo } from './providers/registry.js';
 import { writeJsonAtomicSync } from './safe-json-store.js';
 
+function collectMemoryTelemetry(windowHibernateSnapshot = null) {
+  const mem = process.memoryUsage();
+  const toMb = (bytes) => Math.round((bytes / (1024 * 1024)) * 10) / 10;
+  let processMetrics = [];
+  let totalWorkingSetMb = 0;
+
+  try {
+    const metrics = app.getAppMetrics();
+    processMetrics = metrics.map((m) => {
+      const wsMb = Math.round(((m.memory?.workingSetSize || 0) / 1024) * 10) / 10;
+      totalWorkingSetMb += wsMb;
+      return {
+        type: m.type,
+        workingSetMb: wsMb,
+        peakWorkingSetMb: Math.round(((m.memory?.peakWorkingSetSize || 0) / 1024) * 10) / 10,
+        cpuPercent: Math.round((m.cpu?.percentCPUUsage || 0) * 10) / 10,
+      };
+    });
+  } catch {
+    processMetrics = [];
+  }
+
+  return {
+    mainProcess: {
+      rssMb: toMb(mem.rss),
+      heapUsedMb: toMb(mem.heapUsed),
+      heapTotalMb: toMb(mem.heapTotal),
+      externalMb: toMb(mem.external),
+    },
+    totalWorkingSetMb: Math.round(totalWorkingSetMb * 10) / 10,
+    processCount: processMetrics.length,
+    processes: processMetrics,
+    ...(windowHibernateSnapshot ? { windowHibernate: windowHibernateSnapshot } : {}),
+  };
+}
+
 /**
  * Exportiert ein anonymisiertes Diagnose-Paket (Logs, Provider-Status, Circuit-Breaker,
- * anonymisierte Konfiguration und Umgebungsinfos) als JSON-Datei.
+ * RAM-/Prozess-Telemetrie, anonymisierte Konfiguration und Umgebungsinfos) als JSON-Datei.
+ * @param {{ windowHibernateSnapshot?: Record<string, any> | null }} [options]
  */
-export async function exportDiagnosticBundle() {
+export async function exportDiagnosticBundle({ windowHibernateSnapshot = null } = {}) {
   const dateStamp = new Date().toISOString().slice(0, 10);
   const { canceled, filePath } = await dialog.showSaveDialog({
     title: 'Diagnose-Paket exportieren',
@@ -40,6 +77,7 @@ export async function exportDiagnosticBundle() {
       circuitStates: getProviderCircuitStates(),
       recentJobs: getJobsSnapshot(),
       logEntries: readRecentLogEntries({ limit: 800, anonymize: true }),
+      memoryTelemetry: collectMemoryTelemetry(windowHibernateSnapshot),
     });
 
     writeJsonAtomicSync(filePath, payload, { createBackup: false });

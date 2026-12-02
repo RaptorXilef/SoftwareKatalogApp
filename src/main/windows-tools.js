@@ -45,7 +45,7 @@ import {
   markScanPhaseMerging,
   markScanSourceDone,
 } from '../shared/scan-progress-logic.js';
-import { validateRegistryDumpJson } from '../shared/schema-validator.js';
+import { validateRegistryDumpJson } from '../shared/schema-validator.ts';
 import { compareVersions, extractVersion } from '../shared/version.js';
 import { clearArchiveIconCache, getArchiveIconCacheStats, invalidateArchiveIcon } from './archive-icon-cache.js';
 import { evaluatePackageAccess } from './auth-service.js';
@@ -1914,6 +1914,18 @@ export function clearIconCache() {
     success: true,
     removedFiles: (base.removedFiles || 0) + (archive.removedFiles || 0),
   };
+}
+
+/**
+ * Gibt fluechtige In-Memory-Caches im Main-Prozess frei (z. B. beim Tray-Hibernate),
+ * damit der RAM-Bedarf im Dauerbetrieb dauerhaft niedrig bleibt.
+ */
+export function releaseIdleMemoryCaches() {
+  startMenuShortcutsCache = null;
+  appxInventoryCache = null;
+  if (failedIconKeys.size > 0) {
+    failedIconKeys.clear();
+  }
 }
 
 function normalizeDirPath(rawDir) {

@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Navigation
   openPath: (p) => ipcRenderer.send('open-path', p),
   openUrl: (url) => ipcRenderer.send('open-url', url),
+  notifyActiveTab: (tab) => ipcRenderer.send('ui-active-tab-changed', tab),
 
   // Multi-Job-Manager
   getJobs: () => ipcRenderer.invoke('get-jobs'),

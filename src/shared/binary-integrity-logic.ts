@@ -3,7 +3,7 @@
  * vor der Ausfuehrung lokaler Installer (.exe/.msi/.msix).
  */
 
-const AUTHENTICODE_STATUS_BY_CODE = Object.freeze({
+const AUTHENTICODE_STATUS_BY_CODE: Readonly<Record<number, string>> = Object.freeze({
   0: 'Valid',
   1: 'UnknownError',
   2: 'NotSigned',
@@ -13,21 +13,56 @@ const AUTHENTICODE_STATUS_BY_CODE = Object.freeze({
   6: 'Incompatible',
 });
 
+export interface AuthenticodeSignatureInfo {
+  status: string;
+  statusMessage: string;
+  signerSubject: string;
+  signerThumbprint: string;
+  isTrusted: boolean;
+}
+
+type BinaryIntegrityReason =
+  | 'sha256-mismatch'
+  | 'signature-hash-mismatch'
+  | 'valid'
+  | 'unsigned-silent-blocked'
+  | 'unsigned-downgraded'
+  | 'unsigned-interactive';
+
+export interface BinaryIntegrityEvaluationInput {
+  sha256Expected?: string;
+  sha256Actual?: string;
+  signature?: Partial<AuthenticodeSignatureInfo> | null;
+  requestedSilent?: boolean;
+  policySilentOnly?: boolean;
+}
+
+export interface BinaryIntegrityDecision {
+  allowed: boolean;
+  blocked: boolean;
+  verified: boolean;
+  downgradeToInteractive: boolean;
+  reason: BinaryIntegrityReason;
+  warning: string;
+  error: string;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
  * Normalisiert einen erwarteten oder berechneten SHA-256-Hash (64 Hex-Zeichen, kleingeschrieben).
- * @param {unknown} value
- * @returns {string}
  */
-export function normalizeSha256(value) {
+export function normalizeSha256(value: unknown): string {
   const clean = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return /^[a-f0-9]{64}$/.test(clean) ? clean : '';
 }
 
 /**
  * Parst die JSON-Ausgabe von PowerShell `Get-AuthenticodeSignature`.
- * @param {string} rawStdout
  */
-export function parseAuthenticodeJson(rawStdout) {
+export function parseAuthenticodeJson(rawStdout: string): AuthenticodeSignatureInfo {
   const clean = String(rawStdout || '')
     .replace(/^\uFEFF/, '')
     .trim();
@@ -42,8 +77,8 @@ export function parseAuthenticodeJson(rawStdout) {
   }
 
   try {
-    const parsed = JSON.parse(clean);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    const parsed: unknown = JSON.parse(clean);
+    if (!isPlainRecord(parsed)) {
       return {
         status: 'CheckFailed',
         statusMessage: 'Ungueltiges Signatur-JSON',
@@ -88,13 +123,6 @@ export function parseAuthenticodeJson(rawStdout) {
  * - Bei SHA-256-Mismatch oder beschaedigter Signatur (`HashMismatch`): Ausfuehrung blockieren.
  * - Bei unsignierter/nicht vertrauenswuerdiger Datei: Silent-Modus automatisch auf interaktiv herabstufen
  *   (oder blockieren, falls eine Policy strikt `policySilentOnly` erzwingt).
- * @param {{
- *   sha256Expected?: string,
- *   sha256Actual?: string,
- *   signature?: { status?: string, statusMessage?: string, signerSubject?: string, isTrusted?: boolean } | null,
- *   requestedSilent?: boolean,
- *   policySilentOnly?: boolean,
- * }} [params]
  */
 export function evaluateBinaryIntegrity({
   sha256Expected = '',
@@ -102,7 +130,7 @@ export function evaluateBinaryIntegrity({
   signature = null,
   requestedSilent = false,
   policySilentOnly = false,
-} = {}) {
+}: BinaryIntegrityEvaluationInput = {}): BinaryIntegrityDecision {
   const expected = normalizeSha256(sha256Expected);
   const actual = normalizeSha256(sha256Actual);
 
@@ -147,7 +175,6 @@ export function evaluateBinaryIntegrity({
     };
   }
 
-  // Unsignierte oder nicht vertrauenswuerdige Datei
   const statusDetail = sigStatus === 'NotSigned' ? 'nicht digital signiert' : `Signaturstatus: ${sigStatus}`;
 
   if (policySilentOnly) {

@@ -8,27 +8,72 @@
 const DEFAULT_FAILURE_THRESHOLD = 3;
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
 
+type CircuitState = 'closed' | 'open' | 'half-open';
+
+interface ProviderCircuitEntry {
+  state: CircuitState;
+  failures: number;
+  openedAt: number | null;
+  lastError: string | null;
+  lastFailureAt: number | null;
+  lastSuccessAt: number | null;
+  totalTrips: number;
+}
+
+interface ProviderCircuitStateSnapshot extends ProviderCircuitEntry {
+  providerId: string;
+  retryAfterMs: number;
+}
+
+interface CircuitExecuteDecision {
+  allowed: boolean;
+  state: CircuitState;
+  retryAfterMs: number;
+  reason: string | null;
+}
+
+interface CircuitFailureOutcome {
+  tripped: boolean;
+  state: CircuitState;
+  failures: number;
+}
+
+export interface ProviderCircuitBreakerOptions {
+  failureThreshold?: number;
+  cooldownMs?: number;
+  nowFn?: () => number;
+}
+
+export interface ProviderCircuitBreaker {
+  canExecute: (providerId: string) => CircuitExecuteDecision;
+  recordSuccess: (providerId: string) => void;
+  recordFailure: (providerId: string, errorMessage?: string) => CircuitFailureOutcome;
+  getState: (providerId: string) => ProviderCircuitStateSnapshot;
+  getAllStates: () => Record<string, ProviderCircuitStateSnapshot>;
+  reset: (providerId?: string) => void;
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object';
+}
+
 /**
  * Entscheidet, ob ein Provider-Fehler/Resultat den Circuit Breaker belasten soll.
  * Benutzerabbrueche (`canceled`/`aborted`) loesen niemals den Circuit Breaker aus.
- * @param {any} resultOrError
- * @returns {boolean}
  */
-export function shouldTripProviderCircuit(resultOrError) {
+export function shouldTripProviderCircuit(resultOrError: unknown): boolean {
   if (!resultOrError) return false;
   if (resultOrError instanceof Error) {
     const msg = String(resultOrError.message || '');
     if (/aborted|canceled|cancelled/i.test(msg)) return false;
     return true;
   }
-  if (typeof resultOrError === 'object') {
+  if (isObjectRecord(resultOrError)) {
     if (resultOrError.canceled || resultOrError.aborted) return false;
     if (resultOrError.timedOut) return true;
     if (resultOrError.success === false) {
-      const errText = String(resultOrError.error || '');
+      const errText = typeof resultOrError.error === 'string' ? resultOrError.error : '';
       if (!errText) return true;
-      // Normale Fachfehler ("nicht gefunden") loesen keinen Circuit-Trip aus,
-      // wohl aber Timeouts, Crashs, nicht lesbares JSON oder Spawn-Fehler.
       if (/nicht gefunden|not found|no package|kein paket/i.test(errText)) {
         return false;
       }
@@ -44,53 +89,40 @@ export function shouldTripProviderCircuit(resultOrError) {
  * - `closed`: normaler Betrieb
  * - `open`: voruebergehend isoliert bis `cooldownMs` abgelaufen sind
  * - `half-open`: nach Ablauf der Cooldown-Zeit darf genau ein Probe-Aufruf laufen
- * @param {{ failureThreshold?: number, cooldownMs?: number, nowFn?: () => number }} [options]
  */
 export function createProviderCircuitBreaker({
   failureThreshold = DEFAULT_FAILURE_THRESHOLD,
   cooldownMs = DEFAULT_COOLDOWN_MS,
   nowFn = () => Date.now(),
-} = {}) {
+}: ProviderCircuitBreakerOptions = {}): ProviderCircuitBreaker {
   const threshold = Math.max(1, Math.trunc(Number(failureThreshold) || DEFAULT_FAILURE_THRESHOLD));
   const cooldown = Math.max(1000, Math.trunc(Number(cooldownMs) || DEFAULT_COOLDOWN_MS));
 
-  /** @type {Map<string, {
-   *   state: 'closed' | 'open' | 'half-open',
-   *   failures: number,
-   *   openedAt: number | null,
-   *   lastError: string | null,
-   *   lastFailureAt: number | null,
-   *   lastSuccessAt: number | null,
-   *   totalTrips: number,
-   * }>} */
-  const states = new Map();
+  const states = new Map<string, ProviderCircuitEntry>();
 
-  const normalizeKey = (providerId) =>
+  const normalizeKey = (providerId: string): string =>
     String(providerId || '')
       .trim()
       .toLowerCase();
 
-  const getOrInit = (providerId) => {
+  const getOrInit = (providerId: string): ProviderCircuitEntry => {
     const key = normalizeKey(providerId);
-    if (!states.has(key)) {
-      states.set(key, {
-        state: 'closed',
-        failures: 0,
-        openedAt: null,
-        lastError: null,
-        lastFailureAt: null,
-        lastSuccessAt: null,
-        totalTrips: 0,
-      });
-    }
-    return states.get(key);
+    const existing = states.get(key);
+    if (existing) return existing;
+    const created: ProviderCircuitEntry = {
+      state: 'closed',
+      failures: 0,
+      openedAt: null,
+      lastError: null,
+      lastFailureAt: null,
+      lastSuccessAt: null,
+      totalTrips: 0,
+    };
+    states.set(key, created);
+    return created;
   };
 
-  /**
-   * Prueft, ob der Provider aktuell ausgefuehrt werden darf.
-   * @param {string} providerId
-   */
-  function canExecute(providerId) {
+  function canExecute(providerId: string): CircuitExecuteDecision {
     const key = normalizeKey(providerId);
     if (!key) return { allowed: true, state: 'closed', retryAfterMs: 0, reason: null };
 
@@ -100,7 +132,7 @@ export function createProviderCircuitBreaker({
     }
 
     const now = nowFn();
-    const elapsed = entry.openedAt ? now - entry.openedAt : cooldown;
+    const elapsed = entry.openedAt !== null ? now - entry.openedAt : cooldown;
     if (elapsed >= cooldown) {
       entry.state = 'half-open';
       return { allowed: true, state: 'half-open', retryAfterMs: 0, reason: null };
@@ -116,11 +148,7 @@ export function createProviderCircuitBreaker({
     };
   }
 
-  /**
-   * Meldet einen erfolgreichen Aufruf und schliesst ggf. den Circuit.
-   * @param {string} providerId
-   */
-  function recordSuccess(providerId) {
+  function recordSuccess(providerId: string): void {
     const key = normalizeKey(providerId);
     if (!key) return;
     const entry = getOrInit(key);
@@ -131,12 +159,7 @@ export function createProviderCircuitBreaker({
     entry.lastSuccessAt = nowFn();
   }
 
-  /**
-   * Meldet einen Fehler und oeffnet den Circuit bei Erreichen des Schwellwerts.
-   * @param {string} providerId
-   * @param {string} [errorMessage]
-   */
-  function recordFailure(providerId, errorMessage = 'Provider error') {
+  function recordFailure(providerId: string, errorMessage = 'Provider error'): CircuitFailureOutcome {
     const key = normalizeKey(providerId);
     if (!key) return { tripped: false, state: 'closed', failures: 0 };
     const entry = getOrInit(key);
@@ -159,10 +182,7 @@ export function createProviderCircuitBreaker({
     return { tripped: false, state: entry.state, failures: entry.failures };
   }
 
-  /**
-   * @param {string} providerId
-   */
-  function getState(providerId) {
+  function getState(providerId: string): ProviderCircuitStateSnapshot {
     const key = normalizeKey(providerId);
     const entry = getOrInit(key);
     const check = canExecute(key);
@@ -179,19 +199,15 @@ export function createProviderCircuitBreaker({
     };
   }
 
-  function getAllStates() {
-    /** @type {Record<string, ReturnType<typeof getState>>} */
-    const out = {};
+  function getAllStates(): Record<string, ProviderCircuitStateSnapshot> {
+    const out: Record<string, ProviderCircuitStateSnapshot> = {};
     for (const key of states.keys()) {
       out[key] = getState(key);
     }
     return out;
   }
 
-  /**
-   * @param {string} [providerId]
-   */
-  function reset(providerId) {
+  function reset(providerId?: string): void {
     if (!providerId) {
       states.clear();
       return;

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { SCHEMA_VERSIONS } from '../shared/schema-validator.js';
+import { SCHEMA_VERSIONS } from '../shared/schema-validator.ts';
 import {
   buildLinkedMetaObject,
   inspectArchiveTargetCollision,

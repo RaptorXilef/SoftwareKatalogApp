@@ -14,62 +14,77 @@ export const SCHEMA_VERSIONS = Object.freeze({
   installedSnapshot: 1,
 });
 
-/**
- * @param {unknown} value
- * @returns {value is Record<string, any>}
- */
-function isPlainObject(value) {
+export interface ValidationResult<T> {
+  data: T;
+  warnings: string[];
+  migrated: boolean;
+  valid: boolean;
+}
+
+export interface CatalogValidationResult {
+  items: Array<Record<string, unknown>>;
+  schemaVersion: number;
+  warnings: string[];
+  migrated: boolean;
+  valid: boolean;
+}
+
+export interface CatalogEnvelope {
+  schemaVersion: number;
+  items: Array<Record<string, unknown>>;
+}
+
+interface ValidatedRegistryEntry {
+  displayName: string;
+  displayVersion: string;
+  publisher: string;
+  uninstallString: string;
+  quietUninstallString: string;
+  displayIcon: string;
+  installLocation: string;
+  registryKey: string;
+  windowsInstaller: number;
+  systemComponent: number;
+  parentKeyName: string;
+}
+
+export interface RegistryDumpValidationResult {
+  entries: ValidatedRegistryEntry[];
+  warnings: string[];
+  valid: boolean;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-/**
- * @param {unknown} value
- * @param {string} fallback
- * @returns {string}
- */
-function asString(value, fallback = '') {
+function asString(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
 
-/**
- * @param {unknown} value
- * @param {boolean} fallback
- * @returns {boolean}
- */
-function asBoolean(value, fallback = false) {
+function asBoolean(value: unknown, fallback = false): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
-/**
- * @param {unknown} value
- * @param {number} fallback
- * @param {{ min?: number, max?: number, integer?: boolean }} [opts]
- * @returns {number}
- */
-function asNumber(value, fallback, { min = -Infinity, max = Infinity, integer = false } = {}) {
+function asNumber(
+  value: unknown,
+  fallback: number,
+  { min = -Infinity, max = Infinity, integer = false }: { min?: number; max?: number; integer?: boolean } = {}
+): number {
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return fallback;
   const clamped = Math.min(max, Math.max(min, num));
   return integer ? Math.trunc(clamped) : clamped;
 }
 
-/**
- * @param {unknown} value
- * @returns {string[]}
- */
-function asStringArray(value) {
+function asStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value.filter((entry) => typeof entry === 'string' && entry.trim().length > 0);
+  return value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0);
 }
 
-/**
- * @param {unknown} value
- * @returns {Record<string, string>}
- */
-function asStringMap(value) {
+function asStringMap(value: unknown): Record<string, string> {
   if (!isPlainObject(value)) return {};
-  /** @type {Record<string, string>} */
-  const out = {};
+  const out: Record<string, string> = {};
   for (const [key, val] of Object.entries(value)) {
     if (typeof key === 'string' && key && (typeof val === 'string' || typeof val === 'number')) {
       out[key] = String(val);
@@ -78,14 +93,9 @@ function asStringMap(value) {
   return out;
 }
 
-/**
- * @param {unknown} value
- * @returns {Record<string, string>}
- */
-function sanitizeFileHashes(value) {
+function sanitizeFileHashes(value: unknown): Record<string, string> {
   if (!isPlainObject(value)) return {};
-  /** @type {Record<string, string>} */
-  const out = {};
+  const out: Record<string, string> = {};
   for (const [fileName, hash] of Object.entries(value)) {
     if (typeof fileName !== 'string' || !fileName.trim()) continue;
     const cleanHash = typeof hash === 'string' ? hash.trim().toLowerCase() : '';
@@ -96,14 +106,12 @@ function sanitizeFileHashes(value) {
   return out;
 }
 
-/**
- * @param {unknown} rawVersion
- * @param {number} currentVersion
- * @param {string} label
- * @param {string[]} warnings
- * @returns {{ migrated: boolean, schemaVersion: number }}
- */
-function checkSchemaVersion(rawVersion, currentVersion, label, warnings) {
+function checkSchemaVersion(
+  rawVersion: unknown,
+  currentVersion: number,
+  label: string,
+  warnings: string[]
+): { migrated: boolean; schemaVersion: number } {
   if (rawVersion === undefined || rawVersion === null) {
     return { migrated: true, schemaVersion: currentVersion };
   }
@@ -123,13 +131,12 @@ function checkSchemaVersion(rawVersion, currentVersion, label, warnings) {
 
 /**
  * Validiert `config.json` gegen das aktuelle Schema und faellt bei defekten Feldern auf `defaults` zurueck.
- * @param {unknown} raw
- * @param {Record<string, any>} [defaults]
- * @returns {{ data: Record<string, any>, warnings: string[], migrated: boolean, valid: boolean }}
  */
-export function validateConfigJson(raw, defaults = {}) {
-  /** @type {string[]} */
-  const warnings = [];
+export function validateConfigJson(
+  raw: unknown,
+  defaults: Record<string, unknown> = {}
+): ValidationResult<Record<string, unknown>> {
+  const warnings: string[] = [];
   if (!isPlainObject(raw)) {
     warnings.push('config.json: root must be a JSON object, falling back to defaults');
     return {
@@ -141,8 +148,7 @@ export function validateConfigJson(raw, defaults = {}) {
   }
 
   const versionInfo = checkSchemaVersion(raw.schemaVersion, SCHEMA_VERSIONS.config, 'config.json', warnings);
-  /** @type {Record<string, any>} */
-  const out = { ...defaults, ...raw, schemaVersion: versionInfo.schemaVersion };
+  const out: Record<string, unknown> = { ...defaults, ...raw, schemaVersion: versionInfo.schemaVersion };
 
   const stringFields = [
     'targetPath',
@@ -253,13 +259,12 @@ export function validateConfigJson(raw, defaults = {}) {
 
 /**
  * Validiert `state.json` (lokaler PC-State in userData).
- * @param {unknown} raw
- * @param {Record<string, any>} [defaults]
- * @returns {{ data: Record<string, any>, warnings: string[], migrated: boolean, valid: boolean }}
  */
-export function validateStateJson(raw, defaults = {}) {
-  /** @type {string[]} */
-  const warnings = [];
+export function validateStateJson(
+  raw: unknown,
+  defaults: Record<string, unknown> = {}
+): ValidationResult<Record<string, unknown>> {
+  const warnings: string[] = [];
   if (!isPlainObject(raw)) {
     warnings.push('state.json: root must be a JSON object, falling back to defaults');
     return {
@@ -271,8 +276,7 @@ export function validateStateJson(raw, defaults = {}) {
   }
 
   const versionInfo = checkSchemaVersion(raw.schemaVersion, SCHEMA_VERSIONS.state, 'state.json', warnings);
-  /** @type {Record<string, any>} */
-  const out = { ...defaults, ...raw, schemaVersion: versionInfo.schemaVersion };
+  const out: Record<string, unknown> = { ...defaults, ...raw, schemaVersion: versionInfo.schemaVersion };
 
   if (raw.installedVersions !== undefined) {
     if (!isPlainObject(raw.installedVersions)) {
@@ -312,13 +316,9 @@ export function validateStateJson(raw, defaults = {}) {
 
 /**
  * Validiert `_metadata/meta.json` eines Archiv-Programms.
- * @param {unknown} raw
- * @param {string} [fallbackName]
- * @returns {{ data: Record<string, any>, warnings: string[], migrated: boolean, valid: boolean }}
  */
-export function validateMetaJson(raw, fallbackName = '') {
-  /** @type {string[]} */
-  const warnings = [];
+export function validateMetaJson(raw: unknown, fallbackName = ''): ValidationResult<Record<string, unknown>> {
+  const warnings: string[] = [];
   if (!isPlainObject(raw)) {
     warnings.push('meta.json: root must be a JSON object, falling back to safe template');
     return {
@@ -341,8 +341,7 @@ export function validateMetaJson(raw, fallbackName = '') {
   }
 
   const versionInfo = checkSchemaVersion(raw.schemaVersion, SCHEMA_VERSIONS.meta, 'meta.json', warnings);
-  /** @type {Record<string, any>} */
-  const out = { ...raw, schemaVersion: versionInfo.schemaVersion };
+  const out: Record<string, unknown> = { ...raw, schemaVersion: versionInfo.schemaVersion };
 
   out.name = asString(raw.name, fallbackName || '').trim() || fallbackName || '';
   if (raw.tags !== undefined && !Array.isArray(raw.tags)) {
@@ -412,14 +411,7 @@ export function validateMetaJson(raw, fallbackName = '') {
   };
 }
 
-/**
- * Validiert einen einzelnen Katalog-Eintrag.
- * @param {unknown} rawItem
- * @param {number} idx
- * @param {string[]} warnings
- * @returns {Record<string, any> | null}
- */
-function sanitizeCatalogItem(rawItem, idx, warnings) {
+function sanitizeCatalogItem(rawItem: unknown, idx: number, warnings: string[]): Record<string, unknown> | null {
   if (!isPlainObject(rawItem)) {
     warnings.push(`catalog.json: dropped non-object entry at index ${idx}`);
     return null;
@@ -431,8 +423,7 @@ function sanitizeCatalogItem(rawItem, idx, warnings) {
     return null;
   }
 
-  /** @type {Record<string, any>} */
-  const out = {
+  const out: Record<string, unknown> = {
     ...rawItem,
     id: id || name,
     name: name || id,
@@ -458,15 +449,14 @@ function sanitizeCatalogItem(rawItem, idx, warnings) {
 /**
  * Validiert `catalog.json` - akzeptiert sowohl das versionierte Envelope-Format
  * `{ schemaVersion: 1, items: [...] }` als auch das Legacy-Array `[...]`.
- * @param {unknown} raw
- * @returns {{ items: Array<Record<string, any>>, schemaVersion: number, warnings: string[], migrated: boolean, valid: boolean }}
  */
-export function validateCatalogJson(raw) {
-  /** @type {string[]} */
-  const warnings = [];
+export function validateCatalogJson(raw: unknown): CatalogValidationResult {
+  const warnings: string[] = [];
 
   if (Array.isArray(raw)) {
-    const items = raw.map((entry, idx) => sanitizeCatalogItem(entry, idx, warnings)).filter((entry) => entry !== null);
+    const items = raw
+      .map((entry, idx) => sanitizeCatalogItem(entry, idx, warnings))
+      .filter((entry): entry is Record<string, unknown> => entry !== null);
     return {
       items,
       schemaVersion: SCHEMA_VERSIONS.catalog,
@@ -480,7 +470,7 @@ export function validateCatalogJson(raw) {
     const versionInfo = checkSchemaVersion(raw.schemaVersion, SCHEMA_VERSIONS.catalog, 'catalog.json', warnings);
     const items = raw.items
       .map((entry, idx) => sanitizeCatalogItem(entry, idx, warnings))
-      .filter((entry) => entry !== null);
+      .filter((entry): entry is Record<string, unknown> => entry !== null);
     return {
       items,
       schemaVersion: versionInfo.schemaVersion,
@@ -502,10 +492,8 @@ export function validateCatalogJson(raw) {
 
 /**
  * Verpackt Katalog-Eintraege in das versionierte `catalog.json`-Envelope-Format.
- * @param {Array<Record<string, any>>} items
- * @returns {{ schemaVersion: number, items: Array<Record<string, any>> }}
  */
-export function wrapCatalogEnvelope(items) {
+export function wrapCatalogEnvelope(items: Array<Record<string, unknown>>): CatalogEnvelope {
   return {
     schemaVersion: SCHEMA_VERSIONS.catalog,
     items: Array.isArray(items) ? items : [],
@@ -516,12 +504,9 @@ export function wrapCatalogEnvelope(items) {
  * Validiert externe Windows-Registry-JSON-Dumps aus PowerShell an der Systemgrenze.
  * Akzeptiert Einzelobjekte (PowerShell ConvertTo-Json bei 1 Ergebnis) sowie Arrays
  * und sowohl camelCase- als auch PascalCase-Schluessel.
- * @param {unknown} raw
- * @returns {{ entries: Array<Record<string, any>>, warnings: string[], valid: boolean }}
  */
-export function validateRegistryDumpJson(raw) {
-  /** @type {string[]} */
-  const warnings = [];
+export function validateRegistryDumpJson(raw: unknown): RegistryDumpValidationResult {
+  const warnings: string[] = [];
   if (raw === null || raw === undefined) {
     return { entries: [], warnings, valid: true };
   }
@@ -532,20 +517,19 @@ export function validateRegistryDumpJson(raw) {
     return { entries: [], warnings, valid: false };
   }
 
-  const pickStr = (row, camel, pascal) => {
+  const pickStr = (row: Record<string, unknown>, camel: string, pascal: string): string => {
     const val = row[camel] !== undefined ? row[camel] : row[pascal];
     if (typeof val === 'string') return val.trim();
     if (typeof val === 'number') return String(val).trim();
     return '';
   };
 
-  const pickFlag = (row, camel, pascal) => {
+  const pickFlag = (row: Record<string, unknown>, camel: string, pascal: string): number => {
     const val = row[camel] !== undefined ? row[camel] : row[pascal];
     return val === 1 || val === '1' || val === true ? 1 : 0;
   };
 
-  /** @type {Array<Record<string, any>>} */
-  const entries = [];
+  const entries: ValidatedRegistryEntry[] = [];
   for (let i = 0; i < list.length; i++) {
     const row = list[i];
     if (!isPlainObject(row)) {

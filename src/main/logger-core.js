@@ -353,6 +353,7 @@ export function createRotatingLogger({
  *   circuitStates?: Record<string, any>,
  *   recentJobs?: Array<Record<string, any>>,
  *   logEntries?: Array<Record<string, any>>,
+ *   memoryTelemetry?: Record<string, any> | null,
  * }} params
  */
 export function buildDiagnosticBundlePayload({
@@ -367,6 +368,7 @@ export function buildDiagnosticBundlePayload({
   circuitStates = {},
   recentJobs = [],
   logEntries = [],
+  memoryTelemetry = null,
 } = {}) {
   const safeConfig = anonymizeDiagnosticObject({
     schemaVersion: config?.schemaVersion ?? 1,
@@ -406,6 +408,7 @@ export function buildDiagnosticBundlePayload({
       arch: String(arch || ''),
       osRelease: String(osRelease || ''),
     },
+    ...(memoryTelemetry ? { memory: anonymizeDiagnosticObject(memoryTelemetry) } : {}),
     config: safeConfig,
     providers: safeProviders,
     circuitBreakers: anonymizeDiagnosticObject(circuitStates || {}),

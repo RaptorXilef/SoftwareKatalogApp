@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { checkAuthenticodeSignature, computeFileSha256, verifyInstallerBinary } from '../src/main/binary-integrity.js';
-import { evaluateBinaryIntegrity, parseAuthenticodeJson } from '../src/shared/binary-integrity-logic.js';
+import { evaluateBinaryIntegrity, parseAuthenticodeJson } from '../src/shared/binary-integrity-logic.ts';
 import { classifyInstallerExitCode } from '../src/shared/installer-logic.js';
 
 const tempDirs = [];

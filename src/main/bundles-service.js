@@ -12,7 +12,7 @@ import {
   resolveImportedBundleId,
   validateImportBundlesPayload,
 } from '../shared/bundles-logic.js';
-import { SCHEMA_VERSIONS } from '../shared/schema-validator.js';
+import { SCHEMA_VERSIONS } from '../shared/schema-validator.ts';
 import { buildUnifiedPackages, canDownloadOnline } from '../shared/unified-packages.js';
 import { extractVersion, sanitizeFileName } from '../shared/version.js';
 import { checkArchiveTargetCollision, findExistingArchiveLink, linkPackageToArchive } from './archive-linker.js';

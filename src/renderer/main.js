@@ -1348,6 +1348,7 @@ async function bootstrap() {
     onTabChange: (tab) => {
       closeContextMenu();
       state.activeTab = tab;
+      window.electronAPI?.notifyActiveTab?.(tab);
       renderActiveView();
     },
     onFilterChange: () => renderCatalogGrid(),
@@ -1559,6 +1560,7 @@ async function bootstrap() {
         state.activeTab = normalizeStartTab(tab, {
           showDevTab: state.settings.showDevTab !== false,
         });
+        window.electronAPI?.notifyActiveTab?.(state.activeTab);
         renderActiveView();
       });
     }

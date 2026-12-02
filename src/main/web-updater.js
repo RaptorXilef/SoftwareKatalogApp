@@ -10,7 +10,7 @@ import {
   resolveActiveUpdateProvider,
 } from '../shared/multi-provider-logic.js';
 import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
-import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.js';
+import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.ts';
 import { buildArchiveFilename, extractVersion } from '../shared/version.js';
 import { extractLinkFromHtml, extractVersionFromHtml } from '../shared/web-scraper-logic.js';
 import { resolveArchiveProviders } from './auto-resolver.js';

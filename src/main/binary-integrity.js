@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { evaluateBinaryIntegrity, normalizeSha256, parseAuthenticodeJson } from '../shared/binary-integrity-logic.js';
+import { evaluateBinaryIntegrity, normalizeSha256, parseAuthenticodeJson } from '../shared/binary-integrity-logic.ts';
 
 const SIGNABLE_EXTENSIONS = new Set(['.exe', '.msi', '.msix', '.msp', '.cab', '.ps1']);
 

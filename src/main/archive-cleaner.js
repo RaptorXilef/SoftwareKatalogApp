@@ -7,7 +7,7 @@ import {
   clampKeepVersions,
   formatBytes,
 } from '../shared/archive-cleaner-logic.js';
-import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.js';
+import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.ts';
 import {
   moveFileSafe,
   readLiveKeepAllVersions,

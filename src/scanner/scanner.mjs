@@ -24,7 +24,7 @@ import {
   validateConfigJson,
   validateMetaJson,
   wrapCatalogEnvelope,
-} from '../shared/schema-validator.js';
+} from '../shared/schema-validator.ts';
 import {
   extractExeFingerprint,
   extractMsiFingerprintsBatch,
