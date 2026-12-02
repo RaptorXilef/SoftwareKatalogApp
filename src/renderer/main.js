@@ -411,12 +411,86 @@ async function ignorePackageUpdate(item, { mode, targetVersion }) {
   });
 }
 
+function canUninstallUpdateItem(item) {
+  if (!item?.isInstalled) return false;
+  if (item.canUninstall || item.uninstallString || item.quietUninstallString) return true;
+  if (item.softwareType === 'portable') return false;
+  const pm = String(item.packageManager || (item.wingetId ? 'winget' : ''))
+    .trim()
+    .toLowerCase();
+  const pid = String(item.packageId || item.wingetId || '').trim();
+  if (!pid) return false;
+  const prov = pm ? state.providers.find((p) => p.id === pm) : null;
+  return prov ? Boolean(prov.capabilities?.uninstall) : pm === 'winget';
+}
+
+async function confirmAndUninstallUpdateItem(item) {
+  if (!canUninstallUpdateItem(item)) return;
+  const decision = await openNestedDialog({
+    defaultAction: 'cancel',
+    html: `
+      <div class="modal-header">
+        <h2>🗑️ ${escapeHTML(t('contextMenu.uninstallConfirmTitle'))}</h2>
+        <button type="button" class="icon-btn" data-dialog-action="cancel" title="${escapeHTML(t('common.cancel'))}" aria-label="${escapeHTML(t('common.cancel'))}">✕</button>
+      </div>
+      <div class="modal-body collision-warning-body">
+        <p>${escapeHTML(t('contextMenu.uninstallConfirmBody', { name: item.name }))}</p>
+        <div class="collision-actions-grid">
+          <button type="button" class="btn btn-ghost" data-dialog-action="cancel">${escapeHTML(t('common.cancel'))}</button>
+          <button type="button" class="btn btn-danger" data-dialog-action="confirm">🗑️ ${escapeHTML(t('common.uninstall'))}</button>
+        </div>
+      </div>
+    `,
+    onAction: (act) => (act === 'confirm' ? 'confirm' : 'cancel'),
+  });
+  if (decision !== 'confirm') return;
+
+  const effectivePm = String(item.packageManager || (item.wingetId ? 'winget' : ''))
+    .trim()
+    .toLowerCase();
+  const effectivePkgId = String(item.packageId || item.wingetId || '').trim();
+
+  showToast(t('contextMenu.uninstallStartingToast', { name: item.name }), { type: 'info' });
+  const res = await window.electronAPI.uninstallSoftware({
+    packageManager: effectivePm,
+    packageId: effectivePkgId,
+    uninstallString: item.uninstallString || '',
+    quietUninstallString: item.quietUninstallString || '',
+    itemName: item.name,
+    archiveItemId: item.archiveItemId || (item.inArchive ? item.id : null),
+    silent: false,
+  });
+
+  if (res?.alreadyRunning) {
+    showToast(t('detail.toastUninstallAlreadyRunning'), { type: 'warn' });
+  } else if (res?.canceled) {
+    showToast(t('detail.toastUninstallCanceled'), { type: 'info' });
+  } else if (res?.success) {
+    state.selectedUpdateIds.delete(item.id);
+    showToast(t('detail.toastUninstalled', { name: item.name }), { type: 'success' });
+    await reloadUI({ rescanInstalled: true });
+  } else {
+    showToast(t('detail.toastUninstallError', { error: res?.error || t('common.unknownError') }), {
+      type: 'error',
+      duration: 6000,
+    });
+  }
+}
+
 function openUpdateCardContextMenu(event, item) {
   const st = getItemStatus(item);
   const targetVersion = st.targetUpdateVersion || st.webVersion || st.archiveVersion || '';
   const silentLocked = item.installMode === 'interactive-required';
   const policyEval = evaluateItemPolicy(item, 'update');
   const adwareBlocked = policyEval.adwareConflict || silentLocked;
+  const uninstallAllowed = canUninstallUpdateItem(item);
+  const silentHint = policyEval.adwareConflict
+    ? `🚫 ${t('contextMenu.hintAdwareConflict')}`
+    : silentLocked
+      ? `🛡️ ${t('contextMenu.hintAdwareProtection')}`
+      : policyEval.silentOnly
+        ? `🔒 ${t('contextMenu.hintSilentOnly')}`
+        : '';
 
   const menuItems = [];
   if (!policyEval.silentOnly) {
@@ -430,13 +504,7 @@ function openUpdateCardContextMenu(event, item) {
   menuItems.push({
     id: 'update-silent',
     label: `⚡ ${t('contextMenu.updateSilent')}`,
-    hint: policyEval.adwareConflict
-      ? `🚫 ${t('contextMenu.hintAdwareConflict')}`
-      : silentLocked
-        ? `🛡️ ${t('contextMenu.hintAdwareProtection')}`
-        : policyEval.silentOnly
-          ? `🔒 ${t('contextMenu.hintSilentOnly')}`
-          : '',
+    hint: silentHint,
     disabled: adwareBlocked,
     title: policyEval.adwareConflict
       ? policyEval.error
@@ -445,6 +513,41 @@ function openUpdateCardContextMenu(event, item) {
         : t('contextMenu.titleSilentQueue'),
     onSelect: () => enqueueUpdateItems([item], { silent: true }),
   });
+
+  if (uninstallAllowed) {
+    menuItems.push({ type: 'separator' });
+    if (!policyEval.silentOnly) {
+      menuItems.push({
+        id: 'uninstall-then-update-interactive',
+        label: `🔄 ${t('contextMenu.uninstallThenUpdateInteractive')}`,
+        title: t('contextMenu.titleUninstallThenUpdateInteractive'),
+        onSelect: () =>
+          enqueueUpdateItems([item], {
+            silent: false,
+            forceInteractive: true,
+            uninstallBeforeUpdate: true,
+          }),
+      });
+    }
+    menuItems.push({
+      id: 'uninstall-then-update-silent',
+      label: `⚡ ${t('contextMenu.uninstallThenUpdateSilent')}`,
+      hint: silentHint,
+      disabled: adwareBlocked,
+      title: policyEval.adwareConflict
+        ? policyEval.error
+        : silentLocked
+          ? `🛡️ ${t('contextMenu.titleAdwareProtection')}`
+          : t('contextMenu.titleUninstallThenUpdateSilent'),
+      onSelect: () => enqueueUpdateItems([item], { silent: true, uninstallBeforeUpdate: true }),
+    });
+    menuItems.push({
+      id: 'uninstall-program',
+      label: `🗑️ ${t('contextMenu.uninstallProgram')}`,
+      danger: true,
+      onSelect: () => confirmAndUninstallUpdateItem(item),
+    });
+  }
 
   menuItems.push(
     { type: 'separator' },
@@ -479,7 +582,10 @@ function openUpdateCardContextMenu(event, item) {
   });
 }
 
-async function enqueueUpdateItems(targetItems, { silent = false, forceInteractive = false } = {}) {
+async function enqueueUpdateItems(
+  targetItems,
+  { silent = false, forceInteractive = false, uninstallBeforeUpdate = false } = {}
+) {
   if (!Array.isArray(targetItems) || targetItems.length === 0) return;
 
   const saveMode = state.settings.archiveSaveMode || 'ask';
@@ -542,11 +648,18 @@ async function enqueueUpdateItems(targetItems, { silent = false, forceInteractiv
       hasWebUpdate: Boolean(st.hasWebUpdate),
       hasArchiveUpdate: Boolean(st.hasArchiveUpdate),
       installMode: item.installMode || 'interactive',
+      uninstallString: item.uninstallString || '',
+      quietUninstallString: item.quietUninstallString || '',
+      uninstallBeforeUpdate: Boolean(uninstallBeforeUpdate),
       archiveSaveSpec,
     };
   });
 
-  const res = await window.electronAPI.enqueueUpdates(queueItems, { silent, forceInteractive });
+  const res = await window.electronAPI.enqueueUpdates(queueItems, {
+    silent,
+    forceInteractive,
+    uninstallBeforeUpdate: Boolean(uninstallBeforeUpdate),
+  });
   if (res?.adminPrompt?.canceled) {
     showToast(t('toasts.uacCanceledQueue'), { type: 'info' });
   }

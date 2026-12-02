@@ -2416,6 +2416,9 @@ export async function uninstallSoftware({
   itemName = '',
   archiveItemId = null,
   silent = false,
+  useJob = true,
+  signal = null,
+  onProgress = null,
 }) {
   initDefaultProviders();
   const displayTitle = itemName || packageId || 'Programm';
@@ -2432,44 +2435,63 @@ export async function uninstallSoftware({
     return { success: false, error: 'Keine Paket-ID oder Deinstallations-Befehl vorhanden.' };
   }
 
-  const job = createJob({
-    type: 'uninstall',
-    title: `Deinstallation: ${displayTitle}`,
-    dedupeKey: `uninstall:${packageId || displayTitle}`,
-    cancelable: false,
-  });
-  if (!job) return { success: false, alreadyRunning: true, error: 'Deinstallation läuft bereits.' };
+  let job = null;
+  if (useJob) {
+    job = createJob({
+      type: 'uninstall',
+      title: `Deinstallation: ${displayTitle}`,
+      dedupeKey: `uninstall:${packageId || displayTitle}`,
+      cancelable: false,
+    });
+    if (!job) return { success: false, alreadyRunning: true, error: 'Deinstallation läuft bereits.' };
+  }
+
+  const activeSignal = job ? job.signal : signal;
+  const reportProgress = (pct, detail) => {
+    job?.update(pct, detail);
+    onProgress?.(pct, detail);
+  };
 
   try {
+    if (activeSignal?.aborted) {
+      job?.finish('canceled', 'Deinstallation wurde abgebrochen.', { autoRemoveMs: 3500 });
+      return { success: false, canceled: true };
+    }
+
     let res;
     let method = 'registry';
 
     if (useProvider && provider) {
       method = effectivePm;
-      job.update(null, `Deinstalliere ${displayTitle} über ${provider.name}...`);
-      res = await provider.uninstall(packageId, { silent, itemName: displayTitle, useJob: false });
+      reportProgress(null, `Deinstalliere ${displayTitle} über ${provider.name}...`);
+      res = await provider.uninstall(packageId, {
+        silent,
+        itemName: displayTitle,
+        signal: activeSignal,
+        useJob: false,
+      });
 
-      if (!res.success && !res.canceled && regCommand && effectivePm !== 'msi') {
+      if (!res.success && !res.canceled && !activeSignal?.aborted && regCommand && effectivePm !== 'msi') {
         method = 'registry-fallback';
-        job.update(null, `${provider.name} fehlgeschlagen - starte Registry-Deinstaller...`);
+        reportProgress(null, `${provider.name} fehlgeschlagen - starte Registry-Deinstaller...`);
         res = await runRegistryUninstall(regCommand, silent);
       }
     } else {
-      job.update(null, 'Deinstallationsprogramm läuft - bitte abschließen...');
+      reportProgress(null, 'Deinstallationsprogramm läuft - bitte abschließen...');
       res = await runRegistryUninstall(regCommand, silent);
     }
 
-    if (res.canceled) {
-      job.finish('canceled', 'Deinstallation wurde abgebrochen.', { autoRemoveMs: 3500 });
-      return { ...res, method };
+    if (res.canceled || activeSignal?.aborted) {
+      job?.finish('canceled', 'Deinstallation wurde abgebrochen.', { autoRemoveMs: 3500 });
+      return { ...res, canceled: true, method };
     }
 
     if (!res.success) {
-      job.finish('error', res.error || 'Deinstallation fehlgeschlagen.', { autoRemoveMs: 6000 });
+      job?.finish('error', res.error || 'Deinstallation fehlgeschlagen.', { autoRemoveMs: 6000 });
       return { ...res, method };
     }
 
-    job.update(85, 'Aktualisiere lokalen PC-Status...');
+    reportProgress(85, 'Aktualisiere lokalen PC-Status...');
     await new Promise((r) => setTimeout(r, 1500));
 
     const affectedIds = clearAndRefreshAffectedItems({ archiveItemId, packageId });
@@ -2478,10 +2500,10 @@ export async function uninstallSoftware({
     }
 
     const msg = res.rebootRequired ? 'Deinstalliert (Neustart empfohlen).' : 'Erfolgreich deinstalliert.';
-    job.finish('done', msg, { autoRemoveMs: 4000 });
+    job?.finish('done', msg, { autoRemoveMs: 4000 });
     return { success: true, method, exitCode: res.exitCode ?? 0, rebootRequired: Boolean(res.rebootRequired) };
   } catch (e) {
-    job.finish('error', e.message, { autoRemoveMs: 5000 });
+    job?.finish('error', e.message, { autoRemoveMs: 5000 });
     return { success: false, error: e.message };
   }
 }

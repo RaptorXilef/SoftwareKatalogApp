@@ -9,7 +9,7 @@ import { getConfig } from './config.js';
 import { isAdminSessionActive, isProcessElevated, startAdminSession } from './elevated-helper.js';
 import { getProvider } from './providers/registry.js';
 import { downloadWebUpdate } from './web-updater.js';
-import { executeAndVerifyInstaller } from './windows-tools.js';
+import { executeAndVerifyInstaller, uninstallSoftware } from './windows-tools.js';
 
 function broadcastQueueState(snapshot) {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -109,6 +109,37 @@ async function executeQueueItem(entry, { signal, onProgress }) {
   }
 
   const useSilent = !entry.interactiveRequired && (runtimePolicyDecision.silentOnly || entry.mode === 'silent');
+  const uninstallFirst = Boolean(entry.uninstallBeforeUpdate);
+
+  const runPreUpdateUninstall = async (catItem = null) => {
+    const uninstallPkgId = String(entry.packageId || catItem?.packageId || catItem?.wingetId || '').trim();
+    const uninstallPm = String(entry.packageManager || catItem?.packageManager || (uninstallPkgId ? 'winget' : ''))
+      .trim()
+      .toLowerCase();
+    const uninstallString = String(entry.uninstallString || catItem?.uninstallString || '').trim();
+    const quietUninstallString = String(entry.quietUninstallString || catItem?.quietUninstallString || '').trim();
+
+    onProgress?.(null, useSilent ? '🗑️ Deinstalliere alte Version (Silent)...' : '🗑️ Deinstalliere alte Version...');
+    const unRes = await uninstallSoftware({
+      packageId: uninstallPkgId,
+      packageManager: uninstallPm,
+      uninstallString,
+      quietUninstallString,
+      itemName: entry.name || catItem?.name || uninstallPkgId,
+      archiveItemId: entry.inArchive ? entry.itemId : null,
+      silent: useSilent,
+      useJob: false,
+      signal,
+      onProgress,
+    });
+    if (signal?.aborted || unRes?.canceled) {
+      return { success: false, canceled: true };
+    }
+    if (!unRes?.success) {
+      return { success: false, error: unRes?.error || 'Deinstallation vor Update fehlgeschlagen.' };
+    }
+    return { success: true };
+  };
 
   if (entry.inArchive) {
     let catItem = loadCatalogWithLiveStatus().find((c) => c.id === entry.itemId);
@@ -142,7 +173,12 @@ async function executeQueueItem(entry, { signal, onProgress }) {
       }
     }
 
-    if (entry.isInstalled || catItem.isInstalled) {
+    if (uninstallFirst) {
+      const unRes = await runPreUpdateUninstall(catItem);
+      if (!unRes.success) return unRes;
+    }
+
+    if (entry.isInstalled || catItem.isInstalled || uninstallFirst) {
       const adminSuffix = isAdminSessionActive() ? ' (Admin-Sitzung)' : '';
       if (!setupFile) {
         const archivePm = String(catItem.packageManager || '')
@@ -153,11 +189,15 @@ async function executeQueueItem(entry, { signal, onProgress }) {
         if (archiveProv?.capabilities?.install && archivePkgId) {
           onProgress?.(
             null,
-            useSilent
-              ? `⚡ Aktualisiere still über ${archiveProv.name}${adminSuffix}...`
-              : `🖱️ Aktualisiere über ${archiveProv.name}${adminSuffix}...`
+            uninstallFirst
+              ? useSilent
+                ? `⚡ Installiere neueste Version still über ${archiveProv.name}${adminSuffix}...`
+                : `🖱️ Installiere neueste Version über ${archiveProv.name}${adminSuffix}...`
+              : useSilent
+                ? `⚡ Aktualisiere still über ${archiveProv.name}${adminSuffix}...`
+                : `🖱️ Aktualisiere über ${archiveProv.name}${adminSuffix}...`
           );
-          return typeof archiveProv.upgrade === 'function'
+          return !uninstallFirst && typeof archiveProv.upgrade === 'function'
             ? archiveProv.upgrade(archivePkgId, {
                 silent: useSilent,
                 targetVersion: entry.toVersion || catItem.webVersion || '',
@@ -166,7 +206,7 @@ async function executeQueueItem(entry, { signal, onProgress }) {
                 useJob: false,
               })
             : archiveProv.install(archivePkgId, {
-                upgrade: true,
+                upgrade: !uninstallFirst,
                 silent: useSilent,
                 targetVersion: entry.toVersion || catItem.webVersion || '',
                 itemName: catItem.name,
@@ -179,7 +219,13 @@ async function executeQueueItem(entry, { signal, onProgress }) {
 
       onProgress?.(
         null,
-        useSilent ? `⚡ Starte stillen Installer${adminSuffix}...` : `🖱️ Starte Installer${adminSuffix}...`
+        uninstallFirst
+          ? useSilent
+            ? `⚡ Starte stille Neuinstallation${adminSuffix}...`
+            : `🖱️ Starte Neuinstallation${adminSuffix}...`
+          : useSilent
+            ? `⚡ Starte stillen Installer${adminSuffix}...`
+            : `🖱️ Starte Installer${adminSuffix}...`
       );
       return executeAndVerifyInstaller({
         itemId: catItem.id,
@@ -190,7 +236,7 @@ async function executeQueueItem(entry, { signal, onProgress }) {
         signal,
         allowSilent: useSilent,
         silent: useSilent ? true : null,
-        action: 'update',
+        action: uninstallFirst ? 'install' : 'update',
         onProgress: (pct, detail) => onProgress?.(pct, detail),
       });
     }
@@ -203,15 +249,24 @@ async function executeQueueItem(entry, { signal, onProgress }) {
     .toLowerCase();
   const provider = pkgPm ? getProvider(pkgPm) : null;
   if (provider?.capabilities?.install && entry.packageId) {
+    if (uninstallFirst) {
+      const unRes = await runPreUpdateUninstall(null);
+      if (!unRes.success) return unRes;
+    }
+
     const adminSuffix = isAdminSessionActive() ? ' (Admin-Sitzung)' : '';
     onProgress?.(
       null,
-      useSilent
-        ? `⚡ Aktualisiere still über ${provider.name}${adminSuffix}...`
-        : `🖱️ Aktualisiere über ${provider.name}${adminSuffix}...`
+      uninstallFirst
+        ? useSilent
+          ? `⚡ Installiere neueste Version still über ${provider.name}${adminSuffix}...`
+          : `🖱️ Installiere neueste Version über ${provider.name}${adminSuffix}...`
+        : useSilent
+          ? `⚡ Aktualisiere still über ${provider.name}${adminSuffix}...`
+          : `🖱️ Aktualisiere über ${provider.name}${adminSuffix}...`
     );
     const updRes =
-      typeof provider.upgrade === 'function'
+      !uninstallFirst && typeof provider.upgrade === 'function'
         ? await provider.upgrade(entry.packageId, {
             silent: useSilent,
             targetVersion: entry.toVersion || '',
@@ -220,7 +275,7 @@ async function executeQueueItem(entry, { signal, onProgress }) {
             useJob: false,
           })
         : await provider.install(entry.packageId, {
-            upgrade: true,
+            upgrade: !uninstallFirst,
             silent: useSilent,
             targetVersion: entry.toVersion || '',
             itemName: entry.name,

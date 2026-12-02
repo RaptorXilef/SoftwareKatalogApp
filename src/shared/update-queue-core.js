@@ -6,7 +6,10 @@ function defaultGenerateId() {
   return String(globalThis.crypto.randomUUID());
 }
 
-function normalizeQueueItem(raw, { silent = false, forceInteractive = false, generateId = defaultGenerateId } = {}) {
+function normalizeQueueItem(
+  raw,
+  { silent = false, forceInteractive = false, uninstallBeforeUpdate = false, generateId = defaultGenerateId } = {}
+) {
   const itemId = String(raw?.itemId || raw?.id || '').trim();
   const name = String(raw?.name || itemId || 'Unbekannt').trim();
   const installMode = normalizeInstallMode(raw?.installMode);
@@ -22,6 +25,7 @@ function normalizeQueueItem(raw, { silent = false, forceInteractive = false, gen
     Boolean(raw?.interactiveRequired) ||
     (installMode !== 'silent' && adwareSignal.flagged);
   const forceSilent = Boolean(raw?.forceSilent);
+  const reinstallClean = Boolean(uninstallBeforeUpdate || raw?.uninstallBeforeUpdate);
 
   let mode;
   if (interactiveRequired) {
@@ -35,7 +39,15 @@ function normalizeQueueItem(raw, { silent = false, forceInteractive = false, gen
   }
 
   let detail = '🖱️ Wartend (Interaktiv)';
-  if (interactiveRequired) {
+  if (reinstallClean) {
+    if (interactiveRequired) {
+      detail = '🛡️ Wartend (Adware-Schutz: Deinstallieren -> Interaktiv)';
+    } else if (mode === 'silent') {
+      detail = '⚡ Wartend (Deinstallieren -> Silent neu installieren)';
+    } else {
+      detail = '🔄 Wartend (Deinstallieren -> Interaktiv neu installieren)';
+    }
+  } else if (interactiveRequired) {
     detail = '🛡️ Wartend (Adware-Schutz: Interaktiv)';
   } else if (mode === 'silent') {
     detail = '⚡ Wartend (Silent)';
@@ -53,6 +65,9 @@ function normalizeQueueItem(raw, { silent = false, forceInteractive = false, gen
     status: 'pending',
     detail,
     interactiveRequired,
+    uninstallBeforeUpdate: reinstallClean,
+    uninstallString: String(raw?.uninstallString || '').trim(),
+    quietUninstallString: String(raw?.quietUninstallString || '').trim(),
     inArchive: Boolean(raw?.inArchive),
     isInstalled: Boolean(raw?.isInstalled),
     packageManager: String(raw?.packageManager || (raw?.wingetId ? 'winget' : '')).trim(),
@@ -142,8 +157,11 @@ export function createUpdateQueueManager({
         activeController = controller;
 
         current.status = 'running';
-        current.detail =
-          current.mode === 'silent'
+        current.detail = current.uninstallBeforeUpdate
+          ? current.mode === 'silent'
+            ? '🗑️ Deinstalliere & installiere still neu...'
+            : '🗑️ Deinstalliere & installiere neu...'
+          : current.mode === 'silent'
             ? '⚡ Wird still aktualisiert...'
             : current.interactiveRequired
               ? '🛡️ Interaktive Installation (Adware-Schutz)...'
@@ -185,7 +203,7 @@ export function createUpdateQueueManager({
           failedCount++;
         } else {
           current.status = 'done';
-          current.detail = 'Erfolgreich aktualisiert';
+          current.detail = current.uninstallBeforeUpdate ? 'Erfolgreich neu installiert' : 'Erfolgreich aktualisiert';
           completedCount++;
         }
 
@@ -219,7 +237,10 @@ export function createUpdateQueueManager({
     }
   };
 
-  const enqueueUpdates = (items = [], { silent = false, forceInteractive = false } = {}) => {
+  const enqueueUpdates = (
+    items = [],
+    { silent = false, forceInteractive = false, uninstallBeforeUpdate = false } = {}
+  ) => {
     if (!Array.isArray(items) || items.length === 0) {
       return { success: true, added: 0, skippedDuplicates: 0, state: getQueueState() };
     }
@@ -239,6 +260,7 @@ export function createUpdateQueueManager({
       const normalized = normalizeQueueItem(raw, {
         silent: Boolean(silent),
         forceInteractive: Boolean(forceInteractive),
+        uninstallBeforeUpdate: Boolean(uninstallBeforeUpdate),
         generateId,
       });
       if (!normalized.itemId) continue;
