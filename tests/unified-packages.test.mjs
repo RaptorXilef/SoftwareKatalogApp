@@ -5,9 +5,11 @@ import {
   buildUnifiedPackages,
   canDownloadOnline,
   computeTabCounts,
+  DEFAULT_CATALOG_VIEW_MODE,
   DEFAULT_START_TAB,
   getPackageStatus,
   getProviderBadgeInfo,
+  normalizeCatalogViewMode,
   normalizeStartTab,
 } from '../src/shared/unified-packages.js';
 
@@ -416,5 +418,15 @@ describe('normalizeStartTab', () => {
     assert.equal(normalizeStartTab('unknown-tab'), 'updates');
     assert.equal(normalizeStartTab(null), 'updates');
     assert.deepEqual(getProviderBadgeInfo('yarn'), { id: 'yarn', label: 'Yarn', badgeClass: 'is-yarn' });
+  });
+
+  it('normalisiert catalogViewMode mit Standard cards', () => {
+    assert.equal(DEFAULT_CATALOG_VIEW_MODE, 'cards');
+    assert.equal(normalizeCatalogViewMode('cards'), 'cards');
+    assert.equal(normalizeCatalogViewMode('TABLE'), 'table');
+    assert.equal(normalizeCatalogViewMode(' table '), 'table');
+    assert.equal(normalizeCatalogViewMode('grid'), 'cards');
+    assert.equal(normalizeCatalogViewMode(''), 'cards');
+    assert.equal(normalizeCatalogViewMode(null), 'cards');
   });
 });

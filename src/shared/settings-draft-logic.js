@@ -2,7 +2,7 @@ import { normalizeBackgroundSettings } from './background-update-logic.js';
 import { normalizeConfiguredLanguage } from './i18n.js';
 import { normalizeArchivePaths } from './multi-archive-logic.js';
 import { normalizeEnabledProviders, normalizeProviderSettings } from './provider-lifecycle-logic.js';
-import { normalizeDefaultSortModes, normalizeStartTab } from './unified-packages.js';
+import { normalizeCatalogViewMode, normalizeDefaultSortModes, normalizeStartTab } from './unified-packages.js';
 
 export const SETTINGS_TABS = Object.freeze([
   { id: 'general', label: '⚙️ Allgemein', icon: '⚙️', labelKey: 'settings.tabs.general' },
@@ -100,6 +100,7 @@ function normalizeVisibleHiddenCats(raw) {
  *   language: string,
  *   showDevTab: boolean,
  *   startTab: string,
+ *   catalogViewMode: 'cards' | 'table',
  *   newBadgeDays: number,
  *   versionCompareDepth: number,
  *   visibleHiddenCats: string[],
@@ -146,6 +147,7 @@ export function createSettingsDraft(rawSettings = {}) {
     language: normalizeConfiguredLanguage(src.language),
     showDevTab,
     startTab: normalizeStartTab(src.startTab, { showDevTab }),
+    catalogViewMode: normalizeCatalogViewMode(src.catalogViewMode),
     defaultSortModes: normalizeDefaultSortModes(src.defaultSortModes),
     newBadgeDays: normalizeBoundedInt(src.newBadgeDays, 0, 365, 14),
     versionCompareDepth: normalizeBoundedInt(src.versionCompareDepth, 1, 10, 3),
@@ -223,6 +225,7 @@ export function hasSettingsDraftChanges(initialDraft, currentDraft) {
   if (initial.language !== current.language) return true;
   if (initial.showDevTab !== current.showDevTab) return true;
   if (initial.startTab !== current.startTab) return true;
+  if (initial.catalogViewMode !== current.catalogViewMode) return true;
   if (initial.newBadgeDays !== current.newBadgeDays) return true;
   if (initial.versionCompareDepth !== current.versionCompareDepth) return true;
   if (initial.nestedDepth !== current.nestedDepth) return true;
@@ -292,6 +295,7 @@ export function buildSettingsSavePlan(initialDraft, currentDraft, baseProviderSe
     versionCompareDepth: current.versionCompareDepth,
     showDevTab: current.showDevTab,
     startTab: current.startTab,
+    catalogViewMode: current.catalogViewMode,
     defaultSortModes: current.defaultSortModes,
     autoSaveDownloads: current.autoSaveDownloads,
     askSaveDialog: !current.autoSaveDownloads,

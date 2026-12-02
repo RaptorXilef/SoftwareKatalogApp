@@ -714,6 +714,23 @@ export function canDownloadOnline(item) {
 const VALID_START_TABS = Object.freeze(['updates', 'installed', 'archive', 'bundles', 'discover', 'dev']);
 export const DEFAULT_START_TAB = 'updates';
 
+const VALID_CATALOG_VIEW_MODES = Object.freeze(['cards', 'table']);
+export const DEFAULT_CATALOG_VIEW_MODE = 'cards';
+
+/**
+ * Normalisiert den Ansichtsmodus fuer die Katalog-Tabs ('cards' | 'table', Standard: 'cards').
+ * @param {unknown} mode
+ * @returns {'cards' | 'table'}
+ */
+export function normalizeCatalogViewMode(mode) {
+  const clean = String(mode || '')
+    .trim()
+    .toLowerCase();
+  return VALID_CATALOG_VIEW_MODES.includes(clean)
+    ? /** @type {'cards' | 'table'} */ (clean)
+    : DEFAULT_CATALOG_VIEW_MODE;
+}
+
 const VALID_COMMON_SORT_MODES = new Set(['az', 'updates', 'webarchive', 'update']);
 const VALID_ARCHIVE_SORT_MODES = new Set(['az', 'updates', 'webarchive', 'update', 'installed', 'newest', 'updated']);
 

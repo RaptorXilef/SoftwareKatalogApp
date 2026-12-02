@@ -1,3 +1,4 @@
+import { buildCatalogTableRowModel, getCatalogTableColumns } from '../../shared/catalog-table-logic.js';
 import { getInstallModeBadge } from '../../shared/installer-logic.js';
 import { formatScanProgressBanner, formatSourceNameList } from '../../shared/scan-progress-logic.js';
 import { scoreCatalogItem } from '../../shared/search.js';
@@ -12,7 +13,9 @@ import {
   evaluateItemPolicy,
   getActiveOriginFilter,
   getActiveSortMode,
+  getCatalogViewMode,
   getItemStatus,
+  getSelectedIdsForTab,
   hasAnyLocalPath,
   hasOnlineSource,
   isItemNew,
@@ -84,13 +87,16 @@ function createCardIconImg(iconPath, cls = 'card-icon') {
   const img = document.createElement('img');
   img.className = cls;
   img.src = toMediaUrl(iconPath);
-  if (cls === 'card-icon' || cls === 'discover-card-icon') {
+  if (cls === 'card-icon' || cls === 'discover-card-icon' || cls === 'table-item-icon') {
     img.loading = 'lazy';
     img.decoding = 'async';
   }
   if (cls === 'discover-card-icon') {
     img.width = 36;
     img.height = 36;
+  } else if (cls === 'table-item-icon') {
+    img.width = 24;
+    img.height = 24;
   }
   img.alt = '';
   return img;
@@ -116,6 +122,12 @@ function updateCardIconInDom(itemId, iconPath, pkgKey = '') {
       const fallback = card.querySelector('.card-icon-fallback');
       if (!fallback) continue;
       fallback.replaceWith(createCardIconImg(iconPath, 'card-icon'));
+    }
+    for (const row of grid.querySelectorAll('.catalog-table-row')) {
+      if (!(row instanceof HTMLElement) || row.dataset.id !== itemId) continue;
+      const fallback = row.querySelector('.table-item-icon-fallback');
+      if (!fallback) continue;
+      fallback.replaceWith(createCardIconImg(iconPath, 'table-item-icon'));
     }
   }
 
@@ -499,6 +511,284 @@ function renderCardHtml(item, st) {
   `;
 }
 
+function renderTableSourceBadgesHtml(sources) {
+  return (sources || [])
+    .map((src) => {
+      if (src.kind === 'archive') {
+        return `<span class="provider-badge is-archive" title="${escapeHTML(t('cards.chipOriginArchiveTitle'))}">${escapeHTML(t('cards.chipOriginArchive'))}</span>`;
+      }
+      if (src.kind === 'provider') {
+        const providerBadge = getLocalizedProviderBadge(src.id, state.providers);
+        if (providerBadge) {
+          return `<span class="provider-badge ${escapeHTML(providerBadge.badgeClass)}">${escapeHTML(providerBadge.label)}</span>`;
+        }
+        return `<span class="card-chip">${escapeHTML(src.id)}</span>`;
+      }
+      if (src.kind === 'webSource') {
+        const lbl = src.id === 'github' ? t('table.sourceGithub') : t('table.sourceWeb');
+        return `<span class="card-chip">${escapeHTML(lbl)}</span>`;
+      }
+      return `<span class="card-chip chip-origin-pc" title="${escapeHTML(t('cards.chipOriginPcTitle'))}">${escapeHTML(t('table.sourceRegistry'))}</span>`;
+    })
+    .join('');
+}
+
+function renderTableVersionCellHtml(colId, rowModel, st) {
+  const tooltip = t('table.versionTooltip', {
+    pc: st.localVersion || '-',
+    archive: st.archiveVersion || '-',
+    web: st.webVersion || '-',
+  });
+
+  if (colId === 'latestVersion') {
+    const val = rowModel.latestVersion || '-';
+    return `
+      <td class="catalog-table-cell-version" title="${escapeHTML(tooltip)}">
+        <span class="table-ver-val is-${escapeHTML(rowModel.latestVersionTone)}">${escapeHTML(val)}</span>
+      </td>
+    `;
+  }
+
+  if (colId === 'archiveVersion') {
+    const val = rowModel.archiveVersion || '-';
+    const webHint =
+      state.activeTab === 'archive' && st.hasWebUpdate && rowModel.webVersion
+        ? `<span class="table-ver-sub is-web">${escapeHTML(t('table.webHintPrefix', { version: rowModel.webVersion }))}</span>`
+        : '';
+    return `
+      <td class="catalog-table-cell-version" title="${escapeHTML(tooltip)}">
+        <div class="table-ver-stack">
+          <span class="table-ver-val is-${escapeHTML(rowModel.archiveVersionTone)}">${escapeHTML(val)}</span>
+          ${webHint}
+        </div>
+      </td>
+    `;
+  }
+
+  // installedVersion
+  const val = rowModel.installedVersion || '-';
+  const archiveHint = rowModel.showArchiveHintInUpdates
+    ? `<span class="table-ver-sub">${escapeHTML(t('table.archiveHintPrefix', { version: rowModel.archiveVersion }))}</span>`
+    : '';
+  return `
+    <td class="catalog-table-cell-version" title="${escapeHTML(tooltip)}">
+      <div class="table-ver-stack">
+        <span class="table-ver-val is-${escapeHTML(rowModel.installedVersionTone)}">${escapeHTML(val)}</span>
+        ${archiveHint}
+      </div>
+    </td>
+  `;
+}
+
+function renderTableRowHtml(item, st, columns, selectedSet) {
+  const isFav = item.inArchive && state.favorites.includes(item.id);
+  const statusCfg = getStatusMeta(st.status);
+  const isUpdatesTab = state.activeTab === 'updates';
+  const isSelected = selectedSet.has(item.id);
+  const rowModel = buildCatalogTableRowModel(item, st, {
+    tab: state.activeTab,
+    updateScope: state.updateScope,
+  });
+
+  const inlineChips = [];
+  if (item.packageManager === 'nvm' && item.isActive) {
+    inlineChips.push(
+      `<span class="card-chip chip-install-silent" title="${escapeHTML(t('cards.chipActiveTitle'))}">⚡ ${escapeHTML(t('cards.chipActive'))}</span>`
+    );
+  } else if (item.inArchive && isItemNew(item)) {
+    inlineChips.push(`<span class="card-chip chip-new">${escapeHTML(t('cards.chipNew'))}</span>`);
+  } else if (item.softwareType === 'portable') {
+    inlineChips.push(`<span class="card-chip">${escapeHTML(t('cards.chipPortable'))}</span>`);
+  } else if (item.softwareType === 'driver') {
+    inlineChips.push(`<span class="card-chip">${escapeHTML(t('cards.chipDriver'))}</span>`);
+  }
+
+  if (isUpdatesTab && item.inArchive) {
+    const badge = getInstallModeBadge(item);
+    if (badge) {
+      const cls = badge.type === 'protected' ? 'chip-install-protected' : 'chip-install-silent';
+      const label =
+        badge.type === 'protected' ? `🛡️ ${t('cards.chipInstallProtected')}` : `⚡ ${t('cards.chipInstallSilent')}`;
+      const title =
+        badge.type === 'protected'
+          ? t('cards.chipInstallProtectedTitle')
+          : t('cards.chipInstallSilentTitle', { args: String(item.silentArgs || '').trim() });
+      inlineChips.push(`<span class="card-chip ${cls}" title="${escapeHTML(title)}">${escapeHTML(label)}</span>`);
+    }
+  }
+
+  const iconHtml = item.icon
+    ? `<img class="table-item-icon" src="${escapeHTML(toMediaUrl(item.icon))}" width="24" height="24" loading="lazy" decoding="async" alt="">`
+    : `<span class="table-item-icon-fallback" aria-hidden="true">${item.origin === 'pc' ? '💻' : '📦'}</span>`;
+
+  const actionBtnHtml = item.inArchive
+    ? `<button type="button" class="fav-btn table-action-btn ${isFav ? 'active' : ''}" data-fav-id="${escapeHTML(item.id)}" title="${escapeHTML(t('cards.favToggleTitle'))}" aria-label="${escapeHTML(t('cards.favAria'))}">★</button>`
+    : item.origin === 'pc'
+      ? `<button type="button" class="card-archive-btn table-action-btn" data-card-archive-id="${escapeHTML(item.id)}" title="${escapeHTML(t('cards.addToArchiveTitle'))}" aria-label="${escapeHTML(t('cards.addToArchiveAria'))}">📥</button>`
+      : '';
+
+  const selectTitle = isUpdatesTab ? t('cards.selectForBatchTitle') : t('table.selectRowTitle');
+
+  const cellsHtml = columns
+    .map((col) => {
+      if (col.id === 'select') {
+        return `
+          <td class="catalog-table-cell-select">
+            <label class="card-select-wrap table-select-wrap" title="${escapeHTML(selectTitle)}">
+              <input
+                type="checkbox"
+                class="card-select-checkbox"
+                data-select-item-id="${escapeHTML(item.id)}"
+                data-select-update-id="${escapeHTML(item.id)}"
+                aria-label="${escapeHTML(item.name)}"
+                ${isSelected ? 'checked' : ''}
+              >
+            </label>
+          </td>
+        `;
+      }
+
+      if (col.id === 'name') {
+        return `
+          <td class="catalog-table-cell-name">
+            <div class="table-name-wrap">
+              ${iconHtml}
+              <div class="table-name-content">
+                <span class="table-item-name" title="${escapeHTML(item.name)}">${escapeHTML(item.name)}</span>
+                ${inlineChips.length > 0 ? `<span class="table-inline-chips">${inlineChips.join('')}</span>` : ''}
+              </div>
+            </div>
+          </td>
+        `;
+      }
+
+      if (col.id === 'packageId') {
+        return rowModel.packageId
+          ? `<td class="catalog-table-cell-pkgid"><code class="table-pkg-id" title="${escapeHTML(rowModel.packageId)}">${escapeHTML(rowModel.packageId)}</code></td>`
+          : `<td class="catalog-table-cell-pkgid"><span class="table-empty-val">-</span></td>`;
+      }
+
+      if (col.kind === 'version') {
+        return renderTableVersionCellHtml(col.id, rowModel, st);
+      }
+
+      if (col.id === 'source') {
+        return `
+          <td class="catalog-table-cell-source">
+            <div class="table-source-badges">${renderTableSourceBadgesHtml(rowModel.sources)}</div>
+          </td>
+        `;
+      }
+
+      if (col.id === 'status') {
+        return statusCfg
+          ? `<td class="catalog-table-cell-status"><span class="status-pill is-${st.status}" title="${escapeHTML(statusCfg.title)}">${escapeHTML(statusCfg.label)}</span></td>`
+          : `<td class="catalog-table-cell-status"><span class="table-empty-val">${escapeHTML(t('table.statusNotInstalled'))}</span></td>`;
+      }
+
+      return `<td class="catalog-table-cell-actions">${actionBtnHtml}</td>`;
+    })
+    .join('');
+
+  return `
+    <tr class="catalog-table-row status-${st.status} ${isSelected ? 'is-selected' : ''}" data-id="${escapeHTML(item.id)}">
+      ${cellsHtml}
+    </tr>
+  `;
+}
+
+export function syncTableSelectAllCheckbox() {
+  const grid = document.getElementById('grid');
+  if (!grid) return;
+  const master = grid.querySelector('#chkTableSelectAll');
+  if (!(master instanceof HTMLInputElement)) return;
+
+  const rowChecks = Array.from(grid.querySelectorAll('tbody .card-select-checkbox')).filter(
+    (el) => el instanceof HTMLInputElement
+  );
+  const total = rowChecks.length;
+  let checkedCount = 0;
+  for (const cb of rowChecks) {
+    if (cb.checked) checkedCount++;
+  }
+
+  master.disabled = total === 0 || (state.activeTab === 'updates' && state.isBatchActionRunning);
+  master.checked = total > 0 && checkedCount === total;
+  master.indeterminate = checkedCount > 0 && checkedCount < total;
+}
+
+function renderCatalogTableHtml(entries, hasSearch) {
+  const columns = getCatalogTableColumns(state.activeTab, { updateScope: state.updateScope });
+  const selectedSet = getSelectedIdsForTab(state.activeTab);
+  const visibleIds = new Set(entries.map((e) => e.item.id));
+  for (const id of [...selectedSet]) {
+    if (!visibleIds.has(id)) selectedSet.delete(id);
+  }
+
+  const allSelected = entries.length > 0 && selectedSet.size === entries.length;
+  const disabledHeaderAttr =
+    entries.length === 0 || (state.activeTab === 'updates' && state.isBatchActionRunning) ? 'disabled' : '';
+
+  const headerCellsHtml = columns
+    .map((col) => {
+      if (col.id === 'select') {
+        return `
+          <th class="catalog-table-th-select" scope="col">
+            <label class="card-select-wrap table-select-wrap" title="${escapeHTML(t('table.selectAllAria'))}">
+              <input
+                type="checkbox"
+                id="chkTableSelectAll"
+                class="card-select-checkbox catalog-table-select-all"
+                aria-label="${escapeHTML(t('table.selectAllAria'))}"
+                ${allSelected ? 'checked' : ''}
+                ${disabledHeaderAttr}
+              >
+            </label>
+          </th>
+        `;
+      }
+      if (col.id === 'actions') {
+        return `<th class="catalog-table-th-actions" scope="col"><span class="sr-only">${escapeHTML(t(col.labelKey))}</span></th>`;
+      }
+      return `<th class="catalog-table-th-${escapeHTML(col.id)}" scope="col">${escapeHTML(t(col.labelKey))}</th>`;
+    })
+    .join('');
+
+  let rowsHtml = '';
+  if (!hasSearch) {
+    rowsHtml = entries.map((e) => renderTableRowHtml(e.item, e.st, columns, selectedSet)).join('');
+  } else {
+    const coreMatches = entries.filter((e) => e.search.isCoreMatch);
+    const descMatches = entries.filter((e) => !e.search.isCoreMatch);
+    const parts = [];
+    if (coreMatches.length > 0) {
+      parts.push(coreMatches.map((e) => renderTableRowHtml(e.item, e.st, columns, selectedSet)).join(''));
+    }
+    if (descMatches.length > 0) {
+      if (coreMatches.length > 0) {
+        parts.push(
+          `<tr class="catalog-table-divider-row"><td class="catalog-table-divider-cell" colspan="${columns.length}"><span>${escapeHTML(t('cards.alsoInDescriptions', { count: descMatches.length }))}</span></td></tr>`
+        );
+      }
+      parts.push(descMatches.map((e) => renderTableRowHtml(e.item, e.st, columns, selectedSet)).join(''));
+    }
+    rowsHtml = parts.join('');
+  }
+
+  return `
+    <div class="catalog-table-wrap">
+      <table class="catalog-table" aria-label="${escapeHTML(t('table.ariaLabel'))}">
+        <thead>
+          <tr>${headerCellsHtml}</tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
 function renderEmptyState() {
   if (state.activeTab === 'updates') {
     if ((state.isScanningInstalled || state.isCheckingProviders) && !state.hasScannedInstalled) {
@@ -818,7 +1108,18 @@ export function renderCatalogGrid() {
   }
 
   if (entries.length === 0) {
+    grid.classList.remove('is-table-view');
     grid.innerHTML = renderEmptyState();
+    return;
+  }
+
+  const isTableView = getCatalogViewMode() === 'table';
+  grid.classList.toggle('is-table-view', isTableView);
+
+  if (isTableView) {
+    grid.innerHTML = renderCatalogTableHtml(entries, hasSearch);
+    syncTableSelectAllCheckbox();
+    queuePcIconExtraction(entries);
     return;
   }
 

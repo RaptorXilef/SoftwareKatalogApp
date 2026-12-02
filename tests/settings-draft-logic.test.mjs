@@ -37,6 +37,7 @@ describe('settings-draft-logic: createSettingsDraft & toggleDraftProvider', () =
     assert.equal(defaults.language, 'en');
     assert.equal(defaults.showDevTab, true);
     assert.equal(defaults.startTab, 'updates');
+    assert.equal(defaults.catalogViewMode, 'cards');
     assert.equal(defaults.newBadgeDays, 14);
     assert.equal(defaults.versionCompareDepth, 3);
     assert.equal(defaults.nestedDepth, 1);
@@ -162,6 +163,7 @@ describe('settings-draft-logic: hasSettingsDraftChanges', () => {
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, language: 'auto' }), true);
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, showDevTab: false }), true);
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, startTab: 'discover' }), true);
+    assert.equal(hasSettingsDraftChanges(initial, { ...initial, catalogViewMode: 'table' }), true);
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, newBadgeDays: 0 }), true);
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, versionCompareDepth: 4 }), true);
     assert.equal(hasSettingsDraftChanges(initial, { ...initial, nestedDepth: 2 }), true);
@@ -251,6 +253,7 @@ describe('settings-draft-logic: buildSettingsSavePlan', () => {
       language: 'de',
       showDevTab: false,
       startTab: 'dev',
+      catalogViewMode: 'table',
       autostartEnabled: true,
       autostartMode: 'admin',
       autoUpdateEnabled: true,
@@ -261,6 +264,7 @@ describe('settings-draft-logic: buildSettingsSavePlan', () => {
     assert.equal(bgPlan.payload.language, 'de');
     assert.equal(bgPlan.payload.showDevTab, false);
     assert.equal(bgPlan.payload.startTab, 'updates');
+    assert.equal(bgPlan.payload.catalogViewMode, 'table');
     assert.equal(bgPlan.autostartChanged, true);
     assert.equal(bgPlan.sortDefaultsChanged, true);
     assert.equal(bgPlan.backgroundChanged, true);

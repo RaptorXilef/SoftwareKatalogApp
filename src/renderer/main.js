@@ -9,6 +9,7 @@ import {
   renderCatalogGrid,
   renderScanProgressBanner,
   renderUpdatesBatchBar,
+  syncTableSelectAllCheckbox,
 } from './components/cards.js';
 import { closeContextMenu, openContextMenu } from './components/context-menu.js';
 import { handleDevFolderDrop, initDevView, renderDevView } from './components/dev-projects-view.js';
@@ -49,6 +50,7 @@ import {
   getItemById,
   getItemStatus,
   getSelectedDevProject,
+  getSelectedIdsForTab,
   refreshAuthStatus,
   refreshBundles,
   refreshCatalogData,
@@ -294,19 +296,49 @@ function setupGridEvents() {
   const grid = document.getElementById('grid');
   grid?.addEventListener('change', (e) => {
     if (!(e.target instanceof Element)) return;
+
+    const masterChk = e.target.closest('#chkTableSelectAll');
+    if (masterChk instanceof HTMLInputElement) {
+      const selectedSet = getSelectedIdsForTab(state.activeTab);
+      const rowCheckboxes = Array.from(grid.querySelectorAll('tbody .card-select-checkbox')).filter(
+        (el) => el instanceof HTMLInputElement
+      );
+      if (!masterChk.checked) {
+        selectedSet.clear();
+      }
+      for (const rowChk of rowCheckboxes) {
+        rowChk.checked = masterChk.checked;
+        const pkgId = rowChk.dataset.selectItemId || rowChk.dataset.selectUpdateId;
+        if (pkgId) {
+          if (masterChk.checked) selectedSet.add(pkgId);
+          else selectedSet.delete(pkgId);
+        }
+        rowChk.closest('.card, .catalog-table-row')?.classList.toggle('is-selected', masterChk.checked);
+      }
+      syncTableSelectAllCheckbox();
+      if (state.activeTab === 'updates') {
+        renderUpdatesBatchBar();
+      }
+      return;
+    }
+
     const chk = e.target.closest('.card-select-checkbox');
     if (!(chk instanceof HTMLInputElement)) return;
-    const pkgId = chk.dataset.selectUpdateId;
+    const pkgId = chk.dataset.selectItemId || chk.dataset.selectUpdateId;
     if (!pkgId) return;
-    if (chk.checked) state.selectedUpdateIds.add(pkgId);
-    else state.selectedUpdateIds.delete(pkgId);
-    chk.closest('.card')?.classList.toggle('is-selected', chk.checked);
-    renderUpdatesBatchBar();
+    const selectedSet = getSelectedIdsForTab(state.activeTab);
+    if (chk.checked) selectedSet.add(pkgId);
+    else selectedSet.delete(pkgId);
+    chk.closest('.card, .catalog-table-row')?.classList.toggle('is-selected', chk.checked);
+    syncTableSelectAllCheckbox();
+    if (state.activeTab === 'updates') {
+      renderUpdatesBatchBar();
+    }
   });
 
   grid?.addEventListener('click', async (e) => {
     if (!(e.target instanceof Element)) return;
-    if (e.target.closest('.card-select-wrap')) {
+    if (e.target.closest('.card-select-wrap, .catalog-table-cell-select, .catalog-table-th-select')) {
       e.stopPropagation();
       return;
     }
@@ -352,7 +384,7 @@ function setupGridEvents() {
       return;
     }
 
-    const card = e.target.closest('.card');
+    const card = e.target.closest('.card, .catalog-table-row');
     if (card instanceof HTMLElement) {
       openDetailModal(card.dataset.id);
     }
@@ -361,7 +393,7 @@ function setupGridEvents() {
   grid?.addEventListener('contextmenu', (e) => {
     if (state.activeTab !== 'updates') return;
     if (!(e.target instanceof Element)) return;
-    const card = e.target.closest('.card');
+    const card = e.target.closest('.card, .catalog-table-row');
     if (!(card instanceof HTMLElement)) return;
 
     const item = getItemById(card.dataset.id);
@@ -935,6 +967,17 @@ document.addEventListener(
       const isPcOnly = Boolean(id && PC_ONLY_ID_RE.test(id));
       const fallback = document.createElement('div');
       fallback.className = 'card-icon-fallback';
+      fallback.textContent = isPcOnly ? '💻' : '📦';
+      target.replaceWith(fallback);
+      return;
+    }
+    if (target.classList.contains('table-item-icon')) {
+      const row = target.closest('.catalog-table-row');
+      const id = row instanceof HTMLElement ? row.dataset.id : '';
+      const isPcOnly = Boolean(id && PC_ONLY_ID_RE.test(id));
+      const fallback = document.createElement('span');
+      fallback.className = 'table-item-icon-fallback';
+      fallback.setAttribute('aria-hidden', 'true');
       fallback.textContent = isPcOnly ? '💻' : '📦';
       target.replaceWith(fallback);
       return;

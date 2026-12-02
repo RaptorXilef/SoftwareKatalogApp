@@ -1398,6 +1398,13 @@ export async function renderSettingsModal(initialTab = 'general') {
               </select>
             </label>
             <label class="form-field">
+              <span>${escapeHTML(t('settings.general.catalogViewModeLabel'))}</span>
+              <select id="cfgCatalogViewMode">
+                <option value="cards" ${draftSettings.catalogViewMode === 'cards' ? 'selected' : ''}>🗂️ ${escapeHTML(t('settings.general.viewModeCards'))}</option>
+                <option value="table" ${draftSettings.catalogViewMode === 'table' ? 'selected' : ''}>📋 ${escapeHTML(t('settings.general.viewModeTable'))}</option>
+              </select>
+            </label>
+            <label class="form-field">
               <span>${escapeHTML(t('settings.general.newBadgeDaysLabel'))}</span>
               <input type="number" id="cfgNewBadgeDays" value="${draftSettings.newBadgeDays}" min="0" max="365">
             </label>
@@ -1753,6 +1760,7 @@ export async function renderSettingsModal(initialTab = 'general') {
       language: getSelectEl(modal, '#cfgLanguage')?.value || draftSettings.language,
       showDevTab,
       startTab: startTabSel?.value || draftSettings.startTab,
+      catalogViewMode: getSelectEl(modal, '#cfgCatalogViewMode')?.value || draftSettings.catalogViewMode,
       defaultSortModes: {
         updates: getSelectEl(modal, '#cfgDefaultSortUpdates')?.value || draftSettings.defaultSortModes.updates,
         installed: getSelectEl(modal, '#cfgDefaultSortInstalled')?.value || draftSettings.defaultSortModes.installed,

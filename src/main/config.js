@@ -16,7 +16,13 @@ import {
   normalizeEnabledProviders,
   normalizeProviderSettings,
 } from '../shared/provider-lifecycle-logic.js';
-import { DEFAULT_SORT_MODES, normalizeDefaultSortModes, normalizeStartTab } from '../shared/unified-packages.js';
+import {
+  DEFAULT_CATALOG_VIEW_MODE,
+  DEFAULT_SORT_MODES,
+  normalizeCatalogViewMode,
+  normalizeDefaultSortModes,
+  normalizeStartTab,
+} from '../shared/unified-packages.js';
 
 const STATE_KEYS = [
   'lastUpdateCheck',
@@ -44,6 +50,7 @@ const DEFAULT_CONFIG = {
   versionCompareDepth: 3,
   showDevTab: true,
   startTab: 'updates',
+  catalogViewMode: DEFAULT_CATALOG_VIEW_MODE,
   defaultSortModes: { ...DEFAULT_SORT_MODES },
   // Komfortable Download- & Benennungs-Defaults
   autoSaveDownloads: true, // Direkt im Software-Ordner speichern ohne Dialog
@@ -478,6 +485,7 @@ export function getConfig() {
   const archiveSaveMode = validSaveModes.has(config.archiveSaveMode) ? config.archiveSaveMode : 'ask';
   const showDevTab = config.showDevTab !== false;
   const startTab = normalizeStartTab(config.startTab, { showDevTab });
+  const catalogViewMode = normalizeCatalogViewMode(config.catalogViewMode);
   const language = normalizeConfiguredLanguage(config.language);
   const defaultSortModes = normalizeDefaultSortModes(config.defaultSortModes);
   const enabledProviders = normalizeEnabledProviders(config.enabledProviders);
@@ -511,6 +519,7 @@ export function getConfig() {
     archiveSaveMode,
     showDevTab,
     startTab,
+    catalogViewMode,
     language,
     defaultSortModes,
     enabledProviders,
@@ -528,6 +537,7 @@ export function saveConfig(newSettings) {
   merged.language = normalizeConfiguredLanguage(merged.language);
   merged.showDevTab = merged.showDevTab !== false;
   merged.startTab = normalizeStartTab(merged.startTab, { showDevTab: merged.showDevTab });
+  merged.catalogViewMode = normalizeCatalogViewMode(merged.catalogViewMode);
   merged.defaultSortModes = normalizeDefaultSortModes(merged.defaultSortModes);
   merged.scanOnStartup = merged.scanOnStartup !== false;
 

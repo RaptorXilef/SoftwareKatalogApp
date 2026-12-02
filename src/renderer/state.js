@@ -6,6 +6,7 @@ import {
   DEFAULT_UPDATE_SCOPE,
   getBaseName,
   getPackageStatus,
+  normalizeCatalogViewMode,
   normalizeDefaultSortModes,
   normalizeUpdateScope,
 } from '../shared/unified-packages.js';
@@ -63,6 +64,8 @@ export const state = {
   availableAppUpdate: null,
   dismissedAppUpdateVersion: null,
   selectedUpdateIds: new Set(),
+  selectedInstalledIds: new Set(),
+  selectedArchiveIds: new Set(),
   isBatchActionRunning: false,
   isBundleInstallRunning: false,
   bundlesIpcUnavailable: false,
@@ -312,6 +315,21 @@ export function setUpdateScope(scope) {
 
 export function isDevTabEnabled() {
   return state.settings.showDevTab !== false;
+}
+
+export function getCatalogViewMode() {
+  return normalizeCatalogViewMode(state.settings?.catalogViewMode);
+}
+
+/**
+ * Liefert das Auswahl-Set fuer den jeweiligen Katalog-Tab ('updates' | 'installed' | 'archive').
+ * @param {string} [tab]
+ * @returns {Set<string>}
+ */
+export function getSelectedIdsForTab(tab = state.activeTab) {
+  if (tab === 'installed') return state.selectedInstalledIds;
+  if (tab === 'archive') return state.selectedArchiveIds;
+  return state.selectedUpdateIds;
 }
 
 export function getSelectedDevProject() {
