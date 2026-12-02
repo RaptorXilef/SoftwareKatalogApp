@@ -1,3 +1,4 @@
+import { resolveUpdateExecutionTarget } from '../../shared/multi-provider-logic.js';
 import { normalizeProviderCategory, normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.js';
 import { evaluatePackageAccess } from '../auth-service.js';
 import { loadCatalogWithLiveStatus } from '../catalog-service.js';
@@ -400,6 +401,38 @@ export async function installPackage(providerId, packageId, opts = {}) {
   const cleanPid = String(packageId || '').trim();
   const matchedArchive = findArchiveMatchForPolicy(provider.id, cleanPid);
   const action = opts?.upgrade ? 'update' : 'install';
+
+  // Harter strictOriginLock-Schutz an der Provider-Grenze gegen versehentliche Cross-Provider-Updates
+  const cfg = getConfig();
+  if (action === 'update' && cfg.strictOriginLock !== false && opts?.allowOriginOverride !== true) {
+    const lockCheck = resolveUpdateExecutionTarget({
+      entry: {
+        packageManager: provider.id,
+        packageId: cleanPid,
+        isInstalled: true,
+        pinnedProvider: opts?.pinnedProvider || matchedArchive?.pinnedProvider || null,
+        lockedToOriginProvider: opts?.lockedOriginProvider || null,
+        providerBindings: Array.isArray(opts?.installedProviderBindings) ? opts.installedProviderBindings : [],
+      },
+      catalogItem: matchedArchive,
+      requestedProvider: provider.id,
+      strictRequestedProvider: true,
+      providerPriority: cfg.providerPriority,
+      multiProviderStrategy: cfg.multiProviderStrategy,
+      strictOriginLock: cfg.strictOriginLock,
+      enabledProviders: cfg.enabledProviders,
+      versionCompareDepth: cfg.versionCompareDepth ?? 3,
+    });
+    if (!lockCheck.allowed && lockCheck.originLockBlocked) {
+      return {
+        success: false,
+        originLockBlocked: true,
+        code: 'ORIGIN_LOCK_BLOCKED',
+        error: lockCheck.error,
+      };
+    }
+  }
+
   const policyPkg = {
     id: matchedArchive?.id || (provider.id === 'archive' ? cleanPid : `${provider.id}:${cleanPid}`),
     archiveItemId: matchedArchive?.id || (provider.id === 'archive' ? cleanPid : null),

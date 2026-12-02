@@ -3,6 +3,7 @@ import { findMatchingIgnoreRule } from './ignore-logic.js';
 import { isIdLikeDisplayName } from './installed-merger.js';
 import {
   deriveManualBindingsFromItem,
+  hasProductEditionOrTrackConflict,
   mergeProviderBindings,
   normalizeRejectedBindings,
   resolveActiveUpdateProvider,
@@ -262,12 +263,13 @@ function findMatchingPcApp(item, itemPaths, installedApps, usedIndices, pcByKey)
     }
   }
 
-  // 4. Normalisierter Name / searchNames
+  // 4. Normalisierter Name / searchNames (mit Schutz vor Editions-/Major-Track-Konflikten)
   const archiveNames = getArchiveNameSet(item);
   if (archiveNames.size > 0) {
     for (let i = 0; i < installedApps.length; i++) {
       if (usedIndices.has(i)) continue;
       const pcApp = installedApps[i];
+      if (hasProductEditionOrTrackConflict(item.name, pcApp.name)) continue;
       const pcBase = normalizeText(stripVersionSuffix(pcApp.name));
       const pcFull = normalizeText(pcApp.name);
       if ((pcBase && archiveNames.has(pcBase)) || (pcFull && archiveNames.has(pcFull))) {
@@ -813,6 +815,21 @@ export function canDownloadOnline(item) {
 
   if ((item.webSourceType === 'winget' || (item.inArchive && pm === 'winget')) && pid) {
     return true;
+  }
+  if (item.inArchive && Array.isArray(item.providerBindings)) {
+    const pinnedPm = normalizeProviderId(item.pinnedProvider || '');
+    const wingetOk = !pinnedPm || pinnedPm === 'winget';
+    if (
+      wingetOk &&
+      item.providerBindings.some(
+        (b) =>
+          normalizeProviderId(b?.provider) === 'winget' &&
+          b?.origin !== 'suggested' &&
+          String(b?.packageId || '').trim()
+      )
+    ) {
+      return true;
+    }
   }
   if (item.webSourceType === 'github' && item.webVersionUrl) {
     return true;

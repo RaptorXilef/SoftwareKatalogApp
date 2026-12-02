@@ -31,6 +31,7 @@
     "fix:biome": "biome check --write .",
     "typecheck": "tsc -p jsconfig.json",
     "chk:unused": "knip",
+    "uebersicht": "npx repomix --include \"src/**,tests/**\" --style markdown -o projekt-uebersicht.md",
     "release": "release-it"
   },
   "keywords": [

@@ -1,3 +1,5 @@
+import { resolveUpdateExecutionTarget } from '../shared/multi-provider-logic.js';
+import { isIsolatedProvider, normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
 import { canDownloadOnline, getPackageStatus } from '../shared/unified-packages.js';
 import { extractVersion } from '../shared/version.js';
 import { checkArchiveTargetCollision, linkPackageToArchive } from './archive-linker.js';
@@ -256,12 +258,81 @@ export async function batchUpdatePackages(tasks = [], { allowSilent = true, skip
       const forceSilent = Boolean(decision.silentOnly);
       const basePct = (i / allowedEntries.length) * 100;
       const prefix = `[${i + 1}/${allowedEntries.length}] ${task.name}`;
+      const cfgNow = getConfig();
+      const catalogMatch = task.inArchive ? catalogById.get(task.id) || null : null;
+      const execTarget = resolveUpdateExecutionTarget({
+        entry: task,
+        catalogItem: catalogMatch,
+        requestedProvider: task.packageManager || '',
+        strictRequestedProvider: false,
+        providerPriority: cfgNow.providerPriority,
+        multiProviderStrategy: cfgNow.multiProviderStrategy,
+        strictOriginLock: cfgNow.strictOriginLock,
+        enabledProviders: cfgNow.enabledProviders,
+        versionCompareDepth: cfgNow.versionCompareDepth ?? 3,
+      });
+      const lockedOriginPm = execTarget.lockedToOriginProvider || null;
+      const pinnedPm = normalizeProviderId(task.pinnedProvider || catalogMatch?.pinnedProvider || '') || null;
 
       if (task.inArchive) {
         let catItem = loadCatalogWithLiveStatus().find((c) => c.id === task.id);
         if (!catItem) {
           failed++;
           results.push({ id: task.id, name: task.name, status: 'error', error: 'Archiv-Eintrag nicht gefunden.' });
+          continue;
+        }
+
+        if (
+          cfgNow.strictOriginLock !== false &&
+          lockedOriginPm &&
+          isIsolatedProvider(lockedOriginPm) &&
+          pinnedPm !== 'archive' &&
+          (task.isInstalled || catItem.isInstalled)
+        ) {
+          const lockedProv = execTarget.provider === lockedOriginPm ? getProvider(lockedOriginPm) : null;
+          if (lockedProv?.capabilities?.install && execTarget.packageId) {
+            job.update(basePct + 50 / allowedEntries.length, `${prefix}: Aktualisiere via ${lockedProv.name}...`);
+            const instRes =
+              typeof lockedProv.upgrade === 'function'
+                ? await lockedProv.upgrade(execTarget.packageId, {
+                    silent: forceSilent,
+                    targetVersion: execTarget.targetVersion || task.toVersion || catItem.webVersion || '',
+                    itemName: catItem.name,
+                    signal: job.signal,
+                    useJob: false,
+                  })
+                : await lockedProv.install(execTarget.packageId, {
+                    upgrade: true,
+                    silent: forceSilent,
+                    targetVersion: execTarget.targetVersion || task.toVersion || catItem.webVersion || '',
+                    itemName: catItem.name,
+                    signal: job.signal,
+                    useJob: false,
+                  });
+            if (instRes?.success) {
+              completed++;
+              results.push({ id: task.id, name: task.name, status: 'done' });
+            } else if (instRes?.canceled) {
+              skipped++;
+              results.push({ id: task.id, name: task.name, status: 'canceled' });
+            } else {
+              failed++;
+              results.push({
+                id: task.id,
+                name: task.name,
+                status: 'error',
+                error: instRes?.error || `${lockedProv.name} fehlgeschlagen`,
+              });
+            }
+          } else {
+            failed++;
+            results.push({
+              id: task.id,
+              name: task.name,
+              status: 'error',
+              error: `Origin-Lock aktiv: ${catItem.name} wurde über ${lockedOriginPm} installiert.`,
+            });
+          }
           continue;
         }
 
@@ -303,11 +374,14 @@ export async function batchUpdatePackages(tasks = [], { allowSilent = true, skip
 
         if (task.isInstalled || catItem.isInstalled) {
           let instRes = null;
-          if (!setupFile) {
-            const archivePm = String(catItem.packageManager || '')
+          if (
+            !setupFile ||
+            (pinnedPm && pinnedPm !== 'archive' && execTarget.provider === pinnedPm && execTarget.packageId)
+          ) {
+            const archivePm = String(execTarget.provider || catItem.packageManager || '')
               .trim()
               .toLowerCase();
-            const archivePkgId = String(catItem.packageId || catItem.wingetId || '').trim();
+            const archivePkgId = String(execTarget.packageId || catItem.packageId || catItem.wingetId || '').trim();
             const archiveProv = archivePm ? getProvider(archivePm) : null;
             if (archiveProv?.capabilities?.install && archivePkgId) {
               job.update(basePct + 50 / allowedEntries.length, `${prefix}: Aktualisiere via ${archiveProv.name}...`);
@@ -315,7 +389,7 @@ export async function batchUpdatePackages(tasks = [], { allowSilent = true, skip
                 typeof archiveProv.upgrade === 'function'
                   ? await archiveProv.upgrade(archivePkgId, {
                       silent: forceSilent,
-                      targetVersion: task.toVersion || catItem.webVersion || '',
+                      targetVersion: execTarget.targetVersion || task.toVersion || catItem.webVersion || '',
                       itemName: catItem.name,
                       signal: job.signal,
                       useJob: false,
@@ -323,7 +397,7 @@ export async function batchUpdatePackages(tasks = [], { allowSilent = true, skip
                   : await archiveProv.install(archivePkgId, {
                       upgrade: true,
                       silent: forceSilent,
-                      targetVersion: task.toVersion || catItem.webVersion || '',
+                      targetVersion: execTarget.targetVersion || task.toVersion || catItem.webVersion || '',
                       itemName: catItem.name,
                       signal: job.signal,
                       useJob: false,
@@ -371,26 +445,38 @@ export async function batchUpdatePackages(tasks = [], { allowSilent = true, skip
         continue;
       }
 
+      if (!execTarget.allowed) {
+        failed++;
+        results.push({
+          id: task.id,
+          name: task.name,
+          status: 'error',
+          error: execTarget.error || 'Update durch Origin-Lock blockiert.',
+        });
+        continue;
+      }
+
       // Nicht-Archiv-Programm -> Provider Update (Silent bleibt strikt opt-in, Standard interaktiv, ausser Policy erzwingt silent-only)
-      const taskPm = String(task.packageManager || '')
+      const taskPm = String(execTarget.provider || task.packageManager || '')
         .trim()
         .toLowerCase();
+      const taskPkgId = String(execTarget.packageId || task.packageId || '').trim();
       const provider = taskPm ? getProvider(taskPm) : null;
-      if (provider?.capabilities?.install && task.packageId) {
+      if (provider?.capabilities?.install && taskPkgId) {
         job.update(basePct, `${prefix}: Aktualisiere via ${provider.name}...`);
         const provRes =
           typeof provider.upgrade === 'function'
-            ? await provider.upgrade(task.packageId, {
+            ? await provider.upgrade(taskPkgId, {
                 silent: forceSilent,
-                targetVersion: task.toVersion || '',
+                targetVersion: execTarget.targetVersion || task.toVersion || '',
                 itemName: task.name,
                 signal: job.signal,
                 useJob: false,
               })
-            : await provider.install(task.packageId, {
+            : await provider.install(taskPkgId, {
                 upgrade: true,
                 silent: forceSilent,
-                targetVersion: task.toVersion || '',
+                targetVersion: execTarget.targetVersion || task.toVersion || '',
                 itemName: task.name,
                 signal: job.signal,
                 useJob: false,
@@ -415,10 +501,14 @@ export async function batchUpdatePackages(tasks = [], { allowSilent = true, skip
         }
 
         if (provider.capabilities.supportsArchiveDownload) {
-          const saveMode = task.archiveSaveSpec?.saveMode || getConfig().archiveSaveMode || 'none';
+          const saveMode = task.archiveSaveSpec?.saveMode || cfgNow.archiveSaveMode || 'none';
           if (saveMode !== 'none') {
             job.update(basePct + 60 / allowedEntries.length, `${prefix}: Speichere Setup im Archiv...`);
-            await saveUpdatedPackageToArchive(task, task.archiveSaveSpec, job.signal);
+            await saveUpdatedPackageToArchive(
+              { ...task, packageManager: taskPm, packageId: taskPkgId },
+              task.archiveSaveSpec,
+              job.signal
+            );
             if (job.signal.aborted) break;
           }
         }

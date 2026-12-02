@@ -172,6 +172,7 @@ import {
 import {
   autoDetectAllMissingPaths,
   autoDetectPath,
+  checkOnlineProviderUpgrades,
   clearIconCache,
   executeAndVerifyInstaller,
   extractCachedAppIcon,
@@ -507,6 +508,13 @@ function registerIpcHandlers() {
     }
     return res;
   });
+  handleIpc('check-online-provider-upgrades', async (_e, opts) => {
+    const res = await checkOnlineProviderUpgrades(opts || {});
+    if (res?.success && Array.isArray(res.programs)) {
+      saveInstalledSnapshot(res.programs, res.scannedAt);
+    }
+    return res;
+  });
   handleIpc('load-installed-snapshot', () => loadInstalledSnapshot());
   handleIpc('extract-cached-app-icon', (_e, payload) => extractCachedAppIcon(payload || {}));
   handleIpc('icon-cache-stats', () => getIconCacheStats());
@@ -583,7 +591,7 @@ function registerIpcHandlers() {
   });
 
   // Online-Updates (GitHub, Winget, Web-Scraper, Downloads)
-  handleIpc('check-web-versions', () => checkAllWebVersions());
+  handleIpc('check-web-versions', (_e, opts) => checkAllWebVersions(opts || {}));
   handleIpc('resolve-archive-providers', (_e, opts) => resolveArchiveProviders(opts || {}));
   handleIpc('set-pinned-provider', (_e, itemId, providerId) => setItemPinnedProvider(itemId, providerId));
   handleIpc('confirm-provider-binding', (_e, itemId, providerId, packageId) =>

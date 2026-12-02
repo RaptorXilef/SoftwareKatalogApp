@@ -142,6 +142,7 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
   let packageManager = '';
   let packageId = '';
   let wingetId = '';
+  let hasExplicitPinnedProvider = false;
   let pinnedProvider = null;
   let metaProviderBindings = [];
   let rejectedBindings = [];
@@ -245,8 +246,12 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
         if (data.packageManager) packageManager = normalizeProviderId(data.packageManager);
         if (data.packageId) packageId = String(data.packageId).trim();
         if (data.wingetId) wingetId = String(data.wingetId).trim();
-        if (typeof data.pinnedProvider === 'string' && data.pinnedProvider.trim()) {
-          pinnedProvider = normalizeProviderId(data.pinnedProvider);
+        if (Object.hasOwn(data, 'pinnedProvider')) {
+          hasExplicitPinnedProvider = true;
+          pinnedProvider =
+            typeof data.pinnedProvider === 'string' && data.pinnedProvider.trim()
+              ? normalizeProviderId(data.pinnedProvider)
+              : null;
         }
         if (Array.isArray(data.providerBindings)) {
           metaProviderBindings = data.providerBindings;
@@ -452,7 +457,7 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
     packageManager,
     packageId,
     wingetId,
-    pinnedProvider: pinnedProvider || existingItem?.pinnedProvider || null,
+    pinnedProvider: hasExplicitPinnedProvider ? pinnedProvider : existingItem?.pinnedProvider || null,
     providerBindings: mergedProviderBindings,
     rejectedBindings: mergedRejectedBindings,
     binaryFingerprint,
@@ -515,14 +520,25 @@ async function scanDirectory(currentDir, cacheMap, config, rootInfo, currentDept
       const cached = cacheMap.get(cacheKey);
 
       if (!IS_FULL_RESCAN && cached) {
-        // Smart-Check: Nur neu parsen, wenn sich Ordner, _last oder meta.json verändert haben
+        // Smart-Check: Nur neu parsen, wenn sich Ordner, _last, meta.json oder primaere Setup-Datei veraendert haben
         const currentSig = await getFolderSignature(currentDir);
-        const hasCachedFingerprintOrNoBin =
-          Boolean(cached.binaryFingerprint) ||
-          !cached.lastFiles?.[0] ||
-          !/\.(exe|msi)$/i.test(String(cached.lastFiles[0]));
+        let hasValidCachedFingerprint = true;
+        const cachedPrimaryRel = cached.lastFiles?.[0] || '';
+        if (cachedPrimaryRel && /\.(exe|msi)$/i.test(String(cachedPrimaryRel))) {
+          try {
+            const primaryAbs = path.resolve(APP_DIR, cachedPrimaryRel);
+            const st = await fs.stat(primaryAbs);
+            hasValidCachedFingerprint = isFingerprintCacheValid(cached.binaryFingerprint, {
+              fileName: path.basename(primaryAbs),
+              fileSize: st.size,
+              fileMtimeMs: Math.floor(st.mtimeMs),
+            });
+          } catch {
+            hasValidCachedFingerprint = false;
+          }
+        }
         currentItem =
-          cached.scanMtime && cached.scanMtime === currentSig && hasCachedFingerprintOrNoBin
+          cached.scanMtime && cached.scanMtime === currentSig && hasValidCachedFingerprint
             ? {
                 ...cached,
                 archiveRootIndex: rootInfo.index,
@@ -675,7 +691,7 @@ async function runSingleScan(config) {
 
       const otherMeta = path.join(absOther, META_FOLDER_NAME);
       if (existsSync(otherMeta)) {
-        const otherParsed = await parseSoftwareMetadata(absOther, otherMeta, config, rInfo);
+        const otherParsed = await parseSoftwareMetadata(absOther, otherMeta, config, rInfo, oldItem);
         if (!scannedByRoot.has(rInfo.index)) scannedByRoot.set(rInfo.index, []);
         scannedByRoot.get(rInfo.index).push(otherParsed);
       }
@@ -687,6 +703,7 @@ async function runSingleScan(config) {
     offlineRootIndices: Array.from(offlineIndices),
     roots: config.ROOTS,
   });
+  await resolvePendingMsiFingerprints(mergedGroup);
 
   const nextList = [...unrelatedEntries, ...mergedGroup];
   await writeCatalogAtomic(config.OUTPUT_FILE, nextList);
@@ -770,7 +787,7 @@ async function run() {
           process.stdout.write(`SCAN_DIR:${absDir}\n`);
           const metaPath = path.join(absDir, META_FOLDER_NAME);
           if (existsSync(metaPath)) {
-            const parsed = await parseSoftwareMetadata(absDir, metaPath, config, root);
+            const parsed = await parseSoftwareMetadata(absDir, metaPath, config, root, cacheMap.get(dKey) || item);
             if (!scannedByRoot.has(root.index)) scannedByRoot.set(root.index, []);
             scannedByRoot.get(root.index).push(parsed);
           }

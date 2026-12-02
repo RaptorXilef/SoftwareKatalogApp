@@ -1,6 +1,10 @@
 import { parseDisplayIcon } from './icon-logic.js';
 import { extractMsiProductCodeFromEntry, normalizeMsiProductCode } from './msi-parser.js';
-import { clusterInstalledPackages } from './multi-provider-logic.js';
+import {
+  clusterInstalledPackages,
+  hasProductEditionOrTrackConflict,
+  isGenericInstallerLabel,
+} from './multi-provider-logic.js';
 import { compareVersions, extractVersion } from './version.js';
 
 const GENERIC_ID_TAILS = new Set([
@@ -603,7 +607,11 @@ function buildArchiveLookup(catalogItems) {
     if (fpCode && !byProductCode.has(fpCode)) {
       byProductCode.set(fpCode, item);
     }
-    const candidates = [item.name, item.binaryFingerprint?.productName, ...(item.searchNames || [])].filter(Boolean);
+    const fpName =
+      item.binaryFingerprint?.productName && !isGenericInstallerLabel(item.binaryFingerprint.productName)
+        ? item.binaryFingerprint.productName
+        : '';
+    const candidates = [item.name, fpName, ...(item.searchNames || [])].filter((c) => c && !isGenericInstallerLabel(c));
     for (const c of candidates) {
       const norm = normalizeText(c);
       if (norm && !byName.has(norm)) {
@@ -624,13 +632,16 @@ function findArchiveMatch(lookup, { packageManager, packageId, name, productCode
   if (cleanCode && lookup.byProductCode.has(cleanCode)) {
     return lookup.byProductCode.get(cleanCode);
   }
+  if (!name || isGenericInstallerLabel(name)) return null;
   const baseName = normalizeText(stripVersionSuffix(name));
   if (baseName && lookup.byName.has(baseName)) {
-    return lookup.byName.get(baseName);
+    const hit = lookup.byName.get(baseName);
+    if (hit && !hasProductEditionOrTrackConflict(hit.name, name)) return hit;
   }
   const fullName = normalizeText(name);
   if (fullName && lookup.byName.has(fullName)) {
-    return lookup.byName.get(fullName);
+    const hit = lookup.byName.get(fullName);
+    if (hit && !hasProductEditionOrTrackConflict(hit.name, name)) return hit;
   }
   return null;
 }

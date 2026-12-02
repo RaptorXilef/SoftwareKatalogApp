@@ -217,6 +217,10 @@ export function createBackgroundUpdater(deps = {}) {
       hasArchiveUpdate: Boolean(statusObj.hasArchiveUpdate),
       installMode: item.installMode || 'interactive',
       archiveSaveSpec: !item.inArchive ? { saveMode: archiveSaveMode === 'auto-id' ? 'auto-id' : 'none' } : null,
+      pinnedProvider: item.pinnedProvider || null,
+      lockedToOriginProvider: item.activeProviderResolution?.lockedToOriginProvider || null,
+      activeProviderResolution: item.activeProviderResolution ? { ...item.activeProviderResolution } : null,
+      providerBindings: Array.isArray(item.providerBindings) ? item.providerBindings : [],
     };
   }
 
@@ -269,7 +273,15 @@ export function createBackgroundUpdater(deps = {}) {
       const { raw: cfg, bg } = readNormalizedConfig();
       const catalogItems = loadCatalogFn() || [];
       const installedApps = Array.isArray(pcRes?.programs) ? pcRes.programs : [];
-      const packages = buildUnifiedPackages({ catalogItems, installedApps });
+      const packages = buildUnifiedPackages({
+        catalogItems,
+        installedApps,
+        providerPriority: cfg.providerPriority || [],
+        multiProviderStrategy: cfg.multiProviderStrategy,
+        strictOriginLock: cfg.strictOriginLock,
+        enabledProviders: Array.isArray(cfg.enabledProviders) ? cfg.enabledProviders : null,
+        versionCompareDepth: cfg.versionCompareDepth ?? 3,
+      });
 
       const ignoredRes = loadIgnoredFn() || {};
       const ignoredUpdates = Array.isArray(ignoredRes.entries) ? ignoredRes.entries : [];

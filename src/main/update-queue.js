@@ -1,4 +1,6 @@
 import { BrowserWindow } from 'electron';
+import { resolveUpdateExecutionTarget } from '../shared/multi-provider-logic.js';
+import { isIsolatedProvider, normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
 import { canDownloadOnline } from '../shared/unified-packages.js';
 import { createUpdateQueueManager } from '../shared/update-queue-core.js';
 import { extractVersion } from '../shared/version.js';
@@ -141,10 +143,92 @@ async function executeQueueItem(entry, { signal, onProgress }) {
     return { success: true };
   };
 
+  const cfg = getConfig();
+  const execTarget = resolveUpdateExecutionTarget({
+    entry,
+    catalogItem: catalogMatch,
+    requestedProvider: entry.packageManager || '',
+    strictRequestedProvider: false,
+    providerPriority: cfg.providerPriority,
+    multiProviderStrategy: cfg.multiProviderStrategy,
+    strictOriginLock: cfg.strictOriginLock,
+    enabledProviders: cfg.enabledProviders,
+    versionCompareDepth: cfg.versionCompareDepth ?? 3,
+  });
+
+  const lockedOriginPm = execTarget.lockedToOriginProvider || null;
+  const pinnedPm = normalizeProviderId(entry.pinnedProvider || catalogMatch?.pinnedProvider || '') || null;
+
+  // Hilfsfunktion: Aktualisierung direkt ueber den aufgeloesten Provider ausfuehren
+  const runResolvedProviderUpgrade = async (pmId, pkgId, targetVer, displayName) => {
+    const provider = pmId ? getProvider(pmId) : null;
+    if (!provider?.capabilities?.install || !pkgId) {
+      return {
+        success: false,
+        error: `Provider "${pmId || 'unbekannt'}" unterstützt keine automatische Aktualisierung.`,
+      };
+    }
+    const adminSuffix = isAdminSessionActive() ? ' (Admin-Sitzung)' : '';
+    onProgress?.(
+      null,
+      uninstallFirst
+        ? useSilent
+          ? `⚡ Installiere neueste Version still über ${provider.name}${adminSuffix}...`
+          : `🖱️ Installiere neueste Version über ${provider.name}${adminSuffix}...`
+        : useSilent
+          ? `⚡ Aktualisiere still über ${provider.name}${adminSuffix}...`
+          : `🖱️ Aktualisiere über ${provider.name}${adminSuffix}...`
+    );
+    return !uninstallFirst && typeof provider.upgrade === 'function'
+      ? provider.upgrade(pkgId, {
+          silent: useSilent,
+          targetVersion: targetVer || '',
+          itemName: displayName,
+          signal,
+          useJob: false,
+        })
+      : provider.install(pkgId, {
+          upgrade: !uninstallFirst,
+          silent: useSilent,
+          targetVersion: targetVer || '',
+          itemName: displayName,
+          signal,
+          useJob: false,
+        });
+  };
+
   if (entry.inArchive) {
     let catItem = loadCatalogWithLiveStatus().find((c) => c.id === entry.itemId);
     if (!catItem) {
       return { success: false, error: 'Archiv-Eintrag nicht gefunden.' };
+    }
+
+    // strictOriginLock-Schutz: Wenn ein Archiv-Programm auf diesem PC ueber ein isoliertes Oekosystem
+    // (Scoop, MS Store, npm, pip, cargo, dotnet, ...) installiert wurde, niemals mit Archiv-EXE/Winget ueberschreiben!
+    if (
+      cfg.strictOriginLock !== false &&
+      lockedOriginPm &&
+      isIsolatedProvider(lockedOriginPm) &&
+      pinnedPm !== 'archive' &&
+      (entry.isInstalled || catItem.isInstalled)
+    ) {
+      if (execTarget.provider === lockedOriginPm && execTarget.packageId) {
+        if (uninstallFirst) {
+          const unRes = await runPreUpdateUninstall(catItem);
+          if (!unRes.success) return unRes;
+        }
+        return runResolvedProviderUpgrade(
+          execTarget.provider,
+          execTarget.packageId,
+          execTarget.targetVersion || entry.toVersion || catItem.webVersion || '',
+          catItem.name
+        );
+      }
+      return {
+        success: false,
+        originLockBlocked: true,
+        error: `Origin-Lock aktiv: ${catItem.name} wurde über ${lockedOriginPm} installiert und wird nicht über das Archiv überschrieben.`,
+      };
     }
 
     let setupFile = catItem.lastFiles?.[0] || '';
@@ -180,39 +264,29 @@ async function executeQueueItem(entry, { signal, onProgress }) {
 
     if (entry.isInstalled || catItem.isInstalled || uninstallFirst) {
       const adminSuffix = isAdminSessionActive() ? ' (Admin-Sitzung)' : '';
+      // Wenn ein Nicht-Archiv-Provider explizit angeheftet ist (pinnedProvider), diesen fuer das Update nutzen
+      if (pinnedPm && pinnedPm !== 'archive' && execTarget.provider === pinnedPm && execTarget.packageId) {
+        return runResolvedProviderUpgrade(
+          execTarget.provider,
+          execTarget.packageId,
+          execTarget.targetVersion || entry.toVersion || catItem.webVersion || '',
+          catItem.name
+        );
+      }
+
       if (!setupFile) {
-        const archivePm = String(catItem.packageManager || '')
+        const archivePm = String(execTarget.provider || catItem.packageManager || '')
           .trim()
           .toLowerCase();
-        const archivePkgId = String(catItem.packageId || catItem.wingetId || '').trim();
+        const archivePkgId = String(execTarget.packageId || catItem.packageId || catItem.wingetId || '').trim();
         const archiveProv = archivePm ? getProvider(archivePm) : null;
         if (archiveProv?.capabilities?.install && archivePkgId) {
-          onProgress?.(
-            null,
-            uninstallFirst
-              ? useSilent
-                ? `⚡ Installiere neueste Version still über ${archiveProv.name}${adminSuffix}...`
-                : `🖱️ Installiere neueste Version über ${archiveProv.name}${adminSuffix}...`
-              : useSilent
-                ? `⚡ Aktualisiere still über ${archiveProv.name}${adminSuffix}...`
-                : `🖱️ Aktualisiere über ${archiveProv.name}${adminSuffix}...`
+          return runResolvedProviderUpgrade(
+            archivePm,
+            archivePkgId,
+            execTarget.targetVersion || entry.toVersion || catItem.webVersion || '',
+            catItem.name
           );
-          return !uninstallFirst && typeof archiveProv.upgrade === 'function'
-            ? archiveProv.upgrade(archivePkgId, {
-                silent: useSilent,
-                targetVersion: entry.toVersion || catItem.webVersion || '',
-                itemName: catItem.name,
-                signal,
-                useJob: false,
-              })
-            : archiveProv.install(archivePkgId, {
-                upgrade: !uninstallFirst,
-                silent: useSilent,
-                targetVersion: entry.toVersion || catItem.webVersion || '',
-                itemName: catItem.name,
-                signal,
-                useJob: false,
-              });
         }
         return { success: false, error: 'Keine Setup-Datei im Archiv vorhanden.' };
       }
@@ -244,44 +318,31 @@ async function executeQueueItem(entry, { signal, onProgress }) {
     return { success: true };
   }
 
-  const pkgPm = String(entry.packageManager || '')
+  if (!execTarget.allowed) {
+    return {
+      success: false,
+      originLockBlocked: true,
+      error: execTarget.error || 'Update durch Origin-Lock blockiert.',
+    };
+  }
+
+  const pkgPm = String(execTarget.provider || entry.packageManager || '')
     .trim()
     .toLowerCase();
+  const pkgId = String(execTarget.packageId || entry.packageId || '').trim();
   const provider = pkgPm ? getProvider(pkgPm) : null;
-  if (provider?.capabilities?.install && entry.packageId) {
+  if (provider?.capabilities?.install && pkgId) {
     if (uninstallFirst) {
       const unRes = await runPreUpdateUninstall(null);
       if (!unRes.success) return unRes;
     }
 
-    const adminSuffix = isAdminSessionActive() ? ' (Admin-Sitzung)' : '';
-    onProgress?.(
-      null,
-      uninstallFirst
-        ? useSilent
-          ? `⚡ Installiere neueste Version still über ${provider.name}${adminSuffix}...`
-          : `🖱️ Installiere neueste Version über ${provider.name}${adminSuffix}...`
-        : useSilent
-          ? `⚡ Aktualisiere still über ${provider.name}${adminSuffix}...`
-          : `🖱️ Aktualisiere über ${provider.name}${adminSuffix}...`
+    const updRes = await runResolvedProviderUpgrade(
+      pkgPm,
+      pkgId,
+      execTarget.targetVersion || entry.toVersion || '',
+      entry.name
     );
-    const updRes =
-      !uninstallFirst && typeof provider.upgrade === 'function'
-        ? await provider.upgrade(entry.packageId, {
-            silent: useSilent,
-            targetVersion: entry.toVersion || '',
-            itemName: entry.name,
-            signal,
-            useJob: false,
-          })
-        : await provider.install(entry.packageId, {
-            upgrade: !uninstallFirst,
-            silent: useSilent,
-            targetVersion: entry.toVersion || '',
-            itemName: entry.name,
-            signal,
-            useJob: false,
-          });
 
     if (signal?.aborted || updRes?.canceled) {
       return { success: false, canceled: true };
@@ -291,10 +352,14 @@ async function executeQueueItem(entry, { signal, onProgress }) {
     }
 
     if (provider.capabilities.supportsArchiveDownload) {
-      const saveMode = entry.archiveSaveSpec?.saveMode || getConfig().archiveSaveMode || 'none';
+      const saveMode = entry.archiveSaveSpec?.saveMode || cfg.archiveSaveMode || 'none';
       if (saveMode !== 'none') {
         onProgress?.(null, 'Speichere Setup im Archiv...');
-        await saveUpdatedPackageToArchive(entry, entry.archiveSaveSpec, signal);
+        await saveUpdatedPackageToArchive(
+          { ...entry, packageManager: pkgPm, packageId: pkgId },
+          entry.archiveSaveSpec,
+          signal
+        );
         if (signal?.aborted) return { success: false, canceled: true };
       }
     }

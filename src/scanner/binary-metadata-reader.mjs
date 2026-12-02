@@ -2,11 +2,16 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parsePeResourceTableLocation, parsePeVersionInfoFromRsrcSection } from '../shared/binary-metadata-parser.js';
+import {
+  locatePeVersionInfoInRsrcSection,
+  parsePeResourceTableLocation,
+  parseVsVersionInfoBuffer,
+} from '../shared/binary-metadata-parser.js';
 import { normalizeMsiProductCode } from '../shared/msi-parser.js';
 
 const PE_HEADER_PROBE_BYTES = 16 * 1024;
-const MAX_RSRC_READ_BYTES = 4 * 1024 * 1024;
+const RSRC_DIR_PROBE_BYTES = 64 * 1024;
+const MAX_VERSION_INFO_READ_BYTES = 256 * 1024;
 
 /**
  * Prueft, ob ein vorhandener binaryFingerprint fuer dieselbe Setup-Datei (Name, Groesse, mtime) noch gueltig ist.
@@ -24,32 +29,54 @@ export function isFingerprintCacheValid(existing, statMeta) {
 }
 
 /**
- * Liest PE-VersionInfo einer lokalen .exe-Datei rein in Node.js (0 PowerShell-Spawns, nur Header + .rsrc).
+ * Liest PE-VersionInfo einer lokalen .exe-Datei rein in Node.js (0 PowerShell-Spawns).
+ * Liest gezielt nur den PE-Header (max. 16 KB), den .rsrc-Verzeichniskopf (max. 64 KB)
+ * und bei Bedarf den isolierten RT_VERSION-Block (max. 256 KB) - laedt niemals ganze Installer in den RAM.
  * @param {string} absFilePath
  * @param {{ fileName: string, fileSize: number, fileMtimeMs: number }} statMeta
+ * @param {{ openFn?: typeof fs.open }} [options]
  */
-export async function extractExeFingerprint(absFilePath, statMeta) {
+export async function extractExeFingerprint(absFilePath, statMeta, { openFn = fs.open } = {}) {
+  if (!absFilePath || !statMeta || !(Number(statMeta.fileSize) >= 64)) return null;
+  const fileSize = Number(statMeta.fileSize);
   let handle = null;
   try {
-    handle = await fs.open(absFilePath, 'r');
-    const headerBuf = Buffer.allocUnsafe(Math.min(PE_HEADER_PROBE_BYTES, statMeta.fileSize));
+    handle = await openFn(absFilePath, 'r');
+    const headerBuf = Buffer.allocUnsafe(Math.min(PE_HEADER_PROBE_BYTES, fileSize));
     const headerRead = await handle.read(headerBuf, 0, headerBuf.length, 0);
     if (headerRead.bytesRead < 64) return null;
 
     const loc = parsePeResourceTableLocation(headerBuf.subarray(0, headerRead.bytesRead));
-    if (!loc || loc.rsrcFileOffset >= statMeta.fileSize) return null;
+    if (!loc || loc.rsrcFileOffset < 0 || loc.rsrcFileOffset >= fileSize) return null;
 
-    const readLen = Math.min(loc.rsrcSize, MAX_RSRC_READ_BYTES, statMeta.fileSize - loc.rsrcFileOffset);
-    if (readLen < 32) return null;
+    const dirReadLen = Math.min(loc.rsrcSize, RSRC_DIR_PROBE_BYTES, fileSize - loc.rsrcFileOffset);
+    if (dirReadLen < 32) return null;
 
-    const rsrcBuf = Buffer.allocUnsafe(readLen);
-    const rsrcRead = await handle.read(rsrcBuf, 0, readLen, loc.rsrcFileOffset);
-    const info = parsePeVersionInfoFromRsrcSection(rsrcBuf.subarray(0, rsrcRead.bytesRead), loc.rsrcRva);
+    const rsrcDirBuf = Buffer.allocUnsafe(dirReadLen);
+    const rsrcDirRead = await handle.read(rsrcDirBuf, 0, dirReadLen, loc.rsrcFileOffset);
+    const dirSlice = rsrcDirBuf.subarray(0, rsrcDirRead.bytesRead);
+
+    const verLoc = locatePeVersionInfoInRsrcSection(dirSlice, loc.rsrcRva);
+    if (!verLoc) return null;
+
+    let info = null;
+    if (verLoc.relDataOffset + verLoc.dataSize <= dirSlice.length) {
+      info = parseVsVersionInfoBuffer(dirSlice.subarray(verLoc.relDataOffset, verLoc.relDataOffset + verLoc.dataSize));
+    } else {
+      const absVerOffset = loc.rsrcFileOffset + verLoc.relDataOffset;
+      if (absVerOffset < 0 || absVerOffset >= fileSize) return null;
+      const verReadLen = Math.min(verLoc.dataSize, MAX_VERSION_INFO_READ_BYTES, fileSize - absVerOffset);
+      if (verReadLen < 40) return null;
+      const verBuf = Buffer.allocUnsafe(verReadLen);
+      const verRead = await handle.read(verBuf, 0, verReadLen, absVerOffset);
+      info = parseVsVersionInfoBuffer(verBuf.subarray(0, verRead.bytesRead));
+    }
+
     if (!info) return null;
 
     return {
       fileName: statMeta.fileName,
-      fileSize: statMeta.fileSize,
+      fileSize,
       fileMtimeMs: Math.floor(statMeta.fileMtimeMs),
       kind: 'exe',
       productName: info.productName || '',

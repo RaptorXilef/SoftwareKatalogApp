@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { mergeInstalledSoftware } from '../src/shared/installed-merger.js';
 import {
   clusterInstalledPackages,
   deriveManualBindingsFromItem,
   extractEditionTokens,
   extractMajorVersionTrack,
   hasProductEditionOrTrackConflict,
+  isGenericInstallerLabel,
   mergeProviderBindings,
   normalizeProductNameForMatch,
   normalizePublisherForMatch,
@@ -409,5 +411,125 @@ describe('multi-provider-logic: Schutz manueller Overrides & abgelehnter Vorschl
     });
     assert.equal(res.activeProvider, null);
     assert.equal(res.hasUpdate, false);
+  });
+});
+
+describe('multi-provider-logic: Ordnernamen-Toleranz, False-Positive-Fallen & installed-merger Integration', () => {
+  it('normalisiert Ordnernamen mit Unterstrichen, Bindestrichen und Punkten wie Leerzeichen', () => {
+    assert.equal(normalizeProductNameForMatch('FileZilla_FTP_Client'), 'filezilla ftp client');
+    assert.equal(normalizeProductNameForMatch('VLC_Media_Player_Setup_x64.exe'), 'vlc media player');
+    assert.equal(normalizeProductNameForMatch('7-Zip_24.08_x64'), '7 zip');
+    assert.equal(normalizeProductNameForMatch('My.Cool.App'), 'my cool app');
+
+    const scored = scoreArchiveCandidateMatch(
+      { name: 'FileZilla_FTP_Client', binaryFingerprint: { companyName: 'Tim Kosse' } },
+      {
+        provider: 'winget',
+        packageId: 'TimKosse.FileZilla.Client',
+        name: 'FileZilla FTP Client',
+        publisher: 'Tim Kosse',
+      }
+    );
+    assert.equal(scored.origin, 'auto');
+    assert.ok(scored.score >= 0.85);
+  });
+
+  it('erkennt Editionen, Kanaele und Major-Tracks zuverlaessig (.NET 6 vs 8, Java 8 vs 21, Firefox Dev, 7-Zip ZS, OBS vs Streamlabs)', () => {
+    assert.equal(extractMajorVersionTrack('.NET 6'), 'dotnet:6');
+    assert.equal(extractMajorVersionTrack('.NET 8'), 'dotnet:8');
+    assert.equal(extractMajorVersionTrack('Microsoft .NET Desktop Runtime 6.0'), 'dotnet:6');
+    assert.equal(extractMajorVersionTrack('Microsoft .NET 8.0 Runtime'), 'dotnet:8');
+    assert.equal(extractMajorVersionTrack('Java 8 Update 421'), 'java:8');
+    assert.equal(extractMajorVersionTrack('Java 21'), 'java:21');
+
+    assert.equal(hasProductEditionOrTrackConflict('.NET 6', '.NET 8'), true);
+    assert.equal(hasProductEditionOrTrackConflict('Java 8', 'Java 21'), true);
+    assert.equal(hasProductEditionOrTrackConflict('Mozilla Firefox', 'Mozilla Firefox Developer Edition'), true);
+    assert.equal(hasProductEditionOrTrackConflict('7-Zip', '7-Zip ZS'), true);
+    assert.equal(hasProductEditionOrTrackConflict('OBS Studio', 'Streamlabs OBS'), true);
+
+    const zsReject = scoreArchiveCandidateMatch(
+      { name: '7-Zip', binaryFingerprint: { productName: '7-Zip', companyName: 'Igor Pavlov' } },
+      { provider: 'winget', packageId: 'mcmilk.7zip-zstd', name: '7-Zip ZS', publisher: 'Igor Pavlov' }
+    );
+    assert.equal(zsReject.origin, 'reject');
+    assert.equal(zsReject.score, 0);
+
+    const ffDevReject = scoreArchiveCandidateMatch(
+      { name: 'Firefox', binaryFingerprint: { productName: 'Mozilla Firefox', companyName: 'Mozilla' } },
+      {
+        provider: 'winget',
+        packageId: 'Mozilla.Firefox.DeveloperEdition',
+        name: 'Mozilla Firefox Developer Edition',
+        publisher: 'Mozilla',
+      }
+    );
+    assert.equal(ffDevReject.origin, 'reject');
+    assert.equal(ffDevReject.score, 0);
+
+    const dotnetReject = scoreArchiveCandidateMatch(
+      { name: 'Microsoft .NET 6', binaryFingerprint: { productName: '.NET 6', companyName: 'Microsoft' } },
+      {
+        provider: 'winget',
+        packageId: 'Microsoft.DotNet.Runtime.8',
+        name: 'Microsoft .NET Runtime 8',
+        publisher: 'Microsoft',
+      }
+    );
+    assert.equal(dotnetReject.origin, 'reject');
+    assert.equal(dotnetReject.score, 0);
+  });
+
+  it('verwirft generische Installer-Metadaten (Setup, Installer, Bootstrap, leer, reine Versionen) immer', () => {
+    for (const label of ['Setup', 'Installer', 'Bootstrap', 'Bootstrapper', '', '   ', '24.08', 'v1.2.3.4', 'NSIS']) {
+      assert.equal(isGenericInstallerLabel(label), true, `Erwartet generisch fuer "${label}"`);
+    }
+    assert.equal(isGenericInstallerLabel('7-Zip'), false);
+    assert.equal(isGenericInstallerLabel('Visual Studio Code'), false);
+
+    const genericArchive = scoreArchiveCandidateMatch(
+      { name: 'Setup', binaryFingerprint: { productName: 'Bootstrap', fileDescription: 'Installer' } },
+      { provider: 'winget', packageId: 'Any.Setup', name: 'Setup', publisher: '' }
+    );
+    assert.equal(genericArchive.origin, 'reject');
+    assert.equal(genericArchive.score, 0);
+
+    const pureVersionArchive = scoreArchiveCandidateMatch(
+      { name: '24.08', binaryFingerprint: { productName: '24.08.0.0' } },
+      { provider: 'winget', packageId: 'Tool.2408', name: '24.08', publisher: '' }
+    );
+    assert.equal(pureVersionArchive.origin, 'reject');
+    assert.equal(pureVersionArchive.score, 0);
+  });
+
+  it('verhindert in mergeInstalledSoftware falsche Archiv-Zuordnungen bei Editions-Konflikten oder generischen Fingerprints', () => {
+    const merged = mergeInstalledSoftware({
+      wingetExports: [
+        { packageId: 'Microsoft.VisualStudioCode.Insiders', name: 'Visual Studio Code Insiders', version: '1.95.0' },
+        { packageId: 'Random.Installer', name: 'Setup', version: '1.0.0' },
+      ],
+      wingetUpgrades: [],
+      catalogItems: [
+        { id: 'cat-vscode', name: 'Visual Studio Code', path: 'VSCode' },
+        {
+          id: 'cat-generic',
+          name: 'Mein Spezialtool',
+          path: 'Spezial',
+          binaryFingerprint: { productName: 'Setup', companyName: '' },
+        },
+      ],
+      providerPriority: ['winget', 'chocolatey', 'scoop'],
+      strictOriginLock: true,
+    });
+
+    const insiders = merged.find((p) => p.packageId === 'Microsoft.VisualStudioCode.Insiders');
+    assert.ok(insiders);
+    assert.equal(insiders.inArchive, false);
+    assert.equal(insiders.archiveItemId, null);
+
+    const randomSetup = merged.find((p) => p.packageId === 'Random.Installer');
+    assert.ok(randomSetup);
+    assert.equal(randomSetup.inArchive, false);
+    assert.equal(randomSetup.archiveItemId, null);
   });
 });

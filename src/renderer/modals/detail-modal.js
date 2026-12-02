@@ -153,12 +153,19 @@ function buildAvailableInstallSources(
     });
   }
 
+  const strictLockActive = state.settings?.strictOriginLock !== false;
+  const lockedOriginPm =
+    strictLockActive && !item.pinnedProvider
+      ? normalizeProviderId(item.activeProviderResolution?.lockedToOriginProvider || '')
+      : '';
+
   const pushProviderSource = ({ providerId, packageId, version = '' }) => {
     const pm = String(providerId || '')
       .trim()
       .toLowerCase();
     const pid = String(packageId || '').trim();
     if (!pm || pm === 'archive' || !pid) return;
+    if (lockedOriginPm && item.isInstalled && pm !== lockedOriginPm) return;
     const pMeta = getProviderMeta(pm);
     if (!pMeta.canInstall) return;
     const key = `provider:${pm}:${pid.toLowerCase()}`;
@@ -1993,6 +2000,9 @@ function renderDetailModalCore(
       targetVersion: chosenVersion,
       silent: useSilent,
       itemName: item.name,
+      pinnedProvider: item.pinnedProvider || null,
+      lockedOriginProvider: item.activeProviderResolution?.lockedToOriginProvider || null,
+      installedProviderBindings: Array.isArray(item.providerBindings) ? item.providerBindings : [],
     });
 
     btn.disabled = false;

@@ -167,16 +167,16 @@
       <!-- Hauptprüfungen sortiert nach Nutzerrelevanz (können parallel laufen!) -->
       <div class="toolbar-checks">
         <button type="button" id="btnCheckAllUpdates" class="btn btn-primary" title="Checks PC (installed versions), online sources, and the Archive for updates" data-i18n-title="toolbar.checkAllUpdatesTitle">
-          🔄 <span data-i18n="toolbar.checkAllUpdates">Check for Updates</span>
+          🔄 <span data-i18n="toolbar.checkAllUpdates">Check for updates</span>
         </button>
-        <button type="button" id="btnCheckOnline" class="btn btn-online" title="Checks online (GitHub, Winget, Web) for newer versions" data-i18n-title="toolbar.checkOnlineTitle">
-          🌐 <span data-i18n="toolbar.checkOnline">Online Updates</span>
+        <button type="button" id="btnCheckOnline" class="btn btn-online" title="Checks online only (package managers, web scrapers, and auto-resolver) without rescanning the Archive or full PC inventory" data-i18n-title="toolbar.checkOnlineTitle">
+          🌐 <span data-i18n="toolbar.checkOnline">Online only</span>
         </button>
-        <button type="button" id="btnCheckArchive" class="btn btn-archive" title="Checks the Archive for new folders and changed setup files" data-i18n-title="toolbar.checkArchiveTitle">
-          🗄️ <span data-i18n="toolbar.checkArchive">Check Archive</span>
+        <button type="button" id="btnCheckArchive" class="btn btn-archive" title="Scans only the configured Archive folders (including local binary fingerprints) without online or PC checks" data-i18n-title="toolbar.checkArchiveTitle">
+          🗄️ <span data-i18n="toolbar.checkArchive">Archive only</span>
         </button>
-        <button type="button" id="btnCheckLocal" class="btn btn-local" title="Scans installed PC programs (Winget &amp; Registry) and local versions" data-i18n-title="toolbar.checkLocalTitle">
-          💻 <span data-i18n="toolbar.checkLocal">Check PC</span>
+        <button type="button" id="btnCheckLocal" class="btn btn-local" title="Scans only locally installed PC programs and versions (no online update check)" data-i18n-title="toolbar.checkLocalTitle">
+          💻 <span data-i18n="toolbar.checkLocal">PC only</span>
         </button>
 
         <!-- Kompaktes Admin-Menü für seltene Aktionen -->

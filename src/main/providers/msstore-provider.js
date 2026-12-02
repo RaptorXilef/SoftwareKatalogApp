@@ -131,22 +131,25 @@ export const msstoreProvider = {
     };
   },
 
-  async listInstalled({ signal = null } = {}) {
-    const listRes = await runWingetMsStore(['list', '--source', 'msstore', '--accept-source-agreements'], {
-      signal,
-      timeoutMs: 60000,
-    });
-
-    if (signal?.aborted || listRes.aborted) return { success: false, packages: [], canceled: true };
-
-    if (listRes.stdout) {
-      const listed = parseWingetListOutput(listRes.stdout, {
-        packageManager: 'msstore',
-        defaultSource: 'msstore',
-        requireDotInId: false,
+  async listInstalled({ signal = null, online = true } = {}) {
+    let listRes = { code: 0, stdout: '', stderr: '', aborted: false };
+    if (online !== false) {
+      listRes = await runWingetMsStore(['list', '--source', 'msstore', '--accept-source-agreements'], {
+        signal,
+        timeoutMs: 60000,
       });
-      if (listed.length > 0) {
-        return { success: true, packages: listed };
+
+      if (signal?.aborted || listRes.aborted) return { success: false, packages: [], canceled: true };
+
+      if (listRes.stdout) {
+        const listed = parseWingetListOutput(listRes.stdout, {
+          packageManager: 'msstore',
+          defaultSource: 'msstore',
+          requireDotInId: false,
+        });
+        if (listed.length > 0) {
+          return { success: true, packages: listed };
+        }
       }
     }
 
@@ -156,10 +159,11 @@ export const msstoreProvider = {
     );
 
     try {
-      const { code, stderr } = await runWingetMsStore(
-        ['export', '-o', tempFile, '--include-versions', '--accept-source-agreements'],
-        { signal, timeoutMs: 60000 }
-      );
+      const exportArgs = ['export', '-o', tempFile, '--include-versions', '--accept-source-agreements'];
+      if (online === false) {
+        exportArgs.push('--disable-interactivity');
+      }
+      const { code, stderr } = await runWingetMsStore(exportArgs, { signal, timeoutMs: 60000 });
 
       if (signal?.aborted) return { success: false, packages: [], canceled: true };
       if (!fs.existsSync(tempFile)) {
@@ -180,6 +184,7 @@ export const msstoreProvider = {
           ...pkg,
           packageManager: 'msstore',
           source: 'msstore',
+          ...(online === false ? { availableVersion: '' } : {}),
         }));
 
       return { success: true, packages };

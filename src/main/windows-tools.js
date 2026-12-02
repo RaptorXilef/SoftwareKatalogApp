@@ -31,6 +31,12 @@ import {
   sanitizeInnoInfFileName,
   sanitizeSilentArgs,
 } from '../shared/installer-logic.js';
+import {
+  clusterInstalledPackages,
+  mergeProviderBindings,
+  normalizeProviderBinding,
+} from '../shared/multi-provider-logic.js';
+import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
 import { normalizePythonPackageName } from '../shared/python-parser.js';
 import {
   createScanProgressState,
@@ -44,6 +50,7 @@ import { evaluatePackageAccess } from './auth-service.js';
 import { crossLearnArchiveBindings, loadCatalogWithLiveStatus, saveMetaJson } from './catalog-service.js';
 import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig } from './config.js';
 import { isAdminSessionActive, runStartProcessElevated } from './elevated-helper.js';
+import { loadInstalledSnapshot, saveInstalledSnapshot } from './installed-snapshot.js';
 import { detectInstallerFile } from './installer-detector.js';
 import { createJob } from './jobs.js';
 import {
@@ -1076,11 +1083,85 @@ function broadcastInstalledScanProgress(progressState) {
   }
 }
 
+function applyCachedOnlineUpgradesToLocalPrograms(programs, previousSnapshotPrograms = [], versionCompareDepth = 3) {
+  if (!Array.isArray(programs) || programs.length === 0 || !Array.isArray(previousSnapshotPrograms)) {
+    return programs;
+  }
+  const prevByKey = new Map();
+  for (const prev of previousSnapshotPrograms) {
+    if (!prev || typeof prev !== 'object') continue;
+    const pm = normalizeProviderId(prev.packageManager);
+    const pid = String(prev.packageId || '')
+      .trim()
+      .toLowerCase();
+    if (pm && pid) prevByKey.set(`${pm}:${pid}`, prev);
+    if (prev.id) prevByKey.set(String(prev.id).toLowerCase(), prev);
+    if (Array.isArray(prev.providerBindings)) {
+      for (const b of prev.providerBindings) {
+        const bPm = normalizeProviderId(b?.provider);
+        const bPid = String(b?.packageId || '')
+          .trim()
+          .toLowerCase();
+        if (bPm && bPid && b?.latestVersion) {
+          prevByKey.set(`binding:${bPm}:${bPid}`, b);
+        }
+      }
+    }
+  }
+
+  return programs.map((prog) => {
+    const pm = normalizeProviderId(prog.packageManager);
+    const pid = String(prog.packageId || '')
+      .trim()
+      .toLowerCase();
+    const prev =
+      (pm && pid ? prevByKey.get(`${pm}:${pid}`) : null) ||
+      (prog.id ? prevByKey.get(String(prog.id).toLowerCase()) : null);
+    const instVer = String(prog.installedVersion || '').trim();
+    const parsedInst = instVer && !isUnknownVersionString(instVer) ? extractVersion(instVer) || instVer : '';
+
+    const updatedBindings = Array.isArray(prog.providerBindings)
+      ? prog.providerBindings.map((b) => {
+          const bPm = normalizeProviderId(b?.provider);
+          const bPid = String(b?.packageId || '')
+            .trim()
+            .toLowerCase();
+          const prevBinding = bPm && bPid ? prevByKey.get(`binding:${bPm}:${bPid}`) : null;
+          if (!prevBinding?.latestVersion || b.latestVersion) return b;
+          const parsedAvail = extractVersion(prevBinding.latestVersion) || String(prevBinding.latestVersion).trim();
+          const stillNewer = !parsedInst || compareVersions(parsedAvail, parsedInst, versionCompareDepth) > 0;
+          return stillNewer
+            ? { ...b, latestVersion: prevBinding.latestVersion, checkedAt: prevBinding.checkedAt || 0 }
+            : b;
+        })
+      : prog.providerBindings;
+
+    const cachedAvail = String(prev?.availableVersion || '').trim();
+    if (!cachedAvail || isUnknownVersionString(cachedAvail)) {
+      return updatedBindings !== prog.providerBindings ? { ...prog, providerBindings: updatedBindings } : prog;
+    }
+
+    const parsedAvail = extractVersion(cachedAvail) || cachedAvail;
+    const stillNewer = parsedInst
+      ? compareVersions(parsedAvail, parsedInst, versionCompareDepth) > 0
+      : Boolean(prev?.hasUpdate);
+
+    return {
+      ...prog,
+      availableVersion: stillNewer ? cachedAvail : '',
+      hasUpdate: Boolean(stillNewer),
+      providerBindings: updatedBindings,
+    };
+  });
+}
+
 /**
- * Kombiniert `winget export`, `winget upgrade`, Provider-Daten, Registry und AppX-Inventar
+ * Kombiniert `winget export`, (optional `winget upgrade`), Provider-Daten, Registry und AppX-Inventar
  * zu einer vollstaendigen Liste aller auf diesem PC installierten Programme.
+ * Bei `online: false` ("Nur PC") werden strikt nur lokale Bestandsdaten ohne Online-Update-Abfragen gelesen.
  */
-export async function scanInstalledSoftware({ includeSystemComponents = false, silent = false } = {}) {
+export async function scanInstalledSoftware({ includeSystemComponents = false, silent = false, online = true } = {}) {
+  const checkOnline = online !== false;
   if (activeInstalledScanPromise) {
     if (!silent && !activeInstalledScanSilent) {
       return { success: false, alreadyRunning: true, error: 'Ein PC-Scan läuft bereits.' };
@@ -1097,7 +1178,7 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
     if (!silent) {
       job = createJob({
         type: 'pc-scan',
-        title: 'PC-Programme & Updates scannen',
+        title: checkOnline ? 'PC-Programme & Updates scannen' : 'Installierte PC-Programme prüfen (nur lokal)',
         dedupeKey: 'pc-scan',
         cancelable: true,
       });
@@ -1133,7 +1214,12 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
 
     let progressState = createScanProgressState(sourceDefs);
     broadcastInstalledScanProgress(progressState);
-    job?.update(progressState.percent, 'Lese Windows-Registry & aktive Paketmanager...');
+    job?.update(
+      progressState.percent,
+      checkOnline
+        ? 'Lese Windows-Registry & aktive Paketmanager...'
+        : 'Lese lokale Windows-Registry & installierte Pakete (offline)...'
+    );
 
     const completeSource = (sourceId, { ok = true, error = '' } = {}) => {
       progressState = markScanSourceDone(progressState, sourceId, { ok, error });
@@ -1150,7 +1236,7 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
 
     try {
       const emptyInstalled = { success: false, packages: [] };
-      const emptyUpgrades = { success: false, upgrades: [] };
+      const emptyUpgrades = { success: true, upgrades: [] };
 
       const registryTask = readRegistryUninstallEntries(signal).then((entries) => {
         completeSource('registry', { ok: true });
@@ -1166,39 +1252,41 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
           : Promise.resolve([]);
 
       const wingetTask = wingetEnabled
-        ? Promise.all([wingetProvider.listInstalled({ signal }), wingetProvider.listUpgrades({ signal })]).then(
-            ([inst, upg]) => {
-              completeSource('winget', {
-                ok: Boolean(upg?.success),
-                error: upg?.error || '',
-              });
-              return [inst, upg];
-            }
-          )
+        ? Promise.all([
+            wingetProvider.listInstalled({ signal, online: checkOnline }),
+            checkOnline ? wingetProvider.listUpgrades({ signal }) : Promise.resolve(emptyUpgrades),
+          ]).then(([inst, upg]) => {
+            completeSource('winget', {
+              ok: checkOnline ? Boolean(upg?.success) : Boolean(inst?.success),
+              error: checkOnline ? upg?.error || '' : inst?.error || '',
+            });
+            return [inst, upg];
+          })
         : Promise.resolve([emptyInstalled, emptyUpgrades]);
 
       const msstoreTask = msstoreProv
-        ? Promise.all([msstoreProv.listInstalled({ signal }), msstoreProv.listUpgrades({ signal })]).then(
-            ([inst, upg]) => {
-              completeSource('msstore', {
-                ok: Boolean(upg?.success),
-                error: upg?.error || '',
-              });
-              return [inst, upg];
-            }
-          )
+        ? Promise.all([
+            msstoreProv.listInstalled({ signal, online: checkOnline }),
+            checkOnline ? msstoreProv.listUpgrades({ signal }) : Promise.resolve(emptyUpgrades),
+          ]).then(([inst, upg]) => {
+            completeSource('msstore', {
+              ok: checkOnline ? Boolean(upg?.success) : Boolean(inst?.success),
+              error: checkOnline ? upg?.error || '' : inst?.error || '',
+            });
+            return [inst, upg];
+          })
         : Promise.resolve([emptyInstalled, emptyUpgrades]);
 
       const extraTasks = Promise.all(
         extraProviders.map(async (provider) => {
           const hasUpgradesCap = Boolean(
-            provider.capabilities?.listUpgrades && typeof provider.listUpgrades === 'function'
+            checkOnline && provider.capabilities?.listUpgrades && typeof provider.listUpgrades === 'function'
           );
           const hasInstalledCap = Boolean(
             provider.capabilities?.listInstalled && typeof provider.listInstalled === 'function'
           );
           const [installedSettled, upgradesSettled] = await Promise.allSettled([
-            hasInstalledCap ? provider.listInstalled({ signal }) : Promise.resolve(emptyInstalled),
+            hasInstalledCap ? provider.listInstalled({ signal, online: checkOnline }) : Promise.resolve(emptyInstalled),
             hasUpgradesCap ? provider.listUpgrades({ signal }) : Promise.resolve(emptyUpgrades),
           ]);
           const installed =
@@ -1240,34 +1328,36 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
       job?.update(progressState.percent, 'Verknüpfe installierte Programme mit Archiv-Katalog...');
 
       const failedProviders = [];
-      if (wingetEnabled && !upgradeRes?.success) {
-        failedProviders.push({
-          id: 'winget',
-          name: 'Winget',
-          error: upgradeRes?.error || 'Update-Prüfung fehlgeschlagen',
-        });
-      }
-      if (msstoreProv && !msstoreUpgradeRes?.success) {
-        failedProviders.push({
-          id: 'msstore',
-          name: 'MS Store',
-          error: msstoreUpgradeRes?.error || 'Update-Prüfung fehlgeschlagen',
-        });
-      }
-      for (const extra of extraProviderResults) {
-        if (extra.hasUpgradesCap && !extra.upgrades?.success) {
+      if (checkOnline) {
+        if (wingetEnabled && !upgradeRes?.success) {
           failedProviders.push({
-            id: extra.id,
-            name: extra.name,
-            error: extra.upgrades?.error || 'Update-Prüfung fehlgeschlagen',
+            id: 'winget',
+            name: 'Winget',
+            error: upgradeRes?.error || 'Update-Prüfung fehlgeschlagen',
           });
+        }
+        if (msstoreProv && !msstoreUpgradeRes?.success) {
+          failedProviders.push({
+            id: 'msstore',
+            name: 'MS Store',
+            error: msstoreUpgradeRes?.error || 'Update-Prüfung fehlgeschlagen',
+          });
+        }
+        for (const extra of extraProviderResults) {
+          if (extra.hasUpgradesCap && !extra.upgrades?.success) {
+            failedProviders.push({
+              id: extra.id,
+              name: extra.name,
+              error: extra.upgrades?.error || 'Update-Prüfung fehlgeschlagen',
+            });
+          }
         }
       }
 
       const catalogItems = loadCatalogWithLiveStatus();
 
       const wingetExports = exportRes.success ? exportRes.packages : [];
-      const wingetUpgrades = upgradeRes.success ? upgradeRes.upgrades : [];
+      const wingetUpgrades = checkOnline && upgradeRes.success ? upgradeRes.upgrades : [];
 
       const msstoreFromWingetExport =
         wingetEnabled && msstoreEnabled
@@ -1293,7 +1383,7 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
             ...pkg,
             name: pickBestDisplayName({ candidates: [prev.name, pkg.name], packageId: pid, packageManager: 'msstore' }),
             version: !isUnknownVersionString(prev.version) ? prev.version : pkg.version || prev.version || '',
-            availableVersion: prev.availableVersion || pkg.availableVersion || '',
+            availableVersion: checkOnline ? prev.availableVersion || pkg.availableVersion || '' : '',
             installedVersionIsLowerBound: Boolean(
               prev.installedVersionIsLowerBound || pkg.installedVersionIsLowerBound
             ),
@@ -1302,13 +1392,13 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
       }
 
       const providerInstalled = [...msstoreById.values()];
-      const providerUpgrades = [...(msstoreUpgradeRes.success ? msstoreUpgradeRes.upgrades : [])];
+      const providerUpgrades = checkOnline && msstoreUpgradeRes.success ? [...msstoreUpgradeRes.upgrades] : [];
 
       for (const extra of extraProviderResults) {
         if (extra.installed?.success && Array.isArray(extra.installed.packages)) {
           providerInstalled.push(...extra.installed.packages);
         }
-        if (extra.upgrades?.success && Array.isArray(extra.upgrades.upgrades)) {
+        if (checkOnline && extra.upgrades?.success && Array.isArray(extra.upgrades.upgrades)) {
           providerUpgrades.push(...extra.upgrades.upgrades);
         }
       }
@@ -1336,7 +1426,7 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
 
       const cfgForMerge = getConfig();
       /** @type {Array<ReturnType<typeof mergeInstalledSoftware>[number] & { cachedIconPath?: string }>} */
-      const programs = mergeInstalledSoftware({
+      let programs = mergeInstalledSoftware({
         wingetExports,
         wingetUpgrades,
         providerInstalled,
@@ -1354,8 +1444,21 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
         versionCompareDepth: cfgForMerge.versionCompareDepth ?? 3,
       });
 
-      // Fuer MS-Store-Apps, die noch keinen lesbaren Namen haben, optional `msstore.show()` (max. 12, Parallelitaet 3)
-      if (msstoreProv && typeof msstoreProv.show === 'function' && !signal?.aborted) {
+      // Bei rein lokalem PC-Scan (online: false): keine Remote-msstore.show()-Aufrufe;
+      // bereits bekannte Online-Versionen aus lokalem Snapshot nur uebernehmen, falls lokal noch aelter.
+      if (!checkOnline) {
+        const prevSnap = loadInstalledSnapshot();
+        if (prevSnap?.success && Array.isArray(prevSnap.programs) && prevSnap.programs.length > 0) {
+          programs = applyCachedOnlineUpgradesToLocalPrograms(
+            programs,
+            prevSnap.programs,
+            cfgForMerge.versionCompareDepth ?? 3
+          );
+        }
+      }
+
+      // Fuer MS-Store-Apps, die noch keinen lesbaren Namen haben, nur bei Online-Scan optional `msstore.show()` (max. 12, Parallelitaet 3)
+      if (checkOnline && msstoreProv && typeof msstoreProv.show === 'function' && !signal?.aborted) {
         const unresolvedMsStore = programs
           .filter((p) => p.packageManager === 'msstore' && isCrypticStoreId(p.name) && p.packageId)
           .slice(0, 12);
@@ -1428,13 +1531,17 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
         inArchive: programs.filter((p) => p.inArchive).length,
       };
 
-      job?.finish('done', `${stats.total} Programme erfasst (${stats.updatesAvailable} Updates verfügbar)`);
+      const doneMsg = checkOnline
+        ? `${stats.total} Programme erfasst (${stats.updatesAvailable} Updates verfügbar)`
+        : `${stats.total} lokale Programme geprüft (ohne Online-Suche)`;
+      job?.finish('done', doneMsg);
       return {
         success: true,
+        online: checkOnline,
         programs,
         stats,
         failedProviders,
-        wingetAvailable: exportRes.success || upgradeRes.success,
+        wingetAvailable: exportRes.success || (checkOnline && upgradeRes.success),
         scannedAt: Date.now(),
       };
     } catch (e) {
@@ -1451,6 +1558,201 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
 
   activeInstalledScanPromise = runPromise;
   return runPromise;
+}
+
+/**
+ * Fuehrt fuer "Nur Online" ausschliesslich Online-Update-Abfragen (`listUpgrades`) ueber aktivierte
+ * Paketmanager aus und verschmilzt die Ergebnisse mit dem lokal gespeicherten PC-Snapshot
+ * (ohne erneuten Registry-/AppX-/Voll-Inventar-Scan).
+ */
+export async function checkOnlineProviderUpgrades({ silent = false } = {}) {
+  const prevSnap = loadInstalledSnapshot();
+  if (!prevSnap?.success || !Array.isArray(prevSnap.programs) || prevSnap.programs.length === 0) {
+    // Erstmaliger Start ohne Snapshot -> regulaerer Online-PC-Scan als sauberer Fallback
+    const res = await scanInstalledSoftware({ silent, online: true });
+    if (res?.success && Array.isArray(res.programs)) {
+      saveInstalledSnapshot(res.programs, res.scannedAt);
+    }
+    return res;
+  }
+
+  let job = null;
+  if (!silent) {
+    job = createJob({
+      type: 'provider-upgrades',
+      title: 'Online-Updates der Paketmanager prüfen',
+      dedupeKey: 'provider-upgrades',
+      cancelable: true,
+    });
+    if (!job) return { success: false, alreadyRunning: true, error: 'Eine Online-Update-Prüfung läuft bereits.' };
+  }
+
+  const signal = job?.signal || null;
+  initDefaultProviders();
+  const isCachedAvailable = (id) => getCachedProviderAvailability(id)?.available !== false;
+  const targets = getEnabledProviders().filter(
+    (p) =>
+      p.id !== 'archive' &&
+      p.capabilities?.listUpgrades &&
+      typeof p.listUpgrades === 'function' &&
+      isCachedAvailable(p.id)
+  );
+
+  const sourceDefs = targets.map((p) => ({ id: p.id, label: p.name, kind: /** @type {'provider'} */ ('provider') }));
+  let progressState = createScanProgressState(sourceDefs);
+  broadcastInstalledScanProgress(progressState);
+
+  try {
+    const failedProviders = [];
+    const upgradeByKey = new Map();
+
+    await Promise.all(
+      targets.map(async (provider) => {
+        try {
+          const res = await provider.listUpgrades({ signal });
+          const ok = Boolean(res?.success);
+          progressState = markScanSourceDone(progressState, provider.id, { ok, error: res?.error || '' });
+          broadcastInstalledScanProgress(progressState);
+          if (!ok) {
+            failedProviders.push({
+              id: provider.id,
+              name: provider.name,
+              error: res?.error || 'Update-Prüfung fehlgeschlagen',
+            });
+            return;
+          }
+          for (const up of Array.isArray(res.upgrades) ? res.upgrades : []) {
+            const pm = normalizeProviderId(up?.packageManager || provider.id);
+            const pid = String(up?.packageId || up?.id || '').trim();
+            const avail = String(up?.availableVersion || '').trim();
+            if (!pm || !pid || !avail || isUnknownVersionString(avail)) continue;
+            upgradeByKey.set(`${pm}:${pid.toLowerCase()}`, {
+              provider: pm,
+              packageId: pid,
+              availableVersion: avail,
+              installedVersion: String(up?.installedVersion || '').trim(),
+              name: String(up?.name || '').trim(),
+            });
+          }
+        } catch (err) {
+          progressState = markScanSourceDone(progressState, provider.id, {
+            ok: false,
+            error: err?.message || 'Fehler',
+          });
+          broadcastInstalledScanProgress(progressState);
+          failedProviders.push({
+            id: provider.id,
+            name: provider.name,
+            error: err?.message || 'Update-Prüfung fehlgeschlagen',
+          });
+        }
+      })
+    );
+
+    if (signal?.aborted) {
+      return { success: false, canceled: true };
+    }
+
+    const cfg = getConfig();
+    const depth = cfg.versionCompareDepth ?? 3;
+    const now = Date.now();
+    const checkedProviderSet = new Set(targets.map((p) => p.id));
+
+    const updatedPrograms = prevSnap.programs.map((prog) => {
+      const existingBindings = Array.isArray(prog.providerBindings) ? prog.providerBindings : [];
+      const baseBindings =
+        existingBindings.length > 0
+          ? existingBindings
+          : prog.packageManager && prog.packageId
+            ? [
+                normalizeProviderBinding({
+                  provider: prog.packageManager,
+                  packageId: prog.packageId,
+                  latestVersion: prog.availableVersion || null,
+                  installedViaThisProvider: true,
+                  confidence: 1,
+                  origin: 'installed',
+                  checkedAt: 0,
+                }),
+              ].filter(Boolean)
+            : [];
+
+      const nextBindings = baseBindings.map((b) => {
+        const pm = normalizeProviderId(b.provider);
+        const pidLower = String(b.packageId || '')
+          .trim()
+          .toLowerCase();
+        const hit = upgradeByKey.get(`${pm}:${pidLower}`);
+        if (hit) {
+          return {
+            ...b,
+            latestVersion: hit.availableVersion,
+            checkedAt: now,
+          };
+        }
+        if (checkedProviderSet.has(pm)) {
+          return {
+            ...b,
+            latestVersion: null,
+            checkedAt: now,
+          };
+        }
+        return b;
+      });
+
+      const pm = normalizeProviderId(prog.packageManager);
+      const pidLower = String(prog.packageId || '')
+        .trim()
+        .toLowerCase();
+      const directHit = pm && pidLower ? upgradeByKey.get(`${pm}:${pidLower}`) : null;
+      const mergedBindings = mergeProviderBindings(nextBindings, []);
+
+      return {
+        ...prog,
+        availableVersion: directHit
+          ? directHit.availableVersion
+          : checkedProviderSet.has(pm)
+            ? ''
+            : prog.availableVersion || '',
+        hasUpdate: Boolean(directHit),
+        providerBindings: mergedBindings,
+      };
+    });
+
+    const clustered = clusterInstalledPackages(updatedPrograms, {
+      providerPriority: cfg.providerPriority,
+      multiProviderStrategy: cfg.multiProviderStrategy,
+      strictOriginLock: cfg.strictOriginLock,
+      enabledProviders: cfg.enabledProviders,
+      versionCompareDepth: depth,
+    });
+    clustered.sort((a, b) => a.name.localeCompare(b.name, 'de', { sensitivity: 'base', numeric: true }));
+
+    const scannedAt = Date.now();
+    saveInstalledSnapshot(clustered, scannedAt);
+
+    const stats = {
+      total: clustered.length,
+      updatesAvailable: clustered.filter((p) => p.hasUpdate).length,
+      wingetManaged: clustered.filter((p) => p.packageManager === 'winget').length,
+      inArchive: clustered.filter((p) => p.inArchive).length,
+    };
+
+    job?.finish('done', `${stats.updatesAvailable} Paketmanager-Update(s) verfügbar`);
+    return {
+      success: true,
+      online: true,
+      programs: clustered,
+      stats,
+      failedProviders,
+      scannedAt,
+    };
+  } catch (e) {
+    job?.finish('error', e.message, { autoRemoveMs: 5000 });
+    return { success: false, error: e.message };
+  } finally {
+    broadcastInstalledScanProgress(markScanFinished(progressState));
+  }
 }
 
 const GENERIC_SCAN_DIRS = new Set([

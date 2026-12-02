@@ -215,35 +215,43 @@ export const wingetProvider = {
     };
   },
 
-  async listInstalled({ signal = null } = {}) {
+  async listInstalled({ signal = null, online = true } = {}) {
     const tempFile = path.join(
       app.getPath('temp'),
       `sk_winget_export_${Date.now()}_${Math.random().toString(36).slice(2)}.json`
     );
 
     try {
+      const exportArgs = ['export', '-o', tempFile, '--include-versions', '--accept-source-agreements'];
+      if (online === false) {
+        exportArgs.push('--disable-interactivity');
+      }
+
       const [exportRes, listRes] = await Promise.all([
-        runWinget(['export', '-o', tempFile, '--include-versions', '--accept-source-agreements'], {
+        runWinget(exportArgs, {
           signal,
           timeoutMs: 60000,
         }),
-        runWinget(['list', '--source', 'winget', '--accept-source-agreements'], {
-          signal,
-          timeoutMs: 60000,
-        }),
+        online === false
+          ? Promise.resolve({ code: 0, stdout: '', stderr: '', aborted: false })
+          : runWinget(['list', '--source', 'winget', '--accept-source-agreements'], {
+              signal,
+              timeoutMs: 60000,
+            }),
       ]);
 
       if (signal?.aborted || exportRes.aborted || listRes.aborted) {
         return { success: false, packages: [], canceled: true };
       }
 
-      const listed = listRes.stdout
-        ? parseWingetListOutput(listRes.stdout, {
-            packageManager: 'winget',
-            defaultSource: 'winget',
-            requireDotInId: false,
-          })
-        : [];
+      const listed =
+        online !== false && listRes.stdout
+          ? parseWingetListOutput(listRes.stdout, {
+              packageManager: 'winget',
+              defaultSource: 'winget',
+              requireDotInId: false,
+            })
+          : [];
 
       if (!fs.existsSync(tempFile)) {
         if (listed.length > 0) {
@@ -262,6 +270,12 @@ export const wingetProvider = {
         packageManager: 'winget',
         defaultSource: 'winget',
       });
+      if (online === false) {
+        return {
+          success: true,
+          packages: packages.map((pkg) => ({ ...pkg, availableVersion: '' })),
+        };
+      }
       return { success: true, packages };
     } catch (e) {
       return { success: false, packages: [], error: e.message };

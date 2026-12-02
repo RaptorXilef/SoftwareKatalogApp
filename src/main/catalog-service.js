@@ -381,12 +381,26 @@ export function crossLearnArchiveBindings(installedPrograms = []) {
           ]
         : [];
 
+    const prevBindings = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
+      rejectedBindings: rejected,
+    });
+    const manualByProvider = new Map();
+    for (const b of prevBindings) {
+      if (b.origin === 'manual') {
+        manualByProvider.set(b.provider, b.packageId.toLowerCase());
+      }
+    }
+
     const verifiable = rawInstalledBindings
       .map((b) => {
         const pm = normalizeProviderId(b?.provider);
         const pid = String(b?.packageId || '').trim();
         if (!pm || !pid || pm === 'archive' || pm === 'registry' || pm === 'msi') return null;
         if (isBindingRejected(pm, pid, rejected)) return null;
+        // Manuelles Override fuer denselben Provider mit abweichender Paket-ID niemals ueberschreiben/duplizieren
+        if (manualByProvider.has(pm) && manualByProvider.get(pm) !== pid.toLowerCase()) {
+          return null;
+        }
         return normalizeProviderBinding({
           provider: pm,
           packageId: pid,
@@ -401,9 +415,6 @@ export function crossLearnArchiveBindings(installedPrograms = []) {
 
     if (verifiable.length === 0) continue;
 
-    const prevBindings = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
-      rejectedBindings: rejected,
-    });
     const nextBindings = mergeProviderBindings(prevBindings, verifiable, { rejectedBindings: rejected });
 
     if (JSON.stringify(prevBindings) !== JSON.stringify(nextBindings)) {
@@ -419,7 +430,11 @@ export function crossLearnArchiveBindings(installedPrograms = []) {
   }
 
   if (dirty) {
-    writeCatalogAtomic(catData);
+    try {
+      writeCatalogAtomic(catData);
+    } catch (e) {
+      console.warn('Cross-Learning konnte catalog.json nicht schreiben:', e?.message || e);
+    }
   }
   return { learnedCount };
 }

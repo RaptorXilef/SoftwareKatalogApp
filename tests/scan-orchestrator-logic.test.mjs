@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { executeScanMode, SCAN_MODES } from '../src/shared/scan-orchestrator-logic.js';
+
+function createTrackedDeps() {
+  const calls = [];
+  return {
+    calls,
+    deps: {
+      ensureProvidersChecked: async () => {
+        calls.push({ fn: 'ensureProvidersChecked' });
+      },
+      runArchiveScan: async (archiveMode) => {
+        calls.push({ fn: 'runArchiveScan', archiveMode });
+        return { success: true };
+      },
+      scanInstalled: async (opts) => {
+        calls.push({ fn: 'scanInstalled', opts });
+        return { success: true, programs: [], stats: { total: 12, updatesAvailable: opts?.online ? 2 : 0 } };
+      },
+      scanLocalVersions: async (opts) => {
+        calls.push({ fn: 'scanLocalVersions', opts });
+        return { success: true, count: 4 };
+      },
+      checkWebVersions: async (opts) => {
+        calls.push({ fn: 'checkWebVersions', opts });
+        return { success: true, count: 3 };
+      },
+      checkOnlineProviderUpgrades: async (opts) => {
+        calls.push({ fn: 'checkOnlineProviderUpgrades', opts });
+        return { success: true, stats: { updatesAvailable: 2 } };
+      },
+      reloadUI: async () => {
+        calls.push({ fn: 'reloadUI' });
+      },
+    },
+  };
+}
+
+describe('scan-orchestrator-logic: Strikte Isolation der 4 Scan-Modi', () => {
+  it('Nur PC (pc-only) loest keinerlei Online-Update-Suche, keinen Web-Updater, keinen Auto-Resolver und keinen Archiv-Scan aus', async () => {
+    const { calls, deps } = createTrackedDeps();
+    const res = await executeScanMode(SCAN_MODES.PC_ONLY, deps);
+
+    assert.equal(res.mode, 'pc-only');
+    assert.equal(res.pcRes.success, true);
+
+    const calledNames = calls.map((c) => c.fn);
+    assert.equal(calledNames.includes('checkWebVersions'), false);
+    assert.equal(calledNames.includes('checkOnlineProviderUpgrades'), false);
+    assert.equal(calledNames.includes('runArchiveScan'), false);
+
+    const installedCall = calls.find((c) => c.fn === 'scanInstalled');
+    assert.ok(installedCall);
+    assert.deepEqual(installedCall.opts, { silent: false, online: false });
+    assert.ok(calls.some((c) => c.fn === 'scanLocalVersions'));
+    assert.ok(calls.some((c) => c.fn === 'reloadUI'));
+  });
+
+  it('Nur Archiv (archive-only) ruft weder Online-Update-Funktionen noch PC-Scans auf', async () => {
+    const { calls, deps } = createTrackedDeps();
+    const res = await executeScanMode(SCAN_MODES.ARCHIVE_ONLY, { ...deps, archiveMode: 'smart' });
+
+    assert.equal(res.mode, 'archive-only');
+    assert.equal(res.archiveRes.success, true);
+
+    const calledNames = calls.map((c) => c.fn);
+    assert.deepEqual(calledNames, ['runArchiveScan', 'reloadUI']);
+    assert.equal(calls[0].archiveMode, 'smart');
+  });
+
+  it('Nur Online (online-only) fuehrt nur Web-Updater inkl. Auto-Resolver und Provider-Upgrades aus - ohne Archiv- oder Voll-PC-Scan', async () => {
+    const { calls, deps } = createTrackedDeps();
+    const res = await executeScanMode(SCAN_MODES.ONLINE_ONLY, deps);
+
+    assert.equal(res.mode, 'online-only');
+    assert.equal(res.webRes.count, 3);
+    assert.equal(res.onlineProviderRes.stats.updatesAvailable, 2);
+
+    const calledNames = calls.map((c) => c.fn);
+    assert.equal(calledNames.includes('runArchiveScan'), false);
+    assert.equal(calledNames.includes('scanInstalled'), false);
+    assert.equal(calledNames.includes('scanLocalVersions'), false);
+
+    const webCall = calls.find((c) => c.fn === 'checkWebVersions');
+    assert.ok(webCall);
+    assert.deepEqual(webCall.opts, { runAutoResolve: true });
+    assert.ok(calls.some((c) => c.fn === 'checkOnlineProviderUpgrades'));
+    assert.ok(calls.some((c) => c.fn === 'reloadUI'));
+  });
+
+  it('Auf Updates pruefen (all) fuehrt alle Stufen (Archiv, PC inkl. Online-Upgrades, Web-Updater + Auto-Resolver) aus', async () => {
+    const { calls, deps } = createTrackedDeps();
+    const res = await executeScanMode(SCAN_MODES.ALL, { ...deps, archiveMode: 'smart' });
+
+    assert.equal(res.mode, 'all');
+    assert.equal(res.archiveRes.success, true);
+    assert.equal(res.pcRes.success, true);
+    assert.equal(res.webRes.count, 3);
+
+    const calledNames = calls.map((c) => c.fn);
+    assert.ok(calledNames.includes('ensureProvidersChecked'));
+    assert.ok(calledNames.includes('runArchiveScan'));
+    assert.ok(calledNames.includes('scanInstalled'));
+    assert.ok(calledNames.includes('checkWebVersions'));
+    assert.ok(calledNames.includes('scanLocalVersions'));
+    assert.ok(calledNames.includes('reloadUI'));
+
+    const installedCall = calls.find((c) => c.fn === 'scanInstalled');
+    assert.deepEqual(installedCall.opts, { silent: true, online: true });
+
+    const webCall = calls.find((c) => c.fn === 'checkWebVersions');
+    assert.deepEqual(webCall.opts, { runAutoResolve: true });
+  });
+});

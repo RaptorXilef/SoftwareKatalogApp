@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // PC-Versionen & Installation
   scanLocalVersions: (opts) => ipcRenderer.invoke('scan-local-versions', opts),
   scanInstalledSoftware: (opts) => ipcRenderer.invoke('scan-installed-software', opts),
+  checkOnlineProviderUpgrades: (opts) => ipcRenderer.invoke('check-online-provider-upgrades', opts),
   loadInstalledSnapshot: () => ipcRenderer.invoke('load-installed-snapshot'),
   onInstalledScanProgress: (cb) => {
     const listener = (_event, progress) => cb(progress);
@@ -152,7 +153,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('dev-bundles-install', projectId, bundleId, selectedPackages, opts),
 
   // Online-Updates (GitHub, Winget, Web-Scraper)
-  checkWebVersions: () => ipcRenderer.invoke('check-web-versions'),
+  checkWebVersions: (opts) => ipcRenderer.invoke('check-web-versions', opts),
   resolveArchiveProviders: (opts) => ipcRenderer.invoke('resolve-archive-providers', opts),
   setPinnedProvider: (itemId, providerId) => ipcRenderer.invoke('set-pinned-provider', itemId, providerId),
   confirmProviderBinding: (itemId, providerId, packageId) =>

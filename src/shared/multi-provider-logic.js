@@ -31,6 +31,7 @@ const EDITION_DISCRIMINATORS = new Set([
   'alpha',
   'nightly',
   'dev',
+  'developer',
   'preview',
   'esr',
   'lts',
@@ -51,15 +52,20 @@ const EDITION_DISCRIMINATORS = new Set([
   'business',
   'workstation',
   'free',
+  'zs',
+  'streamlabs',
 ]);
 
 /**
  * Parallel installierbare Runtimes/Plattformen, bei denen Major/Minor-Versionen getrennte Produkte sind
- * (z. B. Python 3.11 vs. Python 3.12, .NET 8 vs. .NET 9, Visual Studio 2022 vs. 2026).
+ * (z. B. Python 3.11 vs. Python 3.12, .NET 6 vs. .NET 8, Java 8 vs. Java 21, Visual Studio 2022 vs. 2026).
  */
 const SIDE_BY_SIDE_TRACK_PATTERNS = [
   { key: 'python', re: /\bpython\s+(?:launcher\s+)?(\d+\.\d+)\b/i },
-  { key: 'dotnet', re: /\b(?:\.net|dotnet)\s+(?:sdk|runtime|desktop\s+runtime|core)?\s*(\d+(?:\.\d+)?)\b/i },
+  {
+    key: 'dotnet',
+    re: /(?:^|[\s(/_-])(?:\.net|dotnet)\s+(?:(?:core|desktop|asp\.net|windows\s+desktop)\s+)*(?:sdk|runtime)?\s*(\d+)(?:\.\d+)?\b/i,
+  },
   { key: 'java', re: /\b(?:java|jdk|jre|openjdk|temurin|corretto|zulu)\s+(?:se\s+)?(\d+)\b/i },
   { key: 'php', re: /\bphp\s+(\d+\.\d+)\b/i },
   { key: 'ruby', re: /\bruby\s+(\d+\.\d+)\b/i },
@@ -68,6 +74,33 @@ const SIDE_BY_SIDE_TRACK_PATTERNS = [
   { key: 'vcredist', re: /\bvisual\s+c\+\+\s+(20\d{2})\b/i },
   { key: 'office', re: /\bmicrosoft\s+office\s+(20\d{2}|365)\b/i },
 ];
+
+const GENERIC_INSTALLER_LABELS = new Set([
+  'setup',
+  'installer',
+  'install',
+  'bootstrap',
+  'bootstrapper',
+  'setup wizard',
+  'install wizard',
+  'windows installer',
+  'nsis',
+  'inno setup',
+  'nullsoft install system',
+  'squirrel',
+  'application',
+  'program',
+  'programm',
+  'software',
+  'launcher',
+  'updater',
+  'update',
+  'unknown',
+  'unbekannt',
+  'n a',
+]);
+
+const PURE_VERSION_RE = /^\s*v?\d+(?:[._\s-]\d+)*\s*$/i;
 
 const PUBLISHER_NOISE_TOKENS = new Set([
   'inc',
@@ -186,8 +219,37 @@ export function extractEditionTokens(rawName) {
 }
 
 /**
+ * Prueft, ob ein Produkt-/Metadatenname generisch (z. B. "Setup", "Installer", "Bootstrap"),
+ * leer oder nur eine reine Versionsnummer ist und daher niemals ein zuverlaessiger Match sein darf.
+ * @param {unknown} rawName
+ * @returns {boolean}
+ */
+export function isGenericInstallerLabel(rawName) {
+  const raw = String(rawName || '').trim();
+  if (!raw) return true;
+  if (PURE_VERSION_RE.test(raw)) return true;
+
+  const withoutExt = raw.replace(/\.(?:exe|msi|msix|zip|7z|rar)$/i, '').trim();
+  if (!withoutExt || PURE_VERSION_RE.test(withoutExt)) return true;
+
+  const compact = withoutExt
+    .toLowerCase()
+    .replace(/[^a-z0-9äöüß]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!compact || PURE_VERSION_RE.test(compact)) return true;
+  if (GENERIC_INSTALLER_LABELS.has(compact)) return true;
+
+  const normalized = normalizeProductNameForMatch(raw);
+  if (!normalized || PURE_VERSION_RE.test(normalized) || GENERIC_INSTALLER_LABELS.has(normalized)) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Normalisiert einen Produktnamen fuer Matching (entfernt Architektur-, Installer- und Versions-Suffixe,
- * behaelt aber Editions-Diskriminatoren).
+ * normalisiert Unterstriche/Trennzeichen wie Leerzeichen, behaelt aber Editions-Diskriminatoren).
  * @param {unknown} rawName
  * @returns {string}
  */
@@ -197,10 +259,12 @@ export function normalizeProductNameForMatch(rawName) {
 
   // Dateiendungen entfernen, falls Dateiname uebergeben wurde
   s = s.replace(/\.(?:exe|msi|msix|zip|7z|rar)$/i, '');
+  // Unterstriche und Punkte ausserhalb von Versionszahlen (.NET / 3.11) fuer saubere Wortgrenzen in Leerzeichen wandeln
+  s = s.replace(/_+/g, ' ').replace(/(?<!\d)\.(?!\d|net\b)/gi, ' ');
   // Architektur- & Installations-Suffixe entfernen
   s = s
     .replace(
-      /\(?(?:\b(?:x64|x86|amd64|arm64|win64|win32|64-?bit|32-?bit|current\s+user|all\s+users|machine-?wide|user\s+installer|system\s+installer|installer|setup)\b)\)?/gi,
+      /\(?(?:\b(?:x64|x86|amd64|arm64|win64|win32|64-?bit|32-?bit|current\s+user|all\s+users|machine-?wide|user\s+installer|system\s+installer|installer|setup|bootstrapper|bootstrap)\b)\)?/gi,
       ' '
     )
     .replace(/\s+/g, ' ')
@@ -974,13 +1038,21 @@ export function scoreArchiveCandidateMatch(archiveItem, candidate) {
       : null;
   const reasons = [];
 
-  const archPrimaryName = fp?.productName || archiveItem.name || '';
+  const archPrimaryName =
+    (fp?.productName && !isGenericInstallerLabel(fp.productName) ? fp.productName : '') ||
+    (archiveItem.name && !isGenericInstallerLabel(archiveItem.name) ? archiveItem.name : '');
   const candName = candidate.name || candidate.packageId || '';
+
+  if (!archPrimaryName || isGenericInstallerLabel(candName)) {
+    return { score: 0, origin: 'reject', reasons: ['generic-installer-metadata'] };
+  }
 
   // Harter Editions-/Major-Track-Konflikt -> sofort verwerfen (z. B. Python 3.11 vs 3.12, VS Code vs Insiders)
   if (
     hasProductEditionOrTrackConflict(archPrimaryName, candName) ||
-    (archiveItem.name && hasProductEditionOrTrackConflict(archiveItem.name, candName)) ||
+    (archiveItem.name &&
+      !isGenericInstallerLabel(archiveItem.name) &&
+      hasProductEditionOrTrackConflict(archiveItem.name, candName)) ||
     hasProductEditionOrTrackConflict(archPrimaryName, candidate.packageId)
   ) {
     return { score: 0, origin: 'reject', reasons: ['edition-or-track-conflict'] };
@@ -999,12 +1071,16 @@ export function scoreArchiveCandidateMatch(archiveItem, candidate) {
     return { score: 0.98, origin: 'auto', reasons: ['msi-code-match'] };
   }
 
-  // Normalisierte Namens-Kandidaten des Archiv-Eintrags
+  // Normalisierte Namens-Kandidaten des Archiv-Eintrags (ohne generische Setup-/Installer-Platzhalter)
   const archiveNames = new Set(
     [fp?.productName, fp?.fileDescription, archiveItem.name, ...(archiveItem.searchNames || [])]
+      .filter((n) => n && !isGenericInstallerLabel(n))
       .map((n) => normalizeProductNameForMatch(n))
-      .filter((n) => n.length >= 2)
+      .filter((n) => n.length >= 2 && !isGenericInstallerLabel(n))
   );
+  if (archiveNames.size === 0) {
+    return { score: 0, origin: 'reject', reasons: ['generic-installer-metadata'] };
+  }
   const { pubSegment, prodSegment } = extractIdSegments(candidate.packageId);
   const candNormName = normalizeProductNameForMatch(candName);
   const candMoniker = normalizeProductNameForMatch(candidate.moniker || '');
@@ -1071,4 +1147,137 @@ export function scoreArchiveCandidateMatch(archiveItem, candidate) {
   const origin = finalScore >= 0.85 ? 'auto' : finalScore >= 0.6 ? 'suggested' : 'reject';
 
   return { score: finalScore, origin, reasons };
+}
+
+/**
+ * Loest den tatsaechlich auszufuehrenden Update-Provider fuer Queue, Batch-Updates und Direkt-Installationen auf
+ * und setzt `strictOriginLock`, `pinnedProvider` sowie `providerPriority` durchgaengig bis zur Ausfuehrung durch.
+ *
+ * @param {{
+ *   entry?: Record<string, any> | null,
+ *   catalogItem?: Record<string, any> | null,
+ *   requestedProvider?: string | null,
+ *   strictRequestedProvider?: boolean,
+ *   providerPriority?: string[],
+ *   multiProviderStrategy?: string,
+ *   strictOriginLock?: boolean,
+ *   enabledProviders?: string[] | null,
+ *   versionCompareDepth?: number,
+ * }} [params]
+ */
+export function resolveUpdateExecutionTarget({
+  entry = null,
+  catalogItem = null,
+  requestedProvider = null,
+  strictRequestedProvider = false,
+  providerPriority = [],
+  multiProviderStrategy = DEFAULT_MULTI_PROVIDER_STRATEGY,
+  strictOriginLock = DEFAULT_STRICT_ORIGIN_LOCK,
+  enabledProviders = null,
+  versionCompareDepth = 3,
+} = {}) {
+  const strictLock = normalizeStrictOriginLock(strictOriginLock);
+  const rejectedBindings = normalizeRejectedBindings([
+    ...(Array.isArray(catalogItem?.rejectedBindings) ? catalogItem.rejectedBindings : []),
+    ...(Array.isArray(entry?.rejectedBindings) ? entry.rejectedBindings : []),
+  ]);
+
+  const entryBindings = Array.isArray(entry?.providerBindings) ? entry.providerBindings : [];
+  const catalogBindings = [
+    ...deriveManualBindingsFromItem(catalogItem),
+    ...(Array.isArray(catalogItem?.providerBindings) ? catalogItem.providerBindings : []),
+  ];
+
+  const fallbackEntryPm = normalizeProviderId(entry?.packageManager || (entry?.wingetId ? 'winget' : ''));
+  const fallbackEntryPid = String(entry?.packageId || entry?.wingetId || '').trim();
+  const syntheticEntryBinding =
+    fallbackEntryPm && fallbackEntryPm !== 'archive' && fallbackEntryPid
+      ? [
+          {
+            provider: fallbackEntryPm,
+            packageId: fallbackEntryPid,
+            latestVersion: isValidVersionStr(entry?.toVersion) ? String(entry.toVersion).trim() : null,
+            installedViaThisProvider: Boolean(entry?.isInstalled && !entry?.inArchive),
+            confidence: 1,
+            origin: 'installed',
+            checkedAt: 0,
+          },
+        ]
+      : [];
+
+  const mergedBindings = mergeProviderBindings(
+    mergeProviderBindings(catalogBindings, entryBindings, { rejectedBindings }),
+    syntheticEntryBinding,
+    { rejectedBindings }
+  );
+
+  const pinnedProvider = normalizeProviderId(entry?.pinnedProvider || catalogItem?.pinnedProvider || '') || null;
+  const installedVersion = entry?.fromVersion || entry?.installedVersion || catalogItem?.installedVersion || null;
+
+  const resolution = resolveActiveUpdateProvider({
+    bindings: mergedBindings,
+    installedVersion,
+    pinnedProvider,
+    providerPriority,
+    multiProviderStrategy,
+    strictOriginLock: strictLock,
+    enabledProviders,
+    rejectedBindings,
+    versionCompareDepth,
+  });
+
+  const installedIsolatedBinding =
+    mergedBindings.find(
+      (b) => b.origin !== 'suggested' && b.installedViaThisProvider && isIsolatedProvider(b.provider)
+    ) || null;
+  const lockedOriginProvider =
+    strictLock && !pinnedProvider
+      ? resolution.lockedToOriginProvider ||
+        installedIsolatedBinding?.provider ||
+        (entry?.lockedToOriginProvider && isIsolatedProvider(entry.lockedToOriginProvider)
+          ? normalizeProviderId(entry.lockedToOriginProvider)
+          : null)
+      : null;
+
+  const cleanRequested = normalizeProviderId(requestedProvider || '');
+
+  // Harte strictOriginLock-Sperre: Ein explizit angeforderter fremder Provider darf kein isoliertes Paket ueberschreiben
+  if (
+    strictLock &&
+    lockedOriginProvider &&
+    cleanRequested &&
+    cleanRequested !== lockedOriginProvider &&
+    pinnedProvider !== cleanRequested &&
+    strictRequestedProvider
+  ) {
+    return {
+      allowed: false,
+      originLockBlocked: true,
+      provider: lockedOriginProvider,
+      packageId:
+        mergedBindings.find((b) => b.provider === lockedOriginProvider)?.packageId ||
+        (fallbackEntryPm === lockedOriginProvider ? fallbackEntryPid : ''),
+      targetVersion: resolution.availableVersion || entry?.toVersion || '',
+      lockedToOriginProvider: lockedOriginProvider,
+      reason: 'strict-origin-lock-blocked',
+      error: `Origin-Lock aktiv: Paket wurde ueber ${lockedOriginProvider} installiert und darf nicht ueber ${cleanRequested} ueberschrieben werden.`,
+      resolution,
+    };
+  }
+
+  const winningProvider = resolution.activeBinding?.provider || fallbackEntryPm || '';
+  const winningPackageId = resolution.activeBinding?.packageId || fallbackEntryPid || '';
+  const targetVersion = resolution.availableVersion || entry?.toVersion || '';
+
+  return {
+    allowed: true,
+    originLockBlocked: false,
+    provider: winningProvider,
+    packageId: winningPackageId,
+    targetVersion,
+    lockedToOriginProvider: lockedOriginProvider,
+    reason: resolution.reason,
+    error: null,
+    resolution,
+  };
 }

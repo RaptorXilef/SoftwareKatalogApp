@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { parsePeVersionInfoBuffer, parseVsVersionInfoBuffer } from '../src/shared/binary-metadata-parser.js';
+import { extractExeFingerprint, isFingerprintCacheValid } from '../src/scanner/binary-metadata-reader.mjs';
+import {
+  locatePeVersionInfoInRsrcSection,
+  parsePeResourceTableLocation,
+  parsePeVersionInfoBuffer,
+  parseVsVersionInfoBuffer,
+} from '../src/shared/binary-metadata-parser.js';
 
 function align4(n) {
   return (n + 3) & ~3;
@@ -151,5 +157,137 @@ describe('binary-metadata-parser: PE & VS_VERSIONINFO', () => {
     assert.equal(parsePeVersionInfoBuffer(new Uint8Array(0)), null);
     assert.equal(parsePeVersionInfoBuffer(Buffer.from('NOT_A_PE_FILE')), null);
     assert.equal(parseVsVersionInfoBuffer(new Uint8Array(12)), null);
+    assert.equal(parsePeResourceTableLocation(Buffer.alloc(100, 0x41)), null);
+
+    // PE ohne .rsrc-Section (DataDirectory[2] = 0)
+    const noRsrc = Buffer.alloc(512);
+    noRsrc.writeUInt16LE(0x5a4d, 0);
+    noRsrc.writeUInt32LE(0x80, 0x3c);
+    noRsrc.writeUInt32LE(0x00004550, 0x80);
+    noRsrc.writeUInt16LE(0, 0x86);
+    noRsrc.writeUInt16LE(240, 0x94);
+    noRsrc.writeUInt16LE(0x20b, 0x98);
+    noRsrc.writeUInt32LE(16, 0x98 + 108);
+    assert.equal(parsePeVersionInfoBuffer(noRsrc), null);
+  });
+
+  it('dekodiert UTF-16LE Umlaute und Sonderzeichen fehlerfrei', () => {
+    const vsBuf = buildSyntheticVsVersionInfo({
+      ProductName: 'Büro-Übungstool für Österreich',
+      CompanyName: 'Müller & Söhne GmbH',
+      FileDescription: 'Größer & Schneller',
+      OriginalFilename: 'buero_setup.exe',
+      ProductVersion: '3.2.1',
+    });
+    const peBuf = buildSyntheticPeWithVersion(vsBuf);
+    const parsed = parsePeVersionInfoBuffer(peBuf);
+    assert.ok(parsed);
+    assert.equal(parsed.productName, 'Büro-Übungstool für Österreich');
+    assert.equal(parsed.companyName, 'Müller & Söhne GmbH');
+    assert.equal(parsed.fileDescription, 'Größer & Schneller');
+  });
+
+  it('liest bei grossen Installern (> 500 MB) nur gezielt wenige KB statt die ganze Datei in den RAM', async () => {
+    const vsBuf = buildSyntheticVsVersionInfo({
+      ProductName: 'Large Studio Suite',
+      CompanyName: 'BigVendor Inc.',
+      OriginalFilename: 'suite.exe',
+      ProductVersion: '12.0.1',
+    });
+
+    // Virtuelle 600 MB Datei mit .rsrc ab 1 MB und VS_VERSIONINFO 120 KB tief in .rsrc (jenseits des 64 KB Probes)
+    const VIRTUAL_FILE_SIZE = 600 * 1024 * 1024;
+    const rsrcRva = 0x10000;
+    const rsrcFileOffset = 1024 * 1024;
+    const rsrcSize = 200 * 1024;
+    const versionDataRelOffset = 120 * 1024;
+
+    const headerBuf = Buffer.alloc(1024);
+    headerBuf.writeUInt16LE(0x5a4d, 0);
+    const peOff = 0x80;
+    headerBuf.writeUInt32LE(peOff, 0x3c);
+    headerBuf.writeUInt32LE(0x00004550, peOff);
+    headerBuf.writeUInt16LE(1, peOff + 6);
+    headerBuf.writeUInt16LE(240, peOff + 20);
+    const optOff = peOff + 24;
+    headerBuf.writeUInt16LE(0x20b, optOff);
+    headerBuf.writeUInt32LE(16, optOff + 108);
+    headerBuf.writeUInt32LE(rsrcRva, optOff + 128);
+    headerBuf.writeUInt32LE(rsrcSize, optOff + 132);
+    const secOff = optOff + 240;
+    headerBuf.write('.rsrc', secOff, 'ascii');
+    headerBuf.writeUInt32LE(rsrcSize, secOff + 8);
+    headerBuf.writeUInt32LE(rsrcRva, secOff + 12);
+    headerBuf.writeUInt32LE(rsrcSize, secOff + 16);
+    headerBuf.writeUInt32LE(rsrcFileOffset, secOff + 20);
+
+    const rsrcDirBuf = Buffer.alloc(128);
+    rsrcDirBuf.writeUInt16LE(1, 14);
+    rsrcDirBuf.writeUInt32LE(16, 16);
+    rsrcDirBuf.writeUInt32LE((0x80000000 | 24) >>> 0, 20);
+    rsrcDirBuf.writeUInt16LE(1, 24 + 14);
+    rsrcDirBuf.writeUInt32LE(1, 24 + 16);
+    rsrcDirBuf.writeUInt32LE((0x80000000 | 48) >>> 0, 24 + 20);
+    rsrcDirBuf.writeUInt16LE(1, 48 + 14);
+    rsrcDirBuf.writeUInt32LE(0x0409, 48 + 16);
+    rsrcDirBuf.writeUInt32LE(72, 48 + 20);
+    rsrcDirBuf.writeUInt32LE(rsrcRva + versionDataRelOffset, 72);
+    rsrcDirBuf.writeUInt32LE(vsBuf.length, 76);
+
+    const located = locatePeVersionInfoInRsrcSection(rsrcDirBuf, rsrcRva);
+    assert.deepEqual(located, { relDataOffset: versionDataRelOffset, dataSize: vsBuf.length });
+
+    let totalBytesRead = 0;
+    let readCalls = 0;
+    const mockOpenFn = async () => ({
+      async read(targetBuf, offset, length, position) {
+        readCalls++;
+        totalBytesRead += length;
+        targetBuf.fill(0, offset, offset + length);
+        if (position === 0) {
+          headerBuf.copy(targetBuf, offset, 0, Math.min(headerBuf.length, length));
+        } else if (position === rsrcFileOffset) {
+          rsrcDirBuf.copy(targetBuf, offset, 0, Math.min(rsrcDirBuf.length, length));
+        } else if (position === rsrcFileOffset + versionDataRelOffset) {
+          vsBuf.copy(targetBuf, offset, 0, Math.min(vsBuf.length, length));
+        }
+        return { bytesRead: length, buffer: targetBuf };
+      },
+      async close() {},
+    });
+
+    const fp = await extractExeFingerprint(
+      'Z:\\Archiv\\LargeSuite\\LargeSuite_12.0.1.exe',
+      { fileName: 'LargeSuite_12.0.1.exe', fileSize: VIRTUAL_FILE_SIZE, fileMtimeMs: 1700000000123 },
+      { openFn: /** @type {any} */ (mockOpenFn) }
+    );
+
+    assert.ok(fp);
+    assert.equal(fp.productName, 'Large Studio Suite');
+    assert.equal(fp.companyName, 'BigVendor Inc.');
+    assert.equal(fp.productVersion, '12.0.1');
+    assert.equal(readCalls, 3);
+    assert.ok(totalBytesRead < 100 * 1024, `Erwartete < 100 KB gelesen, tatsaechlich: ${totalBytesRead} Bytes`);
+  });
+
+  it('prueft isFingerprintCacheValid fuer Cache-Hit und Invalidierung bei neuer Version/Groesse/mtime', () => {
+    const existing = { fileName: '7z2408-x64.exe', fileSize: 1600000, fileMtimeMs: 1700000000 };
+    assert.equal(
+      isFingerprintCacheValid(existing, { fileName: '7z2408-x64.exe', fileSize: 1600000, fileMtimeMs: 1700000000.9 }),
+      true
+    );
+    assert.equal(
+      isFingerprintCacheValid(existing, { fileName: '7z2409-x64.exe', fileSize: 1600000, fileMtimeMs: 1700000000 }),
+      false
+    );
+    assert.equal(
+      isFingerprintCacheValid(existing, { fileName: '7z2408-x64.exe', fileSize: 1600512, fileMtimeMs: 1700000000 }),
+      false
+    );
+    assert.equal(
+      isFingerprintCacheValid(existing, { fileName: '7z2408-x64.exe', fileSize: 1600000, fileMtimeMs: 1700005000 }),
+      false
+    );
+    assert.equal(isFingerprintCacheValid(null, { fileName: 'a.exe', fileSize: 100, fileMtimeMs: 1 }), false);
   });
 });

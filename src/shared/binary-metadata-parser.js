@@ -241,11 +241,17 @@ export function parsePeResourceTableLocation(rawHeaderBytes) {
 
   const rsrcSection = sections.find((sec) => {
     const span = Math.max(sec.virtualSize, sec.sizeOfRawData);
-    return rsrcRva >= sec.virtualAddress && rsrcRva < sec.virtualAddress + span;
+    return (
+      sec.pointerToRawData > 0 &&
+      sec.sizeOfRawData > 0 &&
+      rsrcRva >= sec.virtualAddress &&
+      rsrcRva < sec.virtualAddress + span
+    );
   });
   if (!rsrcSection) return null;
 
   const rsrcFileOffset = rsrcSection.pointerToRawData + (rsrcRva - rsrcSection.virtualAddress);
+  if (rsrcFileOffset < 0) return null;
   return {
     rsrcRva,
     rsrcSize,
@@ -276,12 +282,16 @@ function readResourceDirEntries(view, baseOffset, dirRelOffset, limit) {
   return entries;
 }
 
+const MAX_VERSION_INFO_BYTES = 256 * 1024;
+
 /**
- * Extrahiert VS_VERSIONINFO aus einem isolierten .rsrc-Section-Buffer.
+ * Lokalisierung der RT_VERSION-Blattdaten innerhalb eines (auch nur teilweise eingelesenen)
+ * .rsrc-Section-Headers, damit bei sehr grossen Installern (> 500 MB) nur gezielt wenige KB gelesen werden.
  * @param {Uint8Array | ArrayBuffer} rawRsrcBytes
  * @param {number} rsrcRva
+ * @returns {{ relDataOffset: number, dataSize: number } | null}
  */
-export function parsePeVersionInfoFromRsrcSection(rawRsrcBytes, rsrcRva) {
+export function locatePeVersionInfoInRsrcSection(rawRsrcBytes, rsrcRva) {
   const bytes = toUint8Array(rawRsrcBytes);
   if (bytes.length < 32) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -303,12 +313,24 @@ export function parsePeVersionInfoFromRsrcSection(rawRsrcBytes, rsrcRva) {
 
   const dataRva = view.getUint32(leaf.offset, true);
   const dataSize = view.getUint32(leaf.offset + 4, true);
-  if (!dataSize || dataRva < rsrcRva) return null;
+  if (!dataSize || dataSize > MAX_VERSION_INFO_BYTES || dataRva < rsrcRva) return null;
 
   const relDataOffset = dataRva - rsrcRva;
-  if (relDataOffset + dataSize > bytes.length) return null;
+  if (relDataOffset < 0) return null;
+  return { relDataOffset, dataSize };
+}
 
-  return parseVsVersionInfoBuffer(bytes.subarray(relDataOffset, relDataOffset + dataSize));
+/**
+ * Extrahiert VS_VERSIONINFO aus einem isolierten .rsrc-Section-Buffer.
+ * @param {Uint8Array | ArrayBuffer} rawRsrcBytes
+ * @param {number} rsrcRva
+ */
+function parsePeVersionInfoFromRsrcSection(rawRsrcBytes, rsrcRva) {
+  const bytes = toUint8Array(rawRsrcBytes);
+  const loc = locatePeVersionInfoInRsrcSection(bytes, rsrcRva);
+  if (!loc) return null;
+  if (loc.relDataOffset + loc.dataSize > bytes.length) return null;
+  return parseVsVersionInfoBuffer(bytes.subarray(loc.relDataOffset, loc.relDataOffset + loc.dataSize));
 }
 
 /**

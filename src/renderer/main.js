@@ -1,5 +1,6 @@
 import { buildBundleDraftFromInstalled } from '../shared/bundles-logic.js';
 import { buildIgnoreEntryFromPackage } from '../shared/ignore-logic.js';
+import { executeScanMode, SCAN_MODES } from '../shared/scan-orchestrator-logic.js';
 import { normalizeStartTab } from '../shared/unified-packages.js';
 import { compareVersions } from '../shared/version.js';
 import { initBundlesView, renderBundlesView } from './components/bundles-view.js';
@@ -197,19 +198,23 @@ function renderActiveView() {
   }
 }
 
-async function runInstalledScan({ silent = false } = {}) {
+async function runInstalledScan({ silent = false, online = true } = {}) {
   state.isScanningInstalled = true;
-  state.lastScanFailedProviders = [];
+  if (online) {
+    state.lastScanFailedProviders = [];
+  }
   renderScanProgressBanner();
   if (!state.hasScannedInstalled && (state.activeTab === 'updates' || state.activeTab === 'installed')) {
     renderCatalogGrid();
   }
 
   try {
-    const res = await window.electronAPI.scanInstalledSoftware({ silent });
+    const res = await window.electronAPI.scanInstalledSoftware({ silent, online });
     if (res?.success && Array.isArray(res.programs)) {
       state.installedScanProgress = null;
-      state.lastScanFailedProviders = Array.isArray(res.failedProviders) ? res.failedProviders : [];
+      if (online) {
+        state.lastScanFailedProviders = Array.isArray(res.failedProviders) ? res.failedProviders : [];
+      }
       setInstalledApps(res.programs);
       await refreshCatalogData();
       renderTagChips();
@@ -235,9 +240,39 @@ async function runInstalledScan({ silent = false } = {}) {
   }
 }
 
+async function runOnlineProviderUpgrades({ silent = true } = {}) {
+  state.isScanningInstalled = true;
+  state.lastScanFailedProviders = [];
+  renderScanProgressBanner();
+  try {
+    const res =
+      typeof window.electronAPI?.checkOnlineProviderUpgrades === 'function'
+        ? await window.electronAPI.checkOnlineProviderUpgrades({ silent })
+        : await window.electronAPI.scanInstalledSoftware({ silent, online: true });
+    if (res?.success && Array.isArray(res.programs)) {
+      state.installedScanProgress = null;
+      state.lastScanFailedProviders = Array.isArray(res.failedProviders) ? res.failedProviders : [];
+      setInstalledApps(res.programs);
+      renderTagChips();
+      renderActiveView();
+      return res;
+    }
+    state.isScanningInstalled = false;
+    state.installedScanProgress = null;
+    renderActiveView();
+    return res;
+  } catch (err) {
+    state.isScanningInstalled = false;
+    state.installedScanProgress = null;
+    renderActiveView();
+    return { success: false, error: err.message };
+  }
+}
+
 async function reloadUI({
   preserveScroll = true,
   rescanInstalled = false,
+  rescanOnline = false,
   applyStartTab = false,
   applySortDefaults = false,
 } = {}) {
@@ -265,7 +300,7 @@ async function reloadUI({
   if (preserveScroll) window.scrollTo(0, y);
 
   if (rescanInstalled) {
-    await runInstalledScan({ silent: true });
+    await runInstalledScan({ silent: true, online: rescanOnline });
   }
 }
 
@@ -688,6 +723,10 @@ async function enqueueUpdateItems(
       quietUninstallString: item.quietUninstallString || '',
       uninstallBeforeUpdate: Boolean(uninstallBeforeUpdate),
       archiveSaveSpec,
+      pinnedProvider: item.pinnedProvider || null,
+      lockedToOriginProvider: item.activeProviderResolution?.lockedToOriginProvider || null,
+      activeProviderResolution: item.activeProviderResolution ? { ...item.activeProviderResolution } : null,
+      providerBindings: Array.isArray(item.providerBindings) ? item.providerBindings : [],
     };
   });
 
@@ -1298,16 +1337,15 @@ async function bootstrap() {
       }
       checkAllUpdatesInFlight = true;
       try {
-        await ensureProviderAvailabilityChecked();
-        const pcScanPromise = runInstalledScan({ silent: true });
-        const archiveRes = await window.electronAPI.runScan('smart');
-        const [pcRes, webRes] = await Promise.all([
-          pcScanPromise,
-          window.electronAPI.checkWebVersions(),
-          window.electronAPI.scanLocalVersions({ silent: true }),
-        ]);
-
-        await reloadUI();
+        const { archiveRes, pcRes, webRes } = await executeScanMode(SCAN_MODES.ALL, {
+          ensureProvidersChecked: () => ensureProviderAvailabilityChecked(),
+          runArchiveScan: (m) => window.electronAPI.runScan(m),
+          scanInstalled: (opts) => runInstalledScan(opts),
+          scanLocalVersions: (opts) => window.electronAPI.scanLocalVersions(opts),
+          checkWebVersions: (opts) => window.electronAPI.checkWebVersions(opts),
+          reloadUI: () => reloadUI(),
+          archiveMode: 'smart',
+        });
 
         if (archiveRes?.error === 'LOCKED') {
           showToast(t('toasts.archiveScanLocked'), { type: 'warn', duration: 5000 });
@@ -1361,32 +1399,35 @@ async function bootstrap() {
       }
     },
     onScanArchive: async (mode) => {
-      const res = await window.electronAPI.runScan(mode);
-      if (res.alreadyRunning) {
+      const { archiveRes: res } = await executeScanMode(SCAN_MODES.ARCHIVE_ONLY, {
+        runArchiveScan: (m) => window.electronAPI.runScan(m),
+        reloadUI: () => reloadUI(),
+        archiveMode: mode,
+      });
+      if (res?.alreadyRunning) {
         showToast(t('toasts.archiveScanAlreadyRunning'), { type: 'info' });
         return;
       }
-      if (res.success) {
-        await reloadUI();
+      if (res?.success) {
         showToast(t('toasts.archiveUpdated'), { type: 'success' });
-      } else if (res.error && !res.canceled) {
+      } else if (res?.error && !res.canceled) {
         const msg = res.error === 'LOCKED' ? t('toasts.archiveScanLocked') : res.error;
         showToast(msg, { type: 'error', duration: 6000 });
       }
     },
     onCheckOnline: async () => {
-      await ensureProviderAvailabilityChecked();
-      const [res, pcRes] = await Promise.all([
-        window.electronAPI.checkWebVersions(),
-        runInstalledScan({ silent: true }),
-      ]);
-      if (res.alreadyRunning) {
+      const { webRes: res, onlineProviderRes: pcRes } = await executeScanMode(SCAN_MODES.ONLINE_ONLY, {
+        ensureProvidersChecked: () => ensureProviderAvailabilityChecked(),
+        checkWebVersions: (opts) => window.electronAPI.checkWebVersions(opts),
+        checkOnlineProviderUpgrades: (opts) => runOnlineProviderUpgrades(opts),
+        reloadUI: () => reloadUI(),
+      });
+      if (res?.alreadyRunning) {
         showToast(t('toasts.onlineCheckRunning'), { type: 'info' });
         return;
       }
       const providerUpd = pcRes?.success ? (pcRes.stats?.updatesAvailable ?? 0) : 0;
-      if (res.success) {
-        await reloadUI();
+      if (res?.success) {
         const archiveUpd = res.count || 0;
         if (archiveUpd > 0 && providerUpd > 0) {
           showToast(t('toasts.onlineFoundBoth', { archiveCount: archiveUpd, providerCount: providerUpd }), {
@@ -1399,28 +1440,26 @@ async function bootstrap() {
         } else {
           showToast(t('toasts.onlineUpToDate'), { type: 'info' });
         }
-      } else if (res.error && !res.canceled) {
+      } else if (res?.error && !res.canceled) {
         showToast(t('toasts.onlineCheckFailed', { error: res.error }), { type: 'error', duration: 6000 });
       }
     },
     onCheckLocal: async () => {
-      await ensureProviderAvailabilityChecked();
-      const [pcRes, localRes] = await Promise.all([
-        runInstalledScan({ silent: false }),
-        window.electronAPI.scanLocalVersions({ silent: true }),
-      ]);
+      const { pcRes, localRes } = await executeScanMode(SCAN_MODES.PC_ONLY, {
+        ensureProvidersChecked: () => ensureProviderAvailabilityChecked(),
+        scanInstalled: (opts) => runInstalledScan(opts),
+        scanLocalVersions: (opts) => window.electronAPI.scanLocalVersions(opts),
+        reloadUI: () => reloadUI(),
+      });
 
       if (pcRes?.alreadyRunning) {
         showToast(t('toasts.localCheckRunning'), { type: 'info' });
         return;
       }
       if (pcRes?.success) {
-        await reloadUI();
         const total = pcRes.stats?.total ?? pcRes.programs?.length ?? 0;
-        const upd = pcRes.stats?.updatesAvailable ?? 0;
-        showToast(t('toasts.localCheckDone', { total, updates: upd }), { type: 'success' });
+        showToast(t('toasts.localCheckDoneLocalOnly', { total }), { type: 'success' });
       } else if (localRes?.success) {
-        await reloadUI();
         showToast(t('toasts.localVersionsDone', { count: localRes.count }), { type: 'success' });
       }
     },

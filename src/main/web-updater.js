@@ -110,7 +110,26 @@ function fetchRenderedBodyHtml(url, { signal = null, timeoutMs = 15000, settleMs
 function getEffectiveWingetId(item) {
   if (!item) return '';
   if (item.packageManager === 'winget' && item.packageId) return item.packageId.trim();
-  return String(item.wingetId || '').trim();
+  if (item.wingetId) return String(item.wingetId).trim();
+  if (Array.isArray(item.providerBindings)) {
+    const rejected = normalizeRejectedBindings(item.rejectedBindings);
+    const wingetBinding = item.providerBindings.find(
+      (b) =>
+        normalizeProviderId(b?.provider) === 'winget' &&
+        b?.origin !== 'suggested' &&
+        String(b?.packageId || '').trim() &&
+        !(
+          b?.origin !== 'manual' &&
+          rejected.some(
+            (r) => r.provider === 'winget' && r.packageId.toLowerCase() === String(b.packageId).trim().toLowerCase()
+          )
+        )
+    );
+    if (wingetBinding?.packageId) {
+      return String(wingetBinding.packageId).trim();
+    }
+  }
+  return '';
 }
 
 export async function searchWinget(query, opts = {}) {
@@ -318,7 +337,7 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
     // Stufe B: Nicht zugeordnete Archiv-Programme ueber 14-Tage-Cache automatisch aufloesen
     if (runAutoResolve && !signal?.aborted) {
       job?.update(5, 'Prüfe automatische Archiv-Zuordnungen...');
-      await resolveArchiveProviders({ silent: true });
+      await resolveArchiveProviders({ silent: true, signal });
     }
     if (signal?.aborted) return { success: false, canceled: true };
 
@@ -747,7 +766,15 @@ export function openVisualLinkPicker(url, knownVersion = '') {
 async function resolveDownloadUrl(item, signal, { version = '' } = {}) {
   // 1. Winget liefert immer die frischeste direkte Installer-URL + SHA256
   const resolvedWingetId = getEffectiveWingetId(item);
-  if ((item.webSourceType === 'winget' || item.packageManager === 'winget') && resolvedWingetId) {
+  const pinnedPm = normalizeProviderId(item.pinnedProvider || '');
+  const wingetAllowed = !pinnedPm || pinnedPm === 'winget';
+  if (
+    wingetAllowed &&
+    resolvedWingetId &&
+    (item.webSourceType === 'winget' ||
+      item.packageManager === 'winget' ||
+      (!item.downloadUrl && item.webSourceType !== 'github' && item.webSourceType !== 'web'))
+  ) {
     const wg = await fetchWingetInfo(resolvedWingetId, signal, version);
     if (!wg.success || !wg.downloadUrl) {
       throw new Error(wg.error || 'Winget liefert keine direkte Download-URL.');

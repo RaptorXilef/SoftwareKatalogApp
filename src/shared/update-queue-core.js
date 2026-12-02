@@ -77,6 +77,11 @@ function normalizeQueueItem(
     installMode,
     forceSilent,
     archiveSaveSpec: raw?.archiveSaveSpec || null,
+    pinnedProvider: raw?.pinnedProvider || null,
+    lockedToOriginProvider:
+      raw?.lockedToOriginProvider || raw?.activeProviderResolution?.lockedToOriginProvider || null,
+    activeProviderResolution: raw?.activeProviderResolution ? { ...raw.activeProviderResolution } : null,
+    providerBindings: Array.isArray(raw?.providerBindings) ? raw.providerBindings.map((b) => ({ ...b })) : [],
   };
 }
 
@@ -84,6 +89,8 @@ function cloneEntry(entry) {
   return {
     ...entry,
     archiveSaveSpec: entry.archiveSaveSpec ? { ...entry.archiveSaveSpec } : null,
+    activeProviderResolution: entry.activeProviderResolution ? { ...entry.activeProviderResolution } : null,
+    providerBindings: Array.isArray(entry.providerBindings) ? entry.providerBindings.map((b) => ({ ...b })) : [],
   };
 }
 
