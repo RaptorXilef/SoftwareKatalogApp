@@ -1,9 +1,9 @@
-import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { buildPersistentIconIndexKeys, createIconCacheIndex } from '../shared/icon-cache-store.js';
 import { SCHEMA_VERSIONS } from '../shared/schema-validator.js';
 import { getIconCacheDir, getUserDataFolder } from './config.js';
-import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.js';
+import { readJsonWithBackupAsync, writeJsonAtomicAsync } from './safe-json-store.js';
 
 const INSTALLED_SNAPSHOT_FILENAME = 'installed-snapshot.json';
 
@@ -11,16 +11,25 @@ function getInstalledSnapshotPath() {
   return path.join(getUserDataFolder(), INSTALLED_SNAPSHOT_FILENAME);
 }
 
+async function fileExistsAsync(filePath) {
+  try {
+    await fsp.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Speichert die auf diesem PC erkannten Programme & Updates atomar im nutzerspezifischen
- * AppData-Ordner (`%APPDATA%\SoftwareKatalog\installed-snapshot.json`).
+ * Speichert die auf diesem PC erkannten Programme & Updates asynchron und atomar
+ * im nutzerspezifischen AppData-Ordner (`%APPDATA%\SoftwareKatalog\installed-snapshot.json`).
  * @param {Array<Record<string, any>>} programs
  * @param {number} [scannedAt]
  */
-export function saveInstalledSnapshot(programs, scannedAt = Date.now()) {
+export async function saveInstalledSnapshotAsync(programs, scannedAt = Date.now()) {
   try {
     const filePath = getInstalledSnapshotPath();
-    writeJsonAtomicSync(filePath, {
+    await writeJsonAtomicAsync(filePath, {
       schemaVersion: SCHEMA_VERSIONS.installedSnapshot,
       version: 1,
       scannedAt: Number.isFinite(Number(scannedAt)) ? Number(scannedAt) : Date.now(),
@@ -34,29 +43,29 @@ export function saveInstalledSnapshot(programs, scannedAt = Date.now()) {
 }
 
 /**
- * Lädt den zuletzt auf diesem PC gespeicherten Scan-Stand für die Tabs "Installiert" & "Updates"
- * und verknüpft vorhandene lokale Icon-Cache-Dateien direkt ohne Netzwerk-/NAS-Zugriff.
+ * Laedt den zuletzt auf diesem PC gespeicherten Scan-Stand vollstaendig asynchron
+ * (ohne den Main-Event-Loop durch synchrone Datei-Checks zu blockieren).
  */
-export function loadInstalledSnapshot() {
+export async function loadInstalledSnapshotAsync() {
   try {
     const filePath = getInstalledSnapshotPath();
-    if (!fs.existsSync(filePath) && !fs.existsSync(`${filePath}.bak`)) {
-      return { success: true, hasSnapshot: false, programs: [], scannedAt: null };
-    }
-
-    const readRes = readJsonWithBackupSync(filePath, { fallback: null });
+    const readRes = await readJsonWithBackupAsync(filePath, { fallback: null });
     if (!readRes.ok || !readRes.data) {
+      if (readRes.error === 'File not found') {
+        return { success: true, hasSnapshot: false, programs: [], scannedAt: null };
+      }
       throw new Error(readRes.error || 'Snapshot konnte nicht gelesen werden.');
     }
+
     const parsed = readRes.data;
     const rawPrograms = Array.isArray(parsed?.programs) ? parsed.programs : Array.isArray(parsed) ? parsed : [];
     const iconIndex = createIconCacheIndex({ cacheDir: getIconCacheDir() });
 
-    const programs = rawPrograms
-      .filter((p) => p && typeof p === 'object' && p.id)
-      .map((prog) => {
+    const validPrograms = rawPrograms.filter((p) => p && typeof p === 'object' && p.id);
+    const programs = await Promise.all(
+      validPrograms.map(async (prog) => {
         let cachedIconPath =
-          typeof prog.cachedIconPath === 'string' && prog.cachedIconPath && fs.existsSync(prog.cachedIconPath)
+          typeof prog.cachedIconPath === 'string' && prog.cachedIconPath && (await fileExistsAsync(prog.cachedIconPath))
             ? prog.cachedIconPath
             : null;
         if (!cachedIconPath) {
@@ -73,7 +82,8 @@ export function loadInstalledSnapshot() {
           }
         }
         return { ...prog, cachedIconPath };
-      });
+      })
+    );
 
     const scannedAt = Number.isFinite(Number(parsed?.scannedAt)) ? Number(parsed.scannedAt) : null;
     return {

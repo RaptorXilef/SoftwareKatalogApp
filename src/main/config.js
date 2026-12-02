@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
 import { detectInstallKind, normalizeArch, resolveDataDir } from '../shared/app-update-logic.js';
@@ -30,7 +31,17 @@ import {
   normalizeDefaultSortModes,
   normalizeStartTab,
 } from '../shared/unified-packages.js';
-import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.js';
+import { readJsonWithBackupSync, writeJsonAtomicAsync, writeJsonAtomicSync } from './safe-json-store.js';
+
+const CONFIG_MEMORY_CACHE_TTL_MS = 1000;
+const ARCHIVE_REACHABLE_CACHE_TTL_MS = 5000;
+
+/** @type {{ path: string, data: Record<string, any>, fetchedAt: number } | null} */
+let cachedConfigFile = null;
+/** @type {{ path: string, data: Record<string, any>, fetchedAt: number } | null} */
+let cachedStateFile = null;
+/** @type {Map<string, { reachable: boolean, checkedAt: number }>} */
+const archiveReachableCache = new Map();
 
 const STATE_KEYS = [
   'lastUpdateCheck',
@@ -280,6 +291,43 @@ function shouldUseInstalledDataBackup(dataDir) {
   return path.resolve(dataDir) !== path.resolve(backupDir);
 }
 
+async function copyDirectorySafeAsync(srcDir, destDir, { overwrite = true } = {}) {
+  try {
+    await fsp.access(srcDir);
+  } catch {
+    return;
+  }
+  try {
+    await fsp.mkdir(destDir, { recursive: true });
+    const entries = await fsp.readdir(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.endsWith('.tmp') || entry.name.startsWith('.sk-write-test-')) continue;
+      const srcPath = path.join(srcDir, entry.name);
+      const destPath = path.join(destDir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'icon-cache') continue;
+        await copyDirectorySafeAsync(srcPath, destPath, { overwrite });
+      } else if (entry.isFile()) {
+        if (!overwrite) {
+          try {
+            await fsp.access(destPath);
+            continue;
+          } catch {
+            // Zieldatei existiert nicht -> kopieren
+          }
+        }
+        try {
+          await fsp.copyFile(srcPath, destPath);
+        } catch {
+          // Einzelne gesperrte Datei nicht fatal machen
+        }
+      }
+    }
+  } catch {
+    // Backup-Fehler nicht fatal
+  }
+}
+
 /**
  * Spiegelt Einstellungen und zentrale data/-Dateien der installierten App automatisch
  * in %APPDATA%\SoftwareKatalog\data-backup, damit eine Neuinstallation sie wiederherstellen kann.
@@ -289,30 +337,29 @@ function shouldUseInstalledDataBackup(dataDir) {
 function syncInstalledDataBackup(dataDir, { configJson = null } = {}) {
   if (!shouldUseInstalledDataBackup(dataDir)) return;
   const backupDir = getUserDataBackupFolder();
-  try {
-    if (!fs.existsSync(backupDir)) {
-      fs.mkdirSync(backupDir, { recursive: true });
-    }
-    if (typeof configJson === 'string') {
-      fs.writeFileSync(path.join(backupDir, 'config.json'), configJson, 'utf-8');
-    }
-    for (const fileName of DATA_BACKUP_FILES) {
-      if (fileName === 'config.json' && typeof configJson === 'string') continue;
-      const srcPath = path.join(dataDir, fileName);
-      if (!fs.existsSync(srcPath)) continue;
-      try {
-        fs.copyFileSync(srcPath, path.join(backupDir, fileName));
-      } catch {
-        // Ignorieren
+  void (async () => {
+    try {
+      await fsp.mkdir(backupDir, { recursive: true });
+      if (typeof configJson === 'string') {
+        await fsp.writeFile(path.join(backupDir, 'config.json'), configJson, 'utf-8');
       }
+      for (const fileName of DATA_BACKUP_FILES) {
+        if (fileName === 'config.json' && typeof configJson === 'string') continue;
+        const srcPath = path.join(dataDir, fileName);
+        try {
+          await fsp.access(srcPath);
+          await fsp.copyFile(srcPath, path.join(backupDir, fileName));
+        } catch {
+          // Ignorieren
+        }
+      }
+      await copyDirectorySafeAsync(path.join(dataDir, 'locales'), path.join(backupDir, 'locales'), {
+        overwrite: true,
+      });
+    } catch {
+      // Backup-Fehler nicht fatal machen
     }
-    const localesSrc = path.join(dataDir, 'locales');
-    if (fs.existsSync(localesSrc)) {
-      copyDirectorySafe(localesSrc, path.join(backupDir, 'locales'), { overwrite: true });
-    }
-  } catch {
-    // Backup-Fehler nicht fatal machen
-  }
+  })();
 }
 
 /**
@@ -366,21 +413,33 @@ export function migrateUserFileFromLegacy(fileName, legacyDirs = []) {
  * @param {string} absPath
  * @returns {boolean}
  */
-function isArchiveRootReachable(absPath) {
+function isArchiveRootReachable(absPath, { useCache = false } = {}) {
   if (!absPath) return false;
-  try {
-    return fs.existsSync(absPath) && fs.statSync(absPath).isDirectory();
-  } catch {
-    return false;
+  const key = path.resolve(absPath).toLowerCase();
+  const now = Date.now();
+  if (useCache) {
+    const cached = archiveReachableCache.get(key);
+    if (cached && now - cached.checkedAt < ARCHIVE_REACHABLE_CACHE_TTL_MS) {
+      return cached.reachable;
+    }
   }
+  let reachable = false;
+  try {
+    reachable = fs.existsSync(absPath) && fs.statSync(absPath).isDirectory();
+  } catch {
+    reachable = false;
+  }
+  archiveReachableCache.set(key, { reachable, checkedAt: now });
+  return reachable;
 }
 
 /**
  * Ermittelt Live-Status (absoluter Pfad, Label, Online) zu einem rohen Archiv-Pfad.
  * @param {string} rawPath
  * @param {number} [index]
+ * @param {{ useCache?: boolean }} [options]
  */
-export function inspectArchiveRootPath(rawPath, index = 0) {
+export function inspectArchiveRootPath(rawPath, index = 0, { useCache = false } = {}) {
   const appFolder = getAppFolder();
   const cleanRaw = String(rawPath || '').trim();
   const absPath = cleanRaw
@@ -393,7 +452,7 @@ export function inspectArchiveRootPath(rawPath, index = 0) {
     absPath,
     index,
     label: getArchiveRootLabel(cleanRaw, index),
-    online: isArchiveRootReachable(absPath),
+    online: isArchiveRootReachable(absPath, { useCache }),
   };
 }
 
@@ -447,7 +506,15 @@ export function getConfig() {
   const config = { ...DEFAULT_CONFIG };
   const state = { ...DEFAULT_STATE };
 
-  if (fs.existsSync(configPath) || fs.existsSync(`${configPath}.bak`)) {
+  const now = Date.now();
+  if (
+    cachedConfigFile &&
+    cachedConfigFile.path === configPath &&
+    now - cachedConfigFile.fetchedAt < CONFIG_MEMORY_CACHE_TTL_MS
+  ) {
+    Object.assign(rawConfig, cachedConfigFile.data);
+    Object.assign(config, cachedConfigFile.data);
+  } else if (fs.existsSync(configPath) || fs.existsSync(`${configPath}.bak`)) {
     const readRes = readJsonWithBackupSync(configPath, {
       fallback: { schemaVersion: SCHEMA_VERSIONS.config, ...DEFAULT_CONFIG },
       validator: (parsed) => validateConfigJson(parsed, DEFAULT_CONFIG),
@@ -456,6 +523,7 @@ export function getConfig() {
       },
     });
     if (readRes.ok && readRes.data) {
+      cachedConfigFile = { path: configPath, data: { ...readRes.data }, fetchedAt: now };
       Object.assign(rawConfig, readRes.data);
       Object.assign(config, readRes.data);
     } else if (readRes.error) {
@@ -465,13 +533,20 @@ export function getConfig() {
     try {
       const initialConfig = { schemaVersion: SCHEMA_VERSIONS.config, ...config };
       const serialized = writeJsonAtomicSync(configPath, initialConfig, { createBackup: false });
+      cachedConfigFile = { path: configPath, data: { ...initialConfig }, fetchedAt: now };
       syncInstalledDataBackup(dataDir, { configJson: serialized });
     } catch (e) {
       console.error('Fehler beim Erstellen der data/config.json:', e);
     }
   }
 
-  if (fs.existsSync(statePath) || fs.existsSync(`${statePath}.bak`)) {
+  if (
+    cachedStateFile &&
+    cachedStateFile.path === statePath &&
+    now - cachedStateFile.fetchedAt < CONFIG_MEMORY_CACHE_TTL_MS
+  ) {
+    Object.assign(state, cachedStateFile.data);
+  } else if (fs.existsSync(statePath) || fs.existsSync(`${statePath}.bak`)) {
     const stateRes = readJsonWithBackupSync(statePath, {
       fallback: { schemaVersion: SCHEMA_VERSIONS.state, ...DEFAULT_STATE },
       validator: (parsed) => validateStateJson(parsed, DEFAULT_STATE),
@@ -480,6 +555,7 @@ export function getConfig() {
       },
     });
     if (stateRes.ok && stateRes.data) {
+      cachedStateFile = { path: statePath, data: { ...stateRes.data }, fetchedAt: now };
       Object.assign(state, stateRes.data);
     } else if (stateRes.error) {
       console.error('Fehler beim Lesen der state.json:', stateRes.error);
@@ -489,10 +565,12 @@ export function getConfig() {
   // Multi-Root Migration & Prioritätsnormalisierung (targetPath bleibt Alias auf archivePaths[0])
   const archivePaths = normalizeArchivePaths(rawConfig.archivePaths || rawConfig.targetPath ? rawConfig : config);
   const targetPath = archivePaths[0];
-  const archiveRootsStatus = archivePaths.map((rawP, idx) => inspectArchiveRootPath(rawP, idx));
+  const archiveRootsStatus = archivePaths.map((rawP, idx) => inspectArchiveRootPath(rawP, idx, { useCache: true }));
   const absArchivePaths = archiveRootsStatus.map((r) => r.absPath);
   const primaryAbsTargetPath = absArchivePaths[0];
-  const absTargetPath = resolvePrimaryReachableRoot(absArchivePaths, isArchiveRootReachable) || primaryAbsTargetPath;
+  const absTargetPath =
+    resolvePrimaryReachableRoot(absArchivePaths, (p) => isArchiveRootReachable(p, { useCache: true })) ||
+    primaryAbsTargetPath;
 
   // jsonPath liegt standardmäßig im data/-Ordner
   const absJsonPath = path.isAbsolute(config.jsonPath) ? config.jsonPath : path.resolve(dataDir, config.jsonPath);
@@ -557,7 +635,7 @@ export function getConfig() {
   };
 }
 
-export function saveConfig(newSettings) {
+function prepareConfigWritePayload(newSettings) {
   const dataDir = getDataFolder();
   const configPath = path.join(dataDir, 'config.json');
   const statePath = path.join(getUserDataFolder(), 'state.json');
@@ -637,8 +715,39 @@ export function saveConfig(newSettings) {
     }
   }
 
+  return { dataDir, configPath, statePath, newConfig, newState };
+}
+
+export function saveConfig(newSettings) {
+  const { dataDir, configPath, statePath, newConfig, newState } = prepareConfigWritePayload(newSettings);
+  const now = Date.now();
   const serializedConfig = writeJsonAtomicSync(configPath, newConfig);
   writeJsonAtomicSync(statePath, newState);
+  cachedConfigFile = { path: configPath, data: { ...newConfig }, fetchedAt: now };
+  cachedStateFile = { path: statePath, data: { ...newState }, fetchedAt: now };
+  if (newSettings?.archivePaths !== undefined || newSettings?.targetPath !== undefined) {
+    archiveReachableCache.clear();
+  }
+  syncInstalledDataBackup(dataDir, { configJson: serializedConfig });
+}
+
+/**
+ * Nicht-blockierende asynchrone Variante von `saveConfig` fuer Scans, Hintergrund-Jobs und IPC-Handler.
+ * @param {Record<string, any>} newSettings
+ */
+export async function saveConfigAsync(newSettings) {
+  const { dataDir, configPath, statePath, newConfig, newState } = prepareConfigWritePayload(newSettings);
+  const now = Date.now();
+  // In-Memory-Cache sofort aktualisieren, damit parallele Leser den neuen Stand sehen
+  cachedConfigFile = { path: configPath, data: { ...newConfig }, fetchedAt: now };
+  cachedStateFile = { path: statePath, data: { ...newState }, fetchedAt: now };
+  if (newSettings?.archivePaths !== undefined || newSettings?.targetPath !== undefined) {
+    archiveReachableCache.clear();
+  }
+  const [serializedConfig] = await Promise.all([
+    writeJsonAtomicAsync(configPath, newConfig),
+    writeJsonAtomicAsync(statePath, newState),
+  ]);
   syncInstalledDataBackup(dataDir, { configJson: serializedConfig });
 }
 

@@ -52,7 +52,7 @@ describe('logger-core & diagnostics', () => {
     assert.equal(obj.nested.ok, 'visible');
   });
 
-  it('rotiert Log-Dateien als Ringpuffer und liest juengste Eintraege mit jobId chronologisch', () => {
+  it('rotiert Log-Dateien als Ringpuffer und liest juengste Eintraege mit jobId chronologisch', async () => {
     const dir = makeTempDir();
     const logger = createRotatingLogger({
       logDir: dir,
@@ -66,6 +66,7 @@ describe('logger-core & diagnostics', () => {
         jobId: `job-${i}`,
       });
     }
+    await logger.flush();
 
     const files = fs.readdirSync(dir);
     assert.ok(files.includes('app.log'));

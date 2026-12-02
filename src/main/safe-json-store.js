@@ -18,17 +18,6 @@ function isRetryableRenameError(err) {
 }
 
 /**
- * Kurze synchrone Pause (max. wenige Millisekunden) fuer Windows-Antivirus-/SMB-Locks beim Rename.
- * @param {number} ms
- */
-function sleepSync(ms) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    // busy-wait nur fuer 10-30ms Retry-Fenster bei EPERM/EBUSY
-  }
-}
-
-/**
  * @param {number} ms
  * @returns {Promise<void>}
  */
@@ -37,10 +26,24 @@ function sleepAsync(ms) {
 }
 
 /**
- * Schreibt ein JSON-Objekt atomar (synchron):
- * 1. Temp-Datei schreiben + fsync auf Festplatte/SMB flushen
- * 2. Bestehende Zieldatei als `.bak` sichern
- * 3. Temp-Datei atomar per rename ueber die Zieldatei schieben (inkl. Windows-Retry)
+ * Prueft asynchron ohne Event-Loop-Blockade, ob eine Datei existiert.
+ * @param {string} filePath
+ * @returns {Promise<boolean>}
+ */
+async function fileExistsAsync(filePath) {
+  try {
+    await fsp.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Schreibt ein JSON-Objekt atomar (synchron - AUSSCHLIESSLICH fuer Startup-/Shutdown-Ausnahmen
+ * und einfache synchrone Legacy-Aufrufer; fuer IPC-Handler, Scans und Schleifen immer
+ * `writeJsonAtomicAsync` verwenden!).
+ * Kein Busy-Wait: bei EPERM/EBUSY erfolgt ein direkter Fallback-Copy statt CPU-Spinning.
  * @param {string} filePath
  * @param {unknown} data
  * @param {{ createBackup?: boolean, indent?: number }} [options]
@@ -72,26 +75,14 @@ export function writeJsonAtomicSync(filePath, data, { createBackup = true, inden
       }
     }
 
-    let renamed = false;
-    let lastRenameErr = null;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        fs.renameSync(tmpPath, filePath);
-        renamed = true;
-        break;
-      } catch (err) {
-        lastRenameErr = err;
-        if (!isRetryableRenameError(err) || attempt === 3) break;
-        sleepSync(15 * (attempt + 1));
-      }
-    }
-
-    if (!renamed) {
-      // Fallback fuer restriktive SMB-Shares, die rename ueber existierende Dateien verweigern
-      try {
+    try {
+      fs.renameSync(tmpPath, filePath);
+    } catch (renameErr) {
+      if (isRetryableRenameError(renameErr)) {
+        // Kein synchrones Busy-Wait auf dem Event-Loop -> direkter Copy-Fallback
         fs.copyFileSync(tmpPath, filePath);
-      } catch {
-        throw lastRenameErr;
+      } else {
+        throw renameErr;
       }
     }
 
@@ -115,13 +106,25 @@ export function writeJsonAtomicSync(filePath, data, { createBackup = true, inden
 }
 
 /**
- * Asynchrone Variante von `writeJsonAtomicSync` (fuer scanner.mjs und asynchrone Services).
+ * Vollstaendig asynchrone, nicht-blockierende Variante fuer IPC-Handler, Scans, Snapshots und Schleifen:
+ * 1. Temp-Datei asynchron schreiben + `fileHandle.sync()` auf Platte/SMB flushen
+ * 2. Bestehende Zieldatei asynchron als `.bak` sichern
+ * 3. Temp-Datei atomar per `rename` ueber die Zieldatei schieben (mit nicht-blockierendem `setTimeout`-Backoff)
  * @param {string} filePath
  * @param {unknown} data
- * @param {{ createBackup?: boolean, indent?: number }} [options]
+ * @param {{
+ *   createBackup?: boolean,
+ *   indent?: number,
+ *   renameFn?: typeof fsp.rename,
+ *   retryBaseMs?: number,
+ * }} [options]
  * @returns {Promise<string>}
  */
-export async function writeJsonAtomicAsync(filePath, data, { createBackup = true, indent = 2 } = {}) {
+export async function writeJsonAtomicAsync(
+  filePath,
+  data,
+  { createBackup = true, indent = 2, renameFn = fsp.rename, retryBaseMs = 20 } = {}
+) {
   const dir = path.dirname(filePath);
   await fsp.mkdir(dir, { recursive: true });
 
@@ -137,7 +140,7 @@ export async function writeJsonAtomicAsync(filePath, data, { createBackup = true
     await fh.close();
     fh = null;
 
-    if (createBackup && fs.existsSync(filePath)) {
+    if (createBackup && (await fileExistsAsync(filePath))) {
       try {
         await fsp.copyFile(filePath, bakPath);
       } catch {
@@ -149,13 +152,13 @@ export async function writeJsonAtomicAsync(filePath, data, { createBackup = true
     let lastRenameErr = null;
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
-        await fsp.rename(tmpPath, filePath);
+        await renameFn(tmpPath, filePath);
         renamed = true;
         break;
       } catch (err) {
         lastRenameErr = err;
         if (!isRetryableRenameError(err) || attempt === 3) break;
-        await sleepAsync(20 * (attempt + 1));
+        await sleepAsync(retryBaseMs * (attempt + 1));
       }
     }
 
@@ -177,7 +180,7 @@ export async function writeJsonAtomicAsync(filePath, data, { createBackup = true
       }
     }
     try {
-      if (fs.existsSync(tmpPath)) {
+      if (await fileExistsAsync(tmpPath)) {
         await fsp.unlink(tmpPath);
       }
     } catch {
@@ -203,7 +206,7 @@ function parseAndValidate(rawText, validator) {
 }
 
 /**
- * Liest eine JSON-Datei mit automatischem `.bak`-Fallback bei fehlender oder korrupter Hauptdatei.
+ * Liest eine JSON-Datei synchron mit `.bak`-Fallback (nur fuer Startup/synchrone Legacy-Aufrufer).
  * @param {string} filePath
  * @param {{
  *   fallback?: any,
@@ -276,7 +279,8 @@ export function readJsonWithBackupSync(filePath, { fallback = null, validator = 
 }
 
 /**
- * Asynchrone Variante von `readJsonWithBackupSync`.
+ * Vollstaendig asynchrone, nicht-blockierende Variante von `readJsonWithBackupSync`
+ * (keine synchronen `fs.existsSync`-/`fs.readFileSync`-Aufrufe).
  * @param {string} filePath
  * @param {{
  *   fallback?: any,
@@ -288,7 +292,7 @@ export async function readJsonWithBackupAsync(filePath, { fallback = null, valid
   const bakPath = getBackupPath(filePath);
   let primaryError = null;
 
-  if (fs.existsSync(filePath)) {
+  if (await fileExistsAsync(filePath)) {
     try {
       const rawText = await fsp.readFile(filePath, 'utf-8');
       const checked = parseAndValidate(rawText, validator);
@@ -310,7 +314,7 @@ export async function readJsonWithBackupAsync(filePath, { fallback = null, valid
     }
   }
 
-  if (fs.existsSync(bakPath)) {
+  if (await fileExistsAsync(bakPath)) {
     try {
       const bakText = await fsp.readFile(bakPath, 'utf-8');
       const checked = parseAndValidate(bakText, validator);

@@ -198,12 +198,22 @@ function renderActiveView() {
   }
 }
 
-async function runInstalledScan({ silent = false, online = true } = {}) {
+let scanProgressRafId = 0;
+
+function scheduleRenderScanProgressBanner() {
+  if (scanProgressRafId) return;
+  scanProgressRafId = window.requestAnimationFrame(() => {
+    scanProgressRafId = 0;
+    renderScanProgressBanner();
+  });
+}
+
+async function runInstalledScan({ silent = false, online = true, skipReload = false } = {}) {
   state.isScanningInstalled = true;
   if (online) {
     state.lastScanFailedProviders = [];
   }
-  renderScanProgressBanner();
+  scheduleRenderScanProgressBanner();
   if (!state.hasScannedInstalled && (state.activeTab === 'updates' || state.activeTab === 'installed')) {
     renderCatalogGrid();
   }
@@ -216,9 +226,13 @@ async function runInstalledScan({ silent = false, online = true } = {}) {
         state.lastScanFailedProviders = Array.isArray(res.failedProviders) ? res.failedProviders : [];
       }
       setInstalledApps(res.programs);
-      await refreshCatalogData();
-      renderTagChips();
-      renderActiveView();
+      if (!skipReload) {
+        await refreshCatalogData();
+        renderTagChips();
+        renderActiveView();
+      } else {
+        scheduleRenderScanProgressBanner();
+      }
       return res;
     }
 
@@ -227,7 +241,11 @@ async function runInstalledScan({ silent = false, online = true } = {}) {
     if (!silent && res?.error && !res.canceled) {
       showToast(t('toasts.pcScanFailed', { error: res.error }), { type: 'error', duration: 6000 });
     }
-    renderActiveView();
+    if (!skipReload) {
+      renderActiveView();
+    } else {
+      scheduleRenderScanProgressBanner();
+    }
     return res;
   } catch (err) {
     state.isScanningInstalled = false;
@@ -235,7 +253,11 @@ async function runInstalledScan({ silent = false, online = true } = {}) {
     if (!silent) {
       showToast(t('toasts.pcScanFailed', { error: err.message }), { type: 'error', duration: 6000 });
     }
-    renderActiveView();
+    if (!skipReload) {
+      renderActiveView();
+    } else {
+      scheduleRenderScanProgressBanner();
+    }
     return { success: false, error: err.message };
   }
 }
@@ -1340,7 +1362,7 @@ async function bootstrap() {
         const { archiveRes, pcRes, webRes } = await executeScanMode(SCAN_MODES.ALL, {
           ensureProvidersChecked: () => ensureProviderAvailabilityChecked(),
           runArchiveScan: (m) => window.electronAPI.runScan(m),
-          scanInstalled: (opts) => runInstalledScan(opts),
+          scanInstalled: (opts) => runInstalledScan({ ...opts, skipReload: true }),
           scanLocalVersions: (opts) => window.electronAPI.scanLocalVersions(opts),
           checkWebVersions: (opts) => window.electronAPI.checkWebVersions(opts),
           reloadUI: () => reloadUI(),
@@ -1447,7 +1469,7 @@ async function bootstrap() {
     onCheckLocal: async () => {
       const { pcRes, localRes } = await executeScanMode(SCAN_MODES.PC_ONLY, {
         ensureProvidersChecked: () => ensureProviderAvailabilityChecked(),
-        scanInstalled: (opts) => runInstalledScan(opts),
+        scanInstalled: (opts) => runInstalledScan({ ...opts, skipReload: true }),
         scanLocalVersions: (opts) => window.electronAPI.scanLocalVersions(opts),
         reloadUI: () => reloadUI(),
       });
@@ -1597,7 +1619,7 @@ async function bootstrap() {
     if (typeof window.electronAPI?.onInstalledScanProgress === 'function') {
       window.electronAPI.onInstalledScanProgress((progress) => {
         state.installedScanProgress = progress?.active ? progress : null;
-        renderScanProgressBanner();
+        scheduleRenderScanProgressBanner();
       });
     }
 

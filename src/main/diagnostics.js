@@ -3,7 +3,7 @@ import os from 'node:os';
 import { app, dialog, shell } from 'electron';
 import { getConfig } from './config.js';
 import { getJobsSnapshot } from './jobs.js';
-import { appLog, getLogDir, readRecentLogEntries } from './logger.js';
+import { appLog, flushAppLogs, getLogDir, readRecentLogEntries } from './logger.js';
 import { buildDiagnosticBundlePayload } from './logger-core.js';
 import { getProviderCircuitStates, listProvidersInfo } from './providers/registry.js';
 import { writeJsonAtomicSync } from './safe-json-store.js';
@@ -25,6 +25,7 @@ export async function exportDiagnosticBundle() {
   }
 
   try {
+    await flushAppLogs();
     const cfg = getConfig();
     const providerInfo = listProvidersInfo();
     const payload = buildDiagnosticBundlePayload({

@@ -758,9 +758,7 @@ function setsIntersect(setA, setB) {
   return false;
 }
 
-function arePublishersCompatible(pubA, pubB) {
-  const normA = normalizePublisherForMatch(pubA);
-  const normB = normalizePublisherForMatch(pubB);
+function areNormalizedPublishersCompatible(normA, normB) {
   if (!normA || !normB) return true;
   if (normA === normB) return true;
   if (normA.includes(normB) || normB.includes(normA)) return true;
@@ -769,14 +767,30 @@ function arePublishersCompatible(pubA, pubB) {
   return tokB.some((t) => t.length >= 3 && tokA.has(t));
 }
 
-function canClusterMerge(cluster, candidate, { strictOriginLock }) {
-  const candPm = normalizeProviderId(candidate.packageManager);
-  const candIsIsolated = isIsolatedProvider(candPm);
+function arePublishersCompatible(pubA, pubB) {
+  return areNormalizedPublishersCompatible(normalizePublisherForMatch(pubA), normalizePublisherForMatch(pubB));
+}
+
+function canClusterMergePrepared(cluster, cand, { strictOriginLock }) {
+  const {
+    pm: candPm,
+    isIsolated: candIsIsolated,
+    signals: candSignals,
+    normName: candNormName,
+    normPublisher: candNormPub,
+    raw: candidate,
+  } = cand;
 
   // Isolierte Oekosysteme (Scoop, MS Store, npm, pip, cargo, ...) niemals mit anderen Oekosystemen verschmelzen
   if (strictOriginLock) {
     if (candIsIsolated && cluster.providers.size > 0) {
-      const hasOtherProvider = [...cluster.providers].some((p) => p !== candPm);
+      let hasOtherProvider = false;
+      for (const p of cluster.providers) {
+        if (p !== candPm) {
+          hasOtherProvider = true;
+          break;
+        }
+      }
       if (hasOtherProvider) return false;
     }
     if (!candIsIsolated && cluster.hasIsolatedProvider) {
@@ -789,8 +803,6 @@ function canClusterMerge(cluster, candidate, { strictOriginLock }) {
     return false;
   }
 
-  const candSignals = getProgramHardSignals(candidate);
-
   // Harte Signale: ProductCode, UpgradeCode, PackageFamilyName, ArchiveItemId, Installationsordner
   if (candSignals.archiveItemId && cluster.signals.archiveItemId === candSignals.archiveItemId) return true;
   if (setsIntersect(cluster.signals.productCodes, candSignals.productCodes)) return true;
@@ -799,12 +811,11 @@ function canClusterMerge(cluster, candidate, { strictOriginLock }) {
   if (setsIntersect(cluster.signals.installDirs, candSignals.installDirs)) return true;
 
   // Weiche Signale: normalisierter Produktname + kompatibler Publisher
-  const candNormName = normalizeProductNameForMatch(candidate.name);
   if (!candNormName || candNormName.length < 3 || candNormName !== cluster.normName) {
     return false;
   }
 
-  if (!arePublishersCompatible(cluster.publisher, candidate.publisher)) {
+  if (!areNormalizedPublishersCompatible(cluster.normPublisher, candNormPub)) {
     return false;
   }
 
@@ -818,6 +829,7 @@ function canClusterMerge(cluster, candidate, { strictOriginLock }) {
 
 /**
  * Clustert und dedupliziert installierte Programme aus Registry und allen aktiven Providern.
+ * Nutzt O(1)-Index-Maps ueber harte Signale und vorab normalisierte Produktnamen (statt O(N^2)-Scans).
  * Jedes resultierende logische Programm enthaelt alle zugehoerigen Quellen in `providerBindings[]`
  * und den gemaess Prioritaet/Strategie/strictOriginLock aufgeloesten aktiven Update-Provider.
  *
@@ -842,20 +854,99 @@ export function clusterInstalledPackages(
 ) {
   const strictLock = normalizeStrictOriginLock(strictOriginLock);
   const priority = normalizeProviderPriority(providerPriority, enabledProviders);
+  const priorityRankMap = new Map(priority.map((p, idx) => [p, idx]));
+  const getRank = (pm) => (pm && priorityRankMap.has(pm) ? priorityRankMap.get(pm) : Number.MAX_SAFE_INTEGER);
+
   const clusters = [];
+  /** @type {Map<string, any[]>} */
+  const byArchiveId = new Map();
+  /** @type {Map<string, any[]>} */
+  const byProductCode = new Map();
+  /** @type {Map<string, any[]>} */
+  const byUpgradeCode = new Map();
+  /** @type {Map<string, any[]>} */
+  const byAppxFamily = new Map();
+  /** @type {Map<string, any[]>} */
+  const byInstallDir = new Map();
+  /** @type {Map<string, any[]>} */
+  const byNormName = new Map();
+
+  const indexPush = (map, key, cluster) => {
+    if (!key) return;
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = [];
+      map.set(key, bucket);
+    }
+    if (!bucket.includes(cluster)) {
+      bucket.push(cluster);
+    }
+  };
+
+  const indexClusterSignals = (cluster, sig, normName) => {
+    if (sig.archiveItemId) indexPush(byArchiveId, sig.archiveItemId, cluster);
+    for (const v of sig.productCodes) indexPush(byProductCode, v, cluster);
+    for (const v of sig.upgradeCodes) indexPush(byUpgradeCode, v, cluster);
+    for (const v of sig.appxFamilies) indexPush(byAppxFamily, v, cluster);
+    for (const v of sig.installDirs) indexPush(byInstallDir, v, cluster);
+    if (normName && normName.length >= 3) indexPush(byNormName, normName, cluster);
+  };
 
   for (const prog of Array.isArray(programs) ? programs : []) {
     if (!prog || typeof prog !== 'object') continue;
     const normPm = normalizeProviderId(prog.packageManager);
-    const matchedCluster = clusters.find((cl) => canClusterMerge(cl, prog, { strictOriginLock: strictLock }));
+    const sig = getProgramHardSignals(prog);
+    const candNormName = normalizeProductNameForMatch(prog.name || '');
+    const candNormPub = normalizePublisherForMatch(prog.publisher || '');
+    const prepared = {
+      raw: prog,
+      pm: normPm,
+      isIsolated: Boolean(normPm && isIsolatedProvider(normPm)),
+      signals: sig,
+      normName: candNormName,
+      normPublisher: candNormPub,
+    };
+
+    // Nur relevante Kandidaten-Cluster aus den O(1)-Indizes in Einfuegereihenfolge pruefen
+    /** @type {Set<any>} */
+    const candidateClusters = new Set();
+    const collectFrom = (map, key) => {
+      if (!key) return;
+      const list = map.get(key);
+      if (list) {
+        for (const cl of list) candidateClusters.add(cl);
+      }
+    };
+
+    if (sig.archiveItemId) collectFrom(byArchiveId, sig.archiveItemId);
+    for (const v of sig.productCodes) collectFrom(byProductCode, v);
+    for (const v of sig.upgradeCodes) collectFrom(byUpgradeCode, v);
+    for (const v of sig.appxFamilies) collectFrom(byAppxFamily, v);
+    for (const v of sig.installDirs) collectFrom(byInstallDir, v);
+    if (candNormName.length >= 3) collectFrom(byNormName, candNormName);
+
+    let matchedCluster = null;
+    if (candidateClusters.size === 1) {
+      const only = candidateClusters.values().next().value;
+      if (canClusterMergePrepared(only, prepared, { strictOriginLock: strictLock })) {
+        matchedCluster = only;
+      }
+    } else if (candidateClusters.size > 1) {
+      const ordered = [...candidateClusters].sort((a, b) => a.order - b.order);
+      for (const cl of ordered) {
+        if (canClusterMergePrepared(cl, prepared, { strictOriginLock: strictLock })) {
+          matchedCluster = cl;
+          break;
+        }
+      }
+    }
 
     if (matchedCluster) {
       matchedCluster.members.push(prog);
       if (normPm) {
         matchedCluster.providers.add(normPm);
-        if (isIsolatedProvider(normPm)) matchedCluster.hasIsolatedProvider = true;
+        if (prepared.isIsolated) matchedCluster.hasIsolatedProvider = true;
       }
-      const sig = getProgramHardSignals(prog);
       for (const v of sig.productCodes) matchedCluster.signals.productCodes.add(v);
       for (const v of sig.upgradeCodes) matchedCluster.signals.upgradeCodes.add(v);
       for (const v of sig.appxFamilies) matchedCluster.signals.appxFamilies.add(v);
@@ -863,24 +954,32 @@ export function clusterInstalledPackages(
       if (!matchedCluster.signals.archiveItemId && sig.archiveItemId) {
         matchedCluster.signals.archiveItemId = sig.archiveItemId;
       }
-      if (!matchedCluster.publisher && prog.publisher) matchedCluster.publisher = prog.publisher;
+      if (!matchedCluster.publisher && prog.publisher) {
+        matchedCluster.publisher = prog.publisher;
+        matchedCluster.normPublisher = candNormPub;
+      }
+      indexClusterSignals(matchedCluster, sig, '');
     } else {
       const providers = new Set();
       if (normPm) providers.add(normPm);
-      clusters.push({
+      const newCluster = {
+        order: clusters.length,
         primaryName: prog.name || prog.packageId || '',
-        normName: normalizeProductNameForMatch(prog.name || ''),
+        normName: candNormName,
         publisher: prog.publisher || '',
+        normPublisher: candNormPub,
         providers,
-        hasIsolatedProvider: Boolean(normPm && isIsolatedProvider(normPm)),
-        signals: getProgramHardSignals(prog),
+        hasIsolatedProvider: prepared.isIsolated,
+        signals: sig,
         members: [prog],
-      });
+      };
+      clusters.push(newCluster);
+      indexClusterSignals(newCluster, sig, candNormName);
     }
   }
 
+  const now = Date.now();
   return clusters.map((cluster) => {
-    const now = Date.now();
     const collectedBindings = [];
 
     for (const member of cluster.members) {
@@ -908,8 +1007,8 @@ export function clusterInstalledPackages(
     const sortedMembers = [...cluster.members].sort((a, b) => {
       const pmA = normalizeProviderId(a.packageManager);
       const pmB = normalizeProviderId(b.packageManager);
-      const rankA = pmA ? getPriorityRank(pmA, priority) : Number.MAX_SAFE_INTEGER;
-      const rankB = pmB ? getPriorityRank(pmB, priority) : Number.MAX_SAFE_INTEGER;
+      const rankA = getRank(pmA);
+      const rankB = getRank(pmB);
       if (Boolean(a.inArchive) !== Boolean(b.inArchive)) return a.inArchive ? -1 : 1;
       if (rankA !== rankB) return rankA - rankB;
       return 0;

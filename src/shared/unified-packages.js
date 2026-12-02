@@ -240,42 +240,122 @@ function pickHigherWebVersion(archiveWebVer, pcAvailableVer) {
   return cmp > 0 ? pVer : aVer;
 }
 
-function findMatchingPcApp(item, itemPaths, installedApps, usedIndices, pcByKey) {
-  // 1. Explizite archiveItemId
+function buildPcAppIndex(installedApps) {
+  /** @type {Map<string, number[]>} */
+  const byArchiveId = new Map();
+  /** @type {Map<string, number>} */
+  const byKey = new Map();
+  /** @type {Map<string, number[]>} */
+  const byFile = new Map();
+  /** @type {Map<string, number[]>} */
+  const byName = new Map();
+  /** @type {Array<{ files: Set<string>, dirs: Set<string> }>} */
+  const pathsByIdx = new Array(installedApps.length);
+  /** @type {number[]} */
+  const indicesWithDirs = [];
+
+  const pushIdx = (map, key, idx) => {
+    if (!key) return;
+    let arr = map.get(key);
+    if (!arr) {
+      arr = [];
+      map.set(key, arr);
+    }
+    arr.push(idx);
+  };
+
   for (let i = 0; i < installedApps.length; i++) {
-    if (usedIndices.has(i)) continue;
-    if (installedApps[i].archiveItemId === item.id) return i;
+    const pcApp = installedApps[i];
+    if (!pcApp || typeof pcApp !== 'object') {
+      pathsByIdx[i] = { files: new Set(), dirs: new Set() };
+      continue;
+    }
+
+    if (pcApp.archiveItemId) {
+      pushIdx(byArchiveId, pcApp.archiveItemId, i);
+    }
+
+    const key = getPcPackageKey(pcApp);
+    if (key && !byKey.has(key)) {
+      byKey.set(key, i);
+    }
+    if (Array.isArray(pcApp.providerBindings)) {
+      for (const b of pcApp.providerBindings) {
+        const bKey =
+          b?.provider && b?.packageId ? `${normalizeProviderId(b.provider)}:${String(b.packageId).toLowerCase()}` : '';
+        if (bKey && !byKey.has(bKey)) {
+          byKey.set(bKey, i);
+        }
+      }
+    }
+
+    const pcPaths = collectPcAppPaths(pcApp);
+    pathsByIdx[i] = pcPaths;
+    for (const file of pcPaths.files) {
+      pushIdx(byFile, file, i);
+    }
+    if (pcPaths.dirs.size > 0) {
+      indicesWithDirs.push(i);
+    }
+
+    const pcFull = normalizeText(pcApp.name);
+    const pcBase = normalizeText(stripVersionSuffix(pcApp.name));
+    if (pcBase) pushIdx(byName, pcBase, i);
+    if (pcFull && pcFull !== pcBase) pushIdx(byName, pcFull, i);
   }
 
-  // 2. packageId / wingetId
+  return { byArchiveId, byKey, byFile, byName, pathsByIdx, indicesWithDirs };
+}
+
+function findMatchingPcApp(item, itemPaths, installedApps, usedIndices, pcIndex) {
+  // 1. Explizite archiveItemId (O(1))
+  const byArch = item.id ? pcIndex.byArchiveId.get(item.id) : null;
+  if (byArch) {
+    for (const idx of byArch) {
+      if (!usedIndices.has(idx)) return idx;
+    }
+  }
+
+  // 2. packageId / wingetId (O(1))
   const itemKey = getArchivePackageKey(item);
-  if (itemKey && pcByKey.has(itemKey)) {
-    const idx = pcByKey.get(itemKey);
+  if (itemKey && pcIndex.byKey.has(itemKey)) {
+    const idx = pcIndex.byKey.get(itemKey);
     if (!usedIndices.has(idx)) return idx;
   }
 
-  // 3. Installationspfad
-  if (itemPaths.files.size > 0 || itemPaths.dirs.size > 0) {
-    for (let i = 0; i < installedApps.length; i++) {
-      if (usedIndices.has(i)) continue;
-      const pcPaths = collectPcAppPaths(installedApps[i]);
-      if (pathsMatch(itemPaths, pcPaths)) return i;
+  // 3. Installationspfad (exakte Datei O(1), Verzeichnis-Praefix nur ueber vor-normalisierte dirs)
+  if (itemPaths.files.size > 0) {
+    for (const file of itemPaths.files) {
+      const candidates = pcIndex.byFile.get(file);
+      if (!candidates) continue;
+      for (const idx of candidates) {
+        if (!usedIndices.has(idx)) return idx;
+      }
+    }
+  }
+  if (itemPaths.dirs.size > 0) {
+    for (const idx of pcIndex.indicesWithDirs) {
+      if (usedIndices.has(idx)) continue;
+      if (pathsMatch(itemPaths, pcIndex.pathsByIdx[idx])) return idx;
     }
   }
 
-  // 4. Normalisierter Name / searchNames (mit Schutz vor Editions-/Major-Track-Konflikten)
+  // 4. Normalisierter Name / searchNames (O(1) Lookup + Schutz vor Editions-/Major-Track-Konflikten)
   const archiveNames = getArchiveNameSet(item);
   if (archiveNames.size > 0) {
-    for (let i = 0; i < installedApps.length; i++) {
-      if (usedIndices.has(i)) continue;
-      const pcApp = installedApps[i];
-      if (hasProductEditionOrTrackConflict(item.name, pcApp.name)) continue;
-      const pcBase = normalizeText(stripVersionSuffix(pcApp.name));
-      const pcFull = normalizeText(pcApp.name);
-      if ((pcBase && archiveNames.has(pcBase)) || (pcFull && archiveNames.has(pcFull))) {
-        return i;
+    let bestIdx = -1;
+    for (const nameKey of archiveNames) {
+      const candidates = pcIndex.byName.get(nameKey);
+      if (!candidates) continue;
+      for (const idx of candidates) {
+        if (usedIndices.has(idx)) continue;
+        if (bestIdx !== -1 && idx >= bestIdx) continue;
+        const pcApp = installedApps[idx];
+        if (hasProductEditionOrTrackConflict(item.name, pcApp.name)) continue;
+        bestIdx = idx;
       }
     }
+    if (bestIdx !== -1) return bestIdx;
   }
 
   return -1;
@@ -311,29 +391,13 @@ export function buildUnifiedPackages({
   versionCompareDepth = 3,
 } = {}) {
   const usedPcIndices = new Set();
-  const pcByKey = new Map();
-
-  for (let i = 0; i < installedApps.length; i++) {
-    const key = getPcPackageKey(installedApps[i]);
-    if (key && !pcByKey.has(key)) {
-      pcByKey.set(key, i);
-    }
-    if (Array.isArray(installedApps[i]?.providerBindings)) {
-      for (const b of installedApps[i].providerBindings) {
-        const bKey =
-          b?.provider && b?.packageId ? `${normalizeProviderId(b.provider)}:${String(b.packageId).toLowerCase()}` : '';
-        if (bKey && !pcByKey.has(bKey)) {
-          pcByKey.set(bKey, i);
-        }
-      }
-    }
-  }
+  const pcIndex = buildPcAppIndex(installedApps);
 
   const unified = [];
 
   for (const item of catalogItems || []) {
     const itemPaths = collectArchivePaths(item);
-    const matchIdx = findMatchingPcApp(item, itemPaths, installedApps, usedPcIndices, pcByKey);
+    const matchIdx = findMatchingPcApp(item, itemPaths, installedApps, usedPcIndices, pcIndex);
     const matchedPc = matchIdx !== -1 ? installedApps[matchIdx] : null;
     if (matchIdx !== -1) usedPcIndices.add(matchIdx);
 

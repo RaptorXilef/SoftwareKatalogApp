@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 const DEFAULT_MAX_FILES = 5;
@@ -58,7 +59,22 @@ export function anonymizeDiagnosticObject(value, depth = 0) {
 }
 
 /**
+ * @param {string} filePath
+ * @returns {Promise<boolean>}
+ */
+async function existsAsync(filePath) {
+  try {
+    await fsp.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Erstellt einen strukturierten, rotierenden JSONL-Logger (Ringpuffer aus maxFiles x maxFileBytes).
+ * Alle Dateisystem-Writes laufen asynchron und seriell ueber eine gepufferte Queue,
+ * sodass `log()` den Main-Event-Loop niemals blockiert. Fuer App-Shutdown existiert `flush()`/`flushSync()`.
  * @param {{
  *   logDir: string,
  *   fileName?: string,
@@ -82,13 +98,54 @@ export function createRotatingLogger({
 
   const rotatedFilePath = (index) => path.join(logDir, `${baseName}.${index}${ext}`);
 
-  function ensureDir() {
+  /** @type {Array<{ line: string, entry: Record<string, any> }>} */
+  const pendingQueue = [];
+  let dirEnsured = false;
+  /** @type {Promise<void> | null} */
+  let flushPromise = null;
+  /** @type {ReturnType<typeof setImmediate> | null} */
+  let scheduledImmediate = null;
+
+  async function ensureDirAsync() {
+    if (dirEnsured) return;
+    await fsp.mkdir(logDir, { recursive: true });
+    dirEnsured = true;
+  }
+
+  function ensureDirSync() {
+    if (dirEnsured) return;
     if (!fs.existsSync(logDir)) {
       fs.mkdirSync(logDir, { recursive: true });
     }
+    dirEnsured = true;
   }
 
-  function rotateIfNeeded(incomingBytes) {
+  async function rotateIfNeededAsync(incomingBytes) {
+    try {
+      if (!(await existsAsync(currentFilePath))) return;
+      const stat = await fsp.stat(currentFilePath);
+      if (stat.size + incomingBytes <= safeMaxBytes) return;
+
+      const oldest = rotatedFilePath(safeMaxFiles - 1);
+      if (await existsAsync(oldest)) {
+        await fsp.unlink(oldest);
+      }
+
+      for (let i = safeMaxFiles - 2; i >= 1; i--) {
+        const src = rotatedFilePath(i);
+        const dst = rotatedFilePath(i + 1);
+        if (await existsAsync(src)) {
+          await fsp.rename(src, dst);
+        }
+      }
+
+      await fsp.rename(currentFilePath, rotatedFilePath(1));
+    } catch {
+      // Log-Rotation darf die Hauptanwendung niemals zum Absturz bringen
+    }
+  }
+
+  function rotateIfNeededSync(incomingBytes) {
     try {
       if (!fs.existsSync(currentFilePath)) return;
       const stat = fs.statSync(currentFilePath);
@@ -109,11 +166,95 @@ export function createRotatingLogger({
 
       fs.renameSync(currentFilePath, rotatedFilePath(1));
     } catch {
-      // Log-Rotation darf die Hauptanwendung niemals zum Absturz bringen
+      // Ignorieren
+    }
+  }
+
+  async function drainQueueAsync() {
+    try {
+      await ensureDirAsync();
+      while (pendingQueue.length > 0) {
+        // Mehrere Zeilen buendeln, aber rechtzeitig vor Rotation splitten
+        let chunk = '';
+        let chunkBytes = 0;
+        while (pendingQueue.length > 0) {
+          const next = pendingQueue[0];
+          const nextBytes = Buffer.byteLength(next.line, 'utf8');
+          if (chunkBytes > 0 && chunkBytes + nextBytes > safeMaxBytes) {
+            break;
+          }
+          pendingQueue.shift();
+          chunk += next.line;
+          chunkBytes += nextBytes;
+          if (chunkBytes >= safeMaxBytes) break;
+        }
+        if (!chunk) break;
+        await rotateIfNeededAsync(chunkBytes);
+        await fsp.appendFile(currentFilePath, chunk, 'utf8');
+      }
+    } catch {
+      // Logging-Fehler niemals eskalieren
+    }
+  }
+
+  function triggerAsyncFlush() {
+    if (flushPromise) return flushPromise;
+    flushPromise = drainQueueAsync().finally(() => {
+      flushPromise = null;
+      if (pendingQueue.length > 0) {
+        scheduleDrain();
+      }
+    });
+    return flushPromise;
+  }
+
+  function scheduleDrain() {
+    if (scheduledImmediate || flushPromise) return;
+    scheduledImmediate = setImmediate(() => {
+      scheduledImmediate = null;
+      void triggerAsyncFlush();
+    });
+  }
+
+  /**
+   * Wartet asynchron, bis alle gepufferten Log-Eintraege auf die Platte geschrieben sind.
+   * @returns {Promise<void>}
+   */
+  async function flush() {
+    if (scheduledImmediate) {
+      clearImmediate(scheduledImmediate);
+      scheduledImmediate = null;
+    }
+    while (pendingQueue.length > 0 || flushPromise) {
+      await (flushPromise || triggerAsyncFlush());
     }
   }
 
   /**
+   * Synchrones Rest-Flush ausschliesslich fuer App-Shutdown (`before-quit`).
+   */
+  function flushSync() {
+    if (scheduledImmediate) {
+      clearImmediate(scheduledImmediate);
+      scheduledImmediate = null;
+    }
+    if (pendingQueue.length === 0) return;
+    try {
+      ensureDirSync();
+      while (pendingQueue.length > 0) {
+        const next = pendingQueue.shift();
+        if (!next) continue;
+        const bytes = Buffer.byteLength(next.line, 'utf8');
+        rotateIfNeededSync(bytes);
+        fs.appendFileSync(currentFilePath, next.line, 'utf8');
+      }
+    } catch {
+      // Ignorieren
+    }
+  }
+
+  /**
+   * Reiht einen Log-Eintrag nicht-blockierend ein (0 ms synchrones Disk-I/O).
    * @param {'debug' | 'info' | 'warn' | 'error'} level
    * @param {string} scope
    * @param {string} message
@@ -121,7 +262,6 @@ export function createRotatingLogger({
    */
   function log(level, scope, message, context = {}) {
     try {
-      ensureDir();
       const entry = {
         ts: nowFn().toISOString(),
         level: String(level || 'info'),
@@ -131,8 +271,8 @@ export function createRotatingLogger({
         ...(context?.meta && typeof context.meta === 'object' ? { meta: context.meta } : {}),
       };
       const line = `${JSON.stringify(entry)}\n`;
-      rotateIfNeeded(Buffer.byteLength(line, 'utf8'));
-      fs.appendFileSync(currentFilePath, line, 'utf8');
+      pendingQueue.push({ line, entry });
+      scheduleDrain();
       return entry;
     } catch {
       return null;
@@ -140,7 +280,7 @@ export function createRotatingLogger({
   }
 
   /**
-   * Liest die juengsten Log-Eintraege ueber die rotierten Dateien hinweg (chronologisch sortiert).
+   * Liest die juengsten Log-Eintraege ueber die rotierten Dateien plus noch gepufferte Eintraege hinweg.
    * @param {{ limit?: number, anonymize?: boolean }} [options]
    */
   function readRecentEntries({ limit = 500, anonymize = true } = {}) {
@@ -178,6 +318,10 @@ export function createRotatingLogger({
       }
     }
 
+    for (const queued of pendingQueue) {
+      entries.push(anonymize ? anonymizeDiagnosticObject(queued.entry) : queued.entry);
+    }
+
     return entries.length > safeLimit ? entries.slice(-safeLimit) : entries;
   }
 
@@ -187,6 +331,8 @@ export function createRotatingLogger({
     info: (scope, message, context) => log('info', scope, message, context),
     warn: (scope, message, context) => log('warn', scope, message, context),
     error: (scope, message, context) => log('error', scope, message, context),
+    flush,
+    flushSync,
     readRecentEntries,
     getLogDir: () => logDir,
     getCurrentLogPath: () => currentFilePath,

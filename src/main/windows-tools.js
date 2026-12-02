@@ -50,10 +50,16 @@ import { compareVersions, extractVersion } from '../shared/version.js';
 import { clearArchiveIconCache, getArchiveIconCacheStats, invalidateArchiveIcon } from './archive-icon-cache.js';
 import { evaluatePackageAccess } from './auth-service.js';
 import { verifyInstallerBinary } from './binary-integrity.js';
-import { crossLearnArchiveBindings, loadCatalogWithLiveStatus, saveMetaJson } from './catalog-service.js';
-import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig } from './config.js';
+import {
+  crossLearnArchiveBindingsAsync,
+  loadCatalogWithLiveStatus,
+  loadCatalogWithLiveStatusAsync,
+  readCatalogItemsAsync,
+  saveMetaJson,
+} from './catalog-service.js';
+import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig, saveConfigAsync } from './config.js';
 import { isAdminSessionActive, runStartProcessElevated } from './elevated-helper.js';
-import { loadInstalledSnapshot, saveInstalledSnapshot } from './installed-snapshot.js';
+import { loadInstalledSnapshotAsync, saveInstalledSnapshotAsync } from './installed-snapshot.js';
 import { detectInstallerFile } from './installer-detector.js';
 import { createJob } from './jobs.js';
 import { appLog } from './logger.js';
@@ -170,8 +176,9 @@ export async function getFileVersion(filePath) {
  * Prüft installierte PC-Versionen (alle oder gezielt für einzelne itemIds).
  */
 export async function scanLocalVersions({ itemIds = null, silent = false } = {}) {
-  const { absJsonPath, installedVersions } = getConfig();
-  if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
+  const { installedVersions } = getConfig();
+  const data = await readCatalogItemsAsync();
+  if (data.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
 
   let job = null;
   if (!silent) {
@@ -185,7 +192,6 @@ export async function scanLocalVersions({ itemIds = null, silent = false } = {})
   }
 
   try {
-    const data = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
     const updatedVersions = { ...(installedVersions || {}) };
     const targets = [];
 
@@ -193,7 +199,22 @@ export async function scanLocalVersions({ itemIds = null, silent = false } = {})
       if (itemIds && !itemIds.includes(item.id)) continue;
 
       const allPaths = [...(item.autoPaths || []), ...(item.installPaths || [])];
-      const existingExe = allPaths.find((p) => fs.existsSync(p) && p.toLowerCase().endsWith('.exe')) || '';
+      let existingExe = '';
+      for (const p of allPaths) {
+        if (
+          !String(p || '')
+            .toLowerCase()
+            .endsWith('.exe')
+        )
+          continue;
+        try {
+          await fs.promises.access(p);
+          existingExe = p;
+          break;
+        } catch {
+          // Datei existiert nicht
+        }
+      }
 
       // Bei gezielter Prüfung (nach Installation) auch ohne Pfad über Registry-Namen prüfen
       if (existingExe || itemIds) {
@@ -265,7 +286,7 @@ export async function scanLocalVersions({ itemIds = null, silent = false } = {})
       }
     }
 
-    saveConfig({ installedVersions: updatedVersions });
+    await saveConfigAsync({ installedVersions: updatedVersions });
     job?.finish('done', `${updatedCount} installierte Versionen aktualisiert.`);
     return { success: true, count: updatedCount, versions: updatedVersions };
   } catch (e) {
@@ -1002,7 +1023,7 @@ export async function readRegistryUninstallEntries(signal = null) {
   }
 }
 
-function syncArchiveInstalledVersions(programs) {
+async function syncArchiveInstalledVersionsAsync(programs) {
   const cfg = getConfig();
   const nextVersions = { ...(cfg.installedVersions || {}) };
   let changed = false;
@@ -1018,7 +1039,7 @@ function syncArchiveInstalledVersions(programs) {
   }
 
   if (changed) {
-    saveConfig({ installedVersions: nextVersions });
+    await saveConfigAsync({ installedVersions: nextVersions });
   }
 }
 
@@ -1100,12 +1121,10 @@ async function getInstalledAppxInventory(signal = null) {
         if (installLocation) {
           const manifestPath = path.join(installLocation, 'AppxManifest.xml');
           try {
-            if (fs.existsSync(manifestPath)) {
-              const xml = await fs.promises.readFile(manifestPath, 'utf-8');
-              manifestMeta = parseAppxManifestMetadata(xml);
-            }
+            const xml = await fs.promises.readFile(manifestPath, 'utf-8');
+            manifestMeta = parseAppxManifestMetadata(xml);
           } catch {
-            // Zugriff auf geschuetzten WindowsApps-Unterordner ignorieren
+            // Zugriff auf geschuetzten WindowsApps-Unterordner oder fehlendes Manifest ignorieren
           }
         }
 
@@ -1427,7 +1446,7 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
         }
       }
 
-      const catalogItems = loadCatalogWithLiveStatus();
+      const catalogItems = await loadCatalogWithLiveStatusAsync();
 
       const wingetExports = exportRes.success ? exportRes.packages : [];
       const wingetUpgrades = checkOnline && upgradeRes.success ? upgradeRes.upgrades : [];
@@ -1520,7 +1539,7 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
       // Bei rein lokalem PC-Scan (online: false): keine Remote-msstore.show()-Aufrufe;
       // bereits bekannte Online-Versionen aus lokalem Snapshot nur uebernehmen, falls lokal noch aelter.
       if (!checkOnline) {
-        const prevSnap = loadInstalledSnapshot();
+        const prevSnap = await loadInstalledSnapshotAsync();
         if (prevSnap?.success && Array.isArray(prevSnap.programs) && prevSnap.programs.length > 0) {
           programs = applyCachedOnlineUpgradesToLocalPrograms(
             programs,
@@ -1578,8 +1597,8 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
         }
       }
 
-      syncArchiveInstalledVersions(programs);
-      crossLearnArchiveBindings(programs);
+      await syncArchiveInstalledVersionsAsync(programs);
+      await crossLearnArchiveBindingsAsync(programs);
 
       const iconIndex = getIconCacheIndex();
       for (const prog of programs) {
@@ -1639,12 +1658,12 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
  * (ohne erneuten Registry-/AppX-/Voll-Inventar-Scan).
  */
 export async function checkOnlineProviderUpgrades({ silent = false } = {}) {
-  const prevSnap = loadInstalledSnapshot();
+  const prevSnap = await loadInstalledSnapshotAsync();
   if (!prevSnap?.success || !Array.isArray(prevSnap.programs) || prevSnap.programs.length === 0) {
     // Erstmaliger Start ohne Snapshot -> regulaerer Online-PC-Scan als sauberer Fallback
     const res = await scanInstalledSoftware({ silent, online: true });
     if (res?.success && Array.isArray(res.programs)) {
-      saveInstalledSnapshot(res.programs, res.scannedAt);
+      await saveInstalledSnapshotAsync(res.programs, res.scannedAt);
     }
     return res;
   }
@@ -1802,7 +1821,7 @@ export async function checkOnlineProviderUpgrades({ silent = false } = {}) {
     clustered.sort((a, b) => a.name.localeCompare(b.name, 'de', { sensitivity: 'base', numeric: true }));
 
     const scannedAt = Date.now();
-    saveInstalledSnapshot(clustered, scannedAt);
+    await saveInstalledSnapshotAsync(clustered, scannedAt);
 
     const stats = {
       total: clustered.length,

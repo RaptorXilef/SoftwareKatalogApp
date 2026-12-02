@@ -55,6 +55,7 @@ import {
   createSoftwareEntry,
   deleteMediaFile,
   loadCatalogWithLiveStatus,
+  loadCatalogWithLiveStatusAsync,
   rejectItemProviderBinding,
   resetAllPaths,
   restoreBackup,
@@ -124,9 +125,10 @@ import {
   removeIgnoredUpdate,
   setIgnoredUpdateScope,
 } from './ignore-service.js';
-import { loadInstalledSnapshot, saveInstalledSnapshot } from './installed-snapshot.js';
+import { loadInstalledSnapshotAsync, saveInstalledSnapshotAsync } from './installed-snapshot.js';
 import { detectInstallerFile } from './installer-detector.js';
 import { cancelJob, createJob, dismissJob, getJobsSnapshot } from './jobs.js';
+import { flushAppLogsSync } from './logger.js';
 import { registerMediaScheme, setupMediaProtocolHandler } from './media-protocol.js';
 import { installProviderManager, uninstallProviderManager } from './providers/manager-bootstrap.js';
 import { installLocalMsi, readMsiFileMetadata } from './providers/msi-provider.js';
@@ -477,7 +479,7 @@ function registerIpcHandlers() {
   handleIpc('ignore-import', (_e, opts) => importIgnoredUpdates(opts || {}));
 
   // Katalog & Scans
-  handleIpc('load-catalog', () => loadCatalogWithLiveStatus());
+  handleIpc('load-catalog', () => loadCatalogWithLiveStatusAsync());
   handleIpc('run-scan', (_e, mode) => runArchiveScan(mode));
   handleIpc('scan-single', (_e, folderPath) => scanSingleFolder(folderPath));
   handleIpc('save-meta-json', (_e, targetPath, data) => saveMetaJson(targetPath, data));
@@ -505,18 +507,18 @@ function registerIpcHandlers() {
   handleIpc('scan-installed-software', async (_e, opts) => {
     const res = await scanInstalledSoftware(opts || {});
     if (res?.success && Array.isArray(res.programs)) {
-      saveInstalledSnapshot(res.programs, res.scannedAt);
+      await saveInstalledSnapshotAsync(res.programs, res.scannedAt);
     }
     return res;
   });
   handleIpc('check-online-provider-upgrades', async (_e, opts) => {
     const res = await checkOnlineProviderUpgrades(opts || {});
     if (res?.success && Array.isArray(res.programs)) {
-      saveInstalledSnapshot(res.programs, res.scannedAt);
+      await saveInstalledSnapshotAsync(res.programs, res.scannedAt);
     }
     return res;
   });
-  handleIpc('load-installed-snapshot', () => loadInstalledSnapshot());
+  handleIpc('load-installed-snapshot', () => loadInstalledSnapshotAsync());
   handleIpc('extract-cached-app-icon', (_e, payload) => extractCachedAppIcon(payload || {}));
   handleIpc('icon-cache-stats', () => getIconCacheStats());
   handleIpc('icon-cache-clear', () => clearIconCache());
@@ -975,6 +977,7 @@ if (app.isPackaged && !app.requestSingleInstanceLock()) {
     isQuitting = true;
     stopBackgroundUpdater();
     destroyTrayService();
+    flushAppLogsSync();
     if (isQuittingWithHelperCleanup || !isAdminSessionActive()) return;
     event.preventDefault();
     isQuittingWithHelperCleanup = true;

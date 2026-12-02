@@ -6,7 +6,7 @@ import { loadCatalogWithLiveStatus } from './catalog-service.js';
 import { getConfig, saveConfig } from './config.js';
 import { isProcessElevated } from './elevated-helper.js';
 import { loadIgnoredUpdates } from './ignore-service.js';
-import { saveInstalledSnapshot } from './installed-snapshot.js';
+import { saveInstalledSnapshotAsync } from './installed-snapshot.js';
 import { listProvidersInfo } from './providers/registry.js';
 import { resolveAppIconPath } from './tray-service.js';
 import { enqueueUpdates, getQueueState, waitForQueueIdle } from './update-queue.js';
@@ -20,7 +20,7 @@ const defaultBackgroundUpdater = createBackgroundUpdater({
   scanInstalledFn: async () => {
     const res = await scanInstalledSoftware({ silent: true });
     if (res?.success && Array.isArray(res.programs)) {
-      saveInstalledSnapshot(res.programs, res.scannedAt);
+      await saveInstalledSnapshotAsync(res.programs, res.scannedAt);
     }
     return res;
   },

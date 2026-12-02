@@ -460,13 +460,57 @@ export function matchAppxEntryForPackage(pkg, appxEntries = []) {
   return bestEntry;
 }
 
+function prepareRegistryIndex(registryEntries) {
+  const prepared = registryEntries.map((reg, idx) => {
+    const stripped = stripVersionSuffix(reg.displayName);
+    return {
+      idx,
+      reg,
+      regKeyLower: reg.registryKey ? reg.registryKey.toLowerCase() : '',
+      regNameFull: normalizeText(reg.displayName),
+      regNameBase: normalizeText(stripped),
+      regCompact: normalizeCompact(stripped),
+      regPubCompact: normalizeCompact(reg.publisher),
+      richness: registryRichnessScore(reg),
+      verLower: reg.displayVersion ? reg.displayVersion.toLowerCase() : '',
+    };
+  });
+
+  /** @type {Map<string, number[]>} */
+  const byKey = new Map();
+  /** @type {Map<string, number[]>} */
+  const byName = new Map();
+  /** @type {Map<string, number[]>} */
+  const byCompact = new Map();
+
+  const push = (map, key, idx) => {
+    if (!key) return;
+    let arr = map.get(key);
+    if (!arr) {
+      arr = [];
+      map.set(key, arr);
+    }
+    arr.push(idx);
+  };
+
+  for (const p of prepared) {
+    push(byKey, p.regKeyLower, p.idx);
+    push(byName, p.regNameFull, p.idx);
+    if (p.regNameBase && p.regNameBase !== p.regNameFull) push(byName, p.regNameBase, p.idx);
+    push(byCompact, p.regCompact, p.idx);
+  }
+
+  return { prepared, byKey, byName, byCompact };
+}
+
 function findMatchingRegistryIndex(
   pkgItem,
   upgradeInfo,
   registryEntries,
   usedRegIndices,
   archiveLookup = null,
-  cachedMeta = null
+  cachedMeta = null,
+  regIndex = null
 ) {
   const pkgPm = String(pkgItem.packageManager || 'winget')
     .trim()
@@ -520,13 +564,41 @@ function findMatchingRegistryIndex(
   let bestIdx = -1;
   let bestScore = 0;
 
-  for (let i = 0; i < registryEntries.length; i++) {
+  let candidateIndices = null;
+  if (regIndex && !archivePaths) {
+    /** @type {Set<number>} */
+    const candSet = new Set();
+    const collect = (map, key) => {
+      if (!key) return;
+      const arr = map.get(key);
+      if (arr) {
+        for (const i of arr) {
+          if (!usedRegIndices.has(i)) candSet.add(i);
+        }
+      }
+    };
+    collect(regIndex.byKey, pkgIdLower);
+    for (const nameCand of exactNameCandidates) collect(regIndex.byName, nameCand);
+    if (idFullCompact) collect(regIndex.byCompact, idFullCompact);
+    if (idTailCompact && idTailCompact.length >= 2 && !GENERIC_ID_TAILS.has(idTailCompact)) {
+      collect(regIndex.byCompact, idTailCompact);
+      if (idTailSpaced) collect(regIndex.byName, idTailSpaced);
+    }
+    if (candSet.size === 0) return -1;
+    candidateIndices = [...candSet];
+  }
+
+  const totalCount = candidateIndices ? candidateIndices.length : registryEntries.length;
+  for (let pos = 0; pos < totalCount; pos++) {
+    const i = candidateIndices ? candidateIndices[pos] : pos;
     if (usedRegIndices.has(i)) continue;
-    const reg = registryEntries[i];
+    const prep = regIndex ? regIndex.prepared[i] : null;
+    const reg = prep ? prep.reg : registryEntries[i];
     let tierScore = 0;
 
     // Tier 1: Exakter Registry-Schlüssel == Winget-Paket-ID
-    if (reg.registryKey && reg.registryKey.toLowerCase() === pkgIdLower) {
+    const regKeyLower = prep ? prep.regKeyLower : reg.registryKey ? reg.registryKey.toLowerCase() : '';
+    if (regKeyLower && regKeyLower === pkgIdLower) {
       tierScore = Math.max(tierScore, 1000);
     }
 
@@ -535,10 +607,10 @@ function findMatchingRegistryIndex(
       tierScore = Math.max(tierScore, 900);
     }
 
-    const regNameFull = normalizeText(reg.displayName);
-    const regNameBase = normalizeText(stripVersionSuffix(reg.displayName));
-    const regCompact = normalizeCompact(stripVersionSuffix(reg.displayName));
-    const regPubCompact = normalizeCompact(reg.publisher);
+    const regNameFull = prep ? prep.regNameFull : normalizeText(reg.displayName);
+    const regNameBase = prep ? prep.regNameBase : normalizeText(stripVersionSuffix(reg.displayName));
+    const regCompact = prep ? prep.regCompact : normalizeCompact(stripVersionSuffix(reg.displayName));
+    const regPubCompact = prep ? prep.regPubCompact : normalizeCompact(reg.publisher);
 
     // Tier 3: Exakter normalisierter Name (aus Winget-Upgrade-Liste oder verknüpftem Archiv-Eintrag)
     if (
@@ -563,12 +635,12 @@ function findMatchingRegistryIndex(
     // Kein strikter Treffer -> niemals per Substring zuordnen!
     if (tierScore === 0) continue;
 
-    let tieScore = tierScore + registryRichnessScore(reg);
+    let tieScore = tierScore + (prep ? prep.richness : registryRichnessScore(reg));
     if (idPublisherCompact && regPubCompact && regPubCompact === idPublisherCompact) {
       tieScore += 15;
     }
-    if (pkgVer && reg.displayVersion) {
-      const regVer = reg.displayVersion.toLowerCase();
+    if (pkgVer && (prep ? prep.verLower : reg.displayVersion)) {
+      const regVer = prep ? prep.verLower : reg.displayVersion.toLowerCase();
       if (regVer === pkgVer) tieScore += 20;
       else if (regVer.startsWith(pkgVer) || pkgVer.startsWith(regVer)) tieScore += 10;
     }
@@ -881,12 +953,21 @@ export function mergeInstalledSoftware({
   }
 
   const usedRegIndices = new Set();
+  const regIndex = prepareRegistryIndex(cleanRegistry);
   const programs = [];
 
   for (const wg of wingetMap.values()) {
     const up = upgradeById.get(wg.packageId.toLowerCase()) || null;
     const cachedMeta = lookupCachedMeta(cachedMetadata, 'winget', wg.packageId);
-    const regIdx = findMatchingRegistryIndex(wg, up, cleanRegistry, usedRegIndices, archiveLookup, cachedMeta);
+    const regIdx = findMatchingRegistryIndex(
+      wg,
+      up,
+      cleanRegistry,
+      usedRegIndices,
+      archiveLookup,
+      cachedMeta,
+      regIndex
+    );
     const reg = regIdx !== -1 ? cleanRegistry[regIdx] : null;
     if (regIdx !== -1) usedRegIndices.add(regIdx);
 
@@ -945,7 +1026,15 @@ export function mergeInstalledSoftware({
   for (const [key, provPkg] of genericPkgMap.entries()) {
     const up = genericUpgradeByKey.get(key) || null;
     const cachedMeta = lookupCachedMeta(cachedMetadata, provPkg.packageManager, provPkg.packageId);
-    const regIdx = findMatchingRegistryIndex(provPkg, up, cleanRegistry, usedRegIndices, archiveLookup, cachedMeta);
+    const regIdx = findMatchingRegistryIndex(
+      provPkg,
+      up,
+      cleanRegistry,
+      usedRegIndices,
+      archiveLookup,
+      cachedMeta,
+      regIndex
+    );
     const reg = regIdx !== -1 ? cleanRegistry[regIdx] : null;
     if (regIdx !== -1) usedRegIndices.add(regIdx);
 

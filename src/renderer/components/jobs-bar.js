@@ -4,6 +4,16 @@ import { escapeHTML } from '../utils/sanitize.js';
 
 let onJobActionCallback = null;
 let lastJobs = [];
+let jobsRafId = 0;
+
+function scheduleRenderJobs(jobs) {
+  lastJobs = Array.isArray(jobs) ? jobs : [];
+  if (jobsRafId) return;
+  jobsRafId = window.requestAnimationFrame(() => {
+    jobsRafId = 0;
+    renderJobs(lastJobs);
+  });
+}
 
 export function rerenderJobsBar() {
   renderJobs(lastJobs);
@@ -43,8 +53,8 @@ export function initJobsBar({ onJobAction } = {}) {
     }
   });
 
-  window.electronAPI.onJobsUpdated((jobs) => renderJobs(jobs));
-  window.electronAPI.getJobs().then((jobs) => renderJobs(jobs));
+  window.electronAPI.onJobsUpdated((jobs) => scheduleRenderJobs(jobs));
+  window.electronAPI.getJobs().then((jobs) => scheduleRenderJobs(jobs));
 }
 
 function renderJobs(jobs) {

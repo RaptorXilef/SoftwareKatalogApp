@@ -40,3 +40,13 @@ export function getLogDir() {
 export function readRecentLogEntries(options = {}) {
   return getLogger().readRecentEntries(options);
 }
+
+export function flushAppLogs() {
+  return singletonLogger ? singletonLogger.flush() : Promise.resolve();
+}
+
+export function flushAppLogsSync() {
+  if (singletonLogger) {
+    singletonLogger.flushSync();
+  }
+}

@@ -3,8 +3,17 @@ import { BrowserWindow } from 'electron';
 import { appLog } from './logger.js';
 
 const activeJobs = new Map();
+const BROADCAST_THROTTLE_MS = 60;
+let lastBroadcastAt = 0;
+/** @type {ReturnType<typeof setTimeout> | null} */
+let pendingBroadcastTimer = null;
 
-function broadcastJobs() {
+function broadcastJobsNow() {
+  if (pendingBroadcastTimer) {
+    clearTimeout(pendingBroadcastTimer);
+    pendingBroadcastTimer = null;
+  }
+  lastBroadcastAt = Date.now();
   const snapshot = Array.from(activeJobs.values()).map((j) => ({
     id: j.id,
     type: j.type,
@@ -20,6 +29,24 @@ function broadcastJobs() {
     if (!win.isDestroyed()) {
       win.webContents.send('jobs-updated', snapshot);
     }
+  }
+}
+
+function broadcastJobs(immediate = true) {
+  if (immediate) {
+    broadcastJobsNow();
+    return;
+  }
+  const elapsed = Date.now() - lastBroadcastAt;
+  if (elapsed >= BROADCAST_THROTTLE_MS) {
+    broadcastJobsNow();
+    return;
+  }
+  if (!pendingBroadcastTimer) {
+    pendingBroadcastTimer = setTimeout(() => {
+      pendingBroadcastTimer = null;
+      broadcastJobsNow();
+    }, BROADCAST_THROTTLE_MS - elapsed);
   }
 }
 
@@ -66,7 +93,7 @@ export function createJob({ type, title, dedupeKey = null, cancelable = true, on
       if (progress !== undefined)
         job.progress = progress === null ? null : Math.min(100, Math.max(0, Math.round(progress)));
       if (detail !== undefined) job.detail = detail;
-      broadcastJobs();
+      broadcastJobs(false);
     },
     finish(status = 'done', detail = 'Abgeschlossen', { autoRemoveMs = 2500, action = null } = {}) {
       if (job.status === 'canceled') return;
