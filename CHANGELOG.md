@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.35.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.34.1...v1.35.0) (2026-12-02)
+
+### 🚀 Features
+
+* **ui:** add switchable table view for Updates, Installed and Archive tabs ([5856f6f](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/5856f6f60a9f49682885ea710889c1a03bdea332))
+* **ui:** reorganize settings, add toolbar view toggle, cross-tab filters, and update mode prompts ([1c32717](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/1c327171af975a04624c1d79a41eba552de3ecb5))
+* **updates:** add uninstall and clean-reinstall options to updates context menu ([9921c46](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/9921c46ac68dadbb71009a5e79fe28c13b21b223))
+
+### 🐛 Bug Fixes
+
+* **deps:** resolve high-severity vulnerability in tar via npm overrides ([a519ba0](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/a519ba0f966c8208542e4500227746a8c9bb9a85))
+* **tray:** align background updater and tray tooltip update count with updates tab ([b9d24db](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/b9d24dbdf5196d72eb1a9609dff2e4883245e0e1))
+
 ## [1.34.1](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.34.0...v1.34.1) (2026-11-30)
 
 ### 🐛 Bug Fixes
