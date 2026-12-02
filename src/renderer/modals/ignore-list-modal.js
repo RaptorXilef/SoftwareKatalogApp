@@ -1,11 +1,12 @@
-import { filterIgnoredEntries } from '../../shared/ignore-logic.js';
+import { filterIgnoredEntries, findMatchingPackageForIgnoreEntry } from '../../shared/ignore-logic.js';
 import { showToast } from '../components/toast.js';
-import { refreshIgnoredUpdates, state } from '../state.js';
+import { evaluateItemPolicy, getItemStatus, refreshIgnoredUpdates, state } from '../state.js';
 import { closestButton, qs, qsInput } from '../utils/dom.js';
 import { getI18nLocale, getLocalizedProviderBadge, t } from '../utils/i18n.js';
 import { escapeHTML } from '../utils/sanitize.js';
 import { openNestedDialog } from './archive-target-modal.js';
-import { closeModal, resetModalContent, triggerCatalogReload } from './index.js';
+import { closeModal, resetModalContent, triggerCatalogReload, triggerEnqueueUpdates } from './index.js';
+import { askUpdateExecutionModeDialog } from './update-mode-modal.js';
 
 let activeIgnoreModalToken = 0;
 
@@ -105,6 +106,39 @@ function buildEntriesListHtml(entries, filteredEntries, { isBusy = false, canMan
       const dateStr = formatCreatedDate(entry.createdAt);
       const pkgIdHtml = entry.packageId ? `<code>${escapeHTML(entry.packageId)}</code>` : '';
 
+      const matchedPkg = findMatchingPackageForIgnoreEntry(entry, state.packages);
+      const pkgStatus = matchedPkg ? getItemStatus(matchedPkg) : null;
+      const hasPendingUpdate = Boolean(matchedPkg && pkgStatus?.hasAnyUpdate);
+      const policyEval = matchedPkg ? evaluateItemPolicy(matchedPkg, 'update') : null;
+      const canUpdateOnce = Boolean(hasPendingUpdate && policyEval?.allowed !== false);
+
+      const fromVer = pkgStatus?.localVersion || matchedPkg?.installedVersion || '';
+      const toVer = pkgStatus?.targetUpdateVersion || pkgStatus?.webVersion || pkgStatus?.archiveVersion || '';
+      const pendingVersionHtml =
+        hasPendingUpdate && toVer
+          ? `<span class="ignore-entry-version-pill">⬆️ ${escapeHTML(fromVer ? `v${fromVer} -> v${toVer}` : `v${toVer}`)}</span>`
+          : '';
+
+      const updateOnceTitle = canUpdateOnce
+        ? t('ignoreList.updateOnceTitle')
+        : !matchedPkg
+          ? t('ignoreList.updateOnceNotFoundTitle')
+          : !hasPendingUpdate
+            ? t('ignoreList.updateOnceNoUpdateTitle')
+            : policyEval?.error || t('policy.blockedDefault');
+
+      const updateOnceBtnHtml = `<button
+        type="button"
+        class="btn ${canUpdateOnce ? 'btn-primary' : 'btn-ghost'} btn-xs"
+        data-ignore-action="update-once"
+        data-ignore-id="${escapeHTML(entry.id)}"
+        data-ignore-name="${escapeHTML(entry.name || entry.packageKey)}"
+        title="${escapeHTML(updateOnceTitle)}"
+        ${!canUpdateOnce || isBusy ? 'disabled' : ''}
+      >
+        ⬆️ ${escapeHTML(t('ignoreList.updateOnceBtn'))}
+      </button>`;
+
       const moveScopeBtnHtml = canManageAdmin
         ? `<button
             type="button"
@@ -142,6 +176,7 @@ function buildEntriesListHtml(entries, filteredEntries, { isBusy = false, canMan
               ${sourceBadge}
               ${formatScopeBadge(entry)}
               ${formatRuleBadge(entry)}
+              ${pendingVersionHtml}
             </div>
             <div class="ignore-entry-meta">
               ${pkgIdHtml}
@@ -149,6 +184,7 @@ function buildEntriesListHtml(entries, filteredEntries, { isBusy = false, canMan
             </div>
           </div>
           <div class="ignore-entry-actions">
+            ${updateOnceBtnHtml}
             ${moveScopeBtnHtml}
             ${removeBtnHtml}
           </div>
@@ -349,6 +385,60 @@ export async function renderIgnoreListModal() {
         searchInput.focus();
       }
       updateFilteredListOnly();
+      return;
+    }
+
+    if (action === 'update-once') {
+      disarmClear();
+      const entryId = btn.dataset.ignoreId || '';
+      const entry = (state.ignoredUpdates || []).find((e) => e?.id === entryId);
+      if (!entry) return;
+
+      const matchedPkg = findMatchingPackageForIgnoreEntry(entry, state.packages);
+      const pkgStatus = matchedPkg ? getItemStatus(matchedPkg) : null;
+      if (!matchedPkg || !pkgStatus?.hasAnyUpdate) {
+        showToast(t('ignoreList.updateOnceNoUpdateTitle'), { type: 'info' });
+        return;
+      }
+
+      const displayName = matchedPkg.name || entry.name || t('ignoreList.packageFallback');
+      const fromVer = pkgStatus.localVersion || matchedPkg.installedVersion || '';
+      const toVer = pkgStatus.targetUpdateVersion || pkgStatus.webVersion || pkgStatus.archiveVersion || '';
+      const versionLine = toVer ? (fromVer ? `v${fromVer} -> v${toVer}` : `v${toVer}`) : '';
+      const detailMeta = versionLine
+        ? `${versionLine} - ${t('ignoreList.updateOnceKeepRuleHint')}`
+        : t('ignoreList.updateOnceKeepRuleHint');
+
+      const mode = await askUpdateExecutionModeDialog([matchedPkg], {
+        title: t('ignoreList.updateOnceDialogTitle'),
+        description: t('ignoreList.updateOnceDialogDesc', { name: displayName }),
+        detailMeta,
+      });
+      if (mode === 'cancel' || !isStillOpen()) return;
+
+      isBusy = true;
+      render();
+      try {
+        const res = await triggerEnqueueUpdates([matchedPkg], {
+          silent: mode === 'silent',
+          forceInteractive: mode === 'interactive',
+          suppressQueuedToast: true,
+        });
+        if (res?.success && res.added > 0) {
+          showToast(t('ignoreList.updateOnceQueuedToast', { name: displayName }), {
+            type: 'info',
+            duration: 5500,
+          });
+          disarmClear();
+          closeModal();
+          return;
+        }
+      } finally {
+        if (isStillOpen()) {
+          isBusy = false;
+          render();
+        }
+      }
       return;
     }
 

@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { hasTrayStartupArg } from '../shared/background-update-logic.js';
 import { t } from '../shared/i18n.js';
 import { buildExportPolicyPayload, validateImportPolicyPayload } from '../shared/policy-logic.js';
+import { normalizeCatalogViewMode } from '../shared/unified-packages.js';
 import { checkAppUpdate, downloadAndInstallAppUpdate } from './app-updater.js';
 import { executeArchiveCleanup, previewArchiveCleanup, setKeepAllVersions } from './archive-cleaner.js';
 import { checkArchiveTargetCollision, findExistingArchiveLink, linkPackageToArchive } from './archive-linker.js';
@@ -650,6 +651,15 @@ function registerIpcHandlers() {
         : [];
       saveConfig({ favorites: cleanFavorites });
       return { success: true, favorites: cleanFavorites };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+  handleIpc('save-catalog-view-mode', (_e, viewMode) => {
+    try {
+      const cleanMode = normalizeCatalogViewMode(viewMode);
+      saveConfig({ catalogViewMode: cleanMode });
+      return { success: true, catalogViewMode: cleanMode };
     } catch (e) {
       return { success: false, error: e.message };
     }

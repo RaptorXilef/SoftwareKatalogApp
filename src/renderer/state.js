@@ -1,3 +1,4 @@
+import { normalizeCatalogFilterMode } from '../shared/catalog-filter-logic.js';
 import { createDefaultAccessPolicy, evaluatePackagePolicy, normalizeAccessPolicy } from '../shared/policy-logic.js';
 import { filterUsableProviders, isProviderUsableInUi } from '../shared/provider-lifecycle-logic.js';
 import {
@@ -38,8 +39,16 @@ export const state = {
     installed: 'az',
     archive: 'az',
   },
-  filterMode: 'all',
-  activeTag: null,
+  filterModes: {
+    updates: 'all',
+    installed: 'all',
+    archive: 'all',
+  },
+  activeTags: {
+    updates: null,
+    installed: null,
+    archive: null,
+  },
   searchQuery: '',
   bundleSearchQuery: '',
   bundleProviderFilter: 'all',
@@ -322,6 +331,29 @@ export function getCatalogViewMode() {
 }
 
 /**
+ * Schaltet den Ansichtsmodus ('cards' | 'table') um und speichert ihn dauerhaft.
+ * @param {unknown} mode
+ * @returns {Promise<'cards' | 'table'>}
+ */
+export async function setCatalogViewMode(mode) {
+  const cleanMode = normalizeCatalogViewMode(mode);
+  state.settings = {
+    ...(state.settings || {}),
+    catalogViewMode: cleanMode,
+  };
+  try {
+    if (typeof window.electronAPI?.saveCatalogViewMode === 'function') {
+      await window.electronAPI.saveCatalogViewMode(cleanMode);
+    } else if (typeof window.electronAPI?.saveSettings === 'function') {
+      await window.electronAPI.saveSettings({ catalogViewMode: cleanMode });
+    }
+  } catch {
+    // UI-Wechsel bleibt lokal aktiv, auch wenn Speichern fehlschlaegt
+  }
+  return cleanMode;
+}
+
+/**
  * Liefert das Auswahl-Set fuer den jeweiligen Katalog-Tab ('updates' | 'installed' | 'archive').
  * @param {string} [tab]
  * @returns {Set<string>}
@@ -425,25 +457,31 @@ export function setActiveOriginFilter(filter) {
   }
 }
 
+export function getActiveFilterMode(tab = state.activeTab) {
+  return normalizeCatalogFilterMode(tab, state.filterModes[tab] || 'all');
+}
+
+export function setActiveFilterMode(mode, tab = state.activeTab) {
+  if (tab in state.filterModes) {
+    state.filterModes[tab] = normalizeCatalogFilterMode(tab, mode);
+  }
+}
+
+export function getActiveTag(tab = state.activeTab) {
+  return state.activeTags[tab] || null;
+}
+
+export function setActiveTag(tag, tab = state.activeTab) {
+  if (tab in state.activeTags) {
+    state.activeTags[tab] = tag || null;
+  }
+}
+
 export function isItemNew(item) {
   const days = state.settings.newBadgeDays ?? 14;
   if (days <= 0) return false;
   const ts = item.updatedAt || item.addedAt || 0;
   return ts > 0 && Date.now() - ts < days * 24 * 60 * 60 * 1000;
-}
-
-export function hasOnlineSource(item) {
-  const pm = String(item.packageManager || '')
-    .trim()
-    .toLowerCase();
-  const hasProviderLink = Boolean(pm && pm !== 'archive' && item.packageId);
-  return Boolean(
-    (item.webSourceType && item.webSourceType !== 'none') || item.wingetId || item.webVersionUrl || hasProviderLink
-  );
-}
-
-export function hasAnyLocalPath(item) {
-  return Boolean(item.autoPaths?.length > 0 || item.installPaths?.length > 0);
 }
 
 export async function refreshCatalogData() {

@@ -11,13 +11,18 @@ import {
 } from '../src/shared/settings-draft-logic.js';
 
 describe('settings-draft-logic: Tabs & Eingabe-Normalisierung', () => {
-  it('stellt alle 6 Einstellungs-Tabs bereit und normalisiert Tab-Namen', () => {
-    assert.equal(SETTINGS_TABS.length, 6);
+  it('stellt alle 7 Einstellungs-Tabs bereit und normalisiert Tab-Namen', () => {
+    assert.equal(SETTINGS_TABS.length, 7);
     assert.deepEqual(
       SETTINGS_TABS.map((t) => t.id),
-      ['general', 'archive', 'providers', 'updates', 'security', 'maintenance']
+      ['general', 'updates', 'archive', 'providers', 'security', 'policies', 'maintenance']
     );
+    for (const tab of SETTINGS_TABS) {
+      assert.ok(tab.labelKey);
+      assert.ok(tab.descKey);
+    }
     assert.equal(normalizeSettingsTab('providers'), 'providers');
+    assert.equal(normalizeSettingsTab(' POLICIES '), 'policies');
     assert.equal(normalizeSettingsTab(' SECURITY '), 'security');
     assert.equal(normalizeSettingsTab('unknown'), 'general');
     assert.equal(normalizeSettingsTab(null), 'general');

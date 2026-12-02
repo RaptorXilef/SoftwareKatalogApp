@@ -5,6 +5,7 @@ import { compareVersions } from '../shared/version.js';
 import { initBundlesView, renderBundlesView } from './components/bundles-view.js';
 import {
   getPendingArchiveWebUpdateItems,
+  getSelectedDownloadableArchiveUpdateItems,
   getVisibleUpdateEntries,
   renderCatalogGrid,
   renderScanProgressBanner,
@@ -43,6 +44,7 @@ import {
   openWingetMatcherModal,
 } from './modals/index.js';
 import { ensureAdminAuthenticated, openLoginModal } from './modals/login-modal.js';
+import { askUpdateExecutionModeDialog } from './modals/update-mode-modal.js';
 import {
   applyAuthStatus,
   applyDefaultSortModesFromSettings,
@@ -66,6 +68,7 @@ import { applyTranslationsToDom, getI18nLocale, initRendererI18n, onI18nChange, 
 import { escapeHTML } from './utils/sanitize.js';
 
 let hasCheckedProviderAvailability = false;
+let checkAllUpdatesInFlight = false;
 
 async function ensureProviderAvailabilityChecked() {
   if (hasCheckedProviderAvailability) return;
@@ -617,9 +620,9 @@ function openUpdateCardContextMenu(event, item) {
 
 async function enqueueUpdateItems(
   targetItems,
-  { silent = false, forceInteractive = false, uninstallBeforeUpdate = false } = {}
+  { silent = false, forceInteractive = false, uninstallBeforeUpdate = false, suppressQueuedToast = false } = {}
 ) {
-  if (!Array.isArray(targetItems) || targetItems.length === 0) return;
+  if (!Array.isArray(targetItems) || targetItems.length === 0) return { success: false, added: 0 };
 
   const saveMode = state.settings.archiveSaveMode || 'ask';
   const supportsArchiveSave = (pm) => {
@@ -640,7 +643,7 @@ async function enqueueUpdateItems(
         index: idx + 1,
         total: nonArchiveWinget.length,
       });
-      if (choice === 'cancel') return;
+      if (choice === 'cancel') return { success: false, canceled: true, added: 0 };
       if (choice === 'skip-archive') {
         saveSpecsById.set(item.id, { saveMode: 'none' });
         continue;
@@ -649,7 +652,7 @@ async function enqueueUpdateItems(
         softwareName: item.name,
         packageId: item.packageId,
       });
-      if (picked.canceled) return;
+      if (picked.canceled) return { success: false, canceled: true, added: 0 };
       saveSpecsById.set(item.id, {
         saveMode: 'ask',
         targetDir: picked.targetDir,
@@ -703,9 +706,11 @@ async function enqueueUpdateItems(
     renderUpdatesBatchBar();
 
     if (res.added > 0) {
-      showToast(t(silent ? 'toasts.queueEnqueuedSilent' : 'toasts.queueEnqueued', { count: res.added }), {
-        type: 'info',
-      });
+      if (!suppressQueuedToast) {
+        showToast(t(silent ? 'toasts.queueEnqueuedSilent' : 'toasts.queueEnqueued', { count: res.added }), {
+          type: 'info',
+        });
+      }
       if (res.blockedCount > 0) {
         const firstReason = res.blockedItems?.[0]?.error || t('toasts.queueBlockedDefault');
         showToast(t('toasts.queueBlocked', { count: res.blockedCount, reason: firstReason }), {
@@ -721,6 +726,33 @@ async function enqueueUpdateItems(
       type: 'error',
       duration: 6000,
     });
+  }
+  return res;
+}
+
+async function runBatchArchiveDownload(targetItems) {
+  if (!Array.isArray(targetItems) || targetItems.length === 0) return;
+
+  state.isBatchActionRunning = true;
+  renderUpdatesBatchBar();
+  showToast(t('toasts.batchDownloading', { count: targetItems.length }), { type: 'info' });
+
+  try {
+    const res = await window.electronAPI.batchDownloadArchiveUpdates(targetItems.map((i) => i.id));
+    await reloadUI();
+    if (res?.canceled) {
+      showToast(t('toasts.batchDownloadCanceled'), { type: 'info' });
+    } else if (res?.success) {
+      const type = res.failed > 0 ? 'warn' : 'success';
+      showToast(t('toasts.batchDownloadDone', { completed: res.completed, failed: res.failed }), { type });
+    } else if (res?.alreadyRunning) {
+      showToast(t('toasts.batchDownloadAlreadyRunning'), { type: 'info' });
+    } else if (res?.error) {
+      showToast(t('common.errorPrefix', { error: res.error }), { type: 'error', duration: 6000 });
+    }
+  } finally {
+    state.isBatchActionRunning = false;
+    renderUpdatesBatchBar();
   }
 }
 
@@ -757,45 +789,44 @@ function setupUpdatesBatchBar() {
 
     if (btn.id === 'btnBatchDownloadArchive') {
       const pendingItems = getPendingArchiveWebUpdateItems();
-      if (pendingItems.length === 0) return;
-
-      state.isBatchActionRunning = true;
-      renderUpdatesBatchBar();
-      showToast(t('toasts.batchDownloading', { count: pendingItems.length }), { type: 'info' });
-
-      try {
-        const res = await window.electronAPI.batchDownloadArchiveUpdates(pendingItems.map((i) => i.id));
-        await reloadUI();
-        if (res?.canceled) {
-          showToast(t('toasts.batchDownloadCanceled'), { type: 'info' });
-        } else if (res?.success) {
-          const type = res.failed > 0 ? 'warn' : 'success';
-          showToast(t('toasts.batchDownloadDone', { completed: res.completed, failed: res.failed }), { type });
-        } else if (res?.alreadyRunning) {
-          showToast(t('toasts.batchDownloadAlreadyRunning'), { type: 'info' });
-        } else if (res?.error) {
-          showToast(t('common.errorPrefix', { error: res.error }), { type: 'error', duration: 6000 });
-        }
-      } finally {
-        state.isBatchActionRunning = false;
-        renderUpdatesBatchBar();
-      }
+      await runBatchArchiveDownload(pendingItems);
       return;
     }
 
-    if (btn.id === 'btnUpdateAllStandard' || btn.id === 'btnUpdateAllSilent') {
+    if (btn.id === 'btnBatchDownloadSelectedArchive') {
+      const entries = getVisibleUpdateEntries();
+      const selectedDownloadItems = getSelectedDownloadableArchiveUpdateItems(entries);
+      await runBatchArchiveDownload(selectedDownloadItems);
+      return;
+    }
+
+    if (btn.id === 'btnUpdateAll') {
       const entries = getVisibleUpdateEntries();
       const targetItems = entries.map((entry) => entry.item);
-      await enqueueUpdateItems(targetItems, { silent: btn.id === 'btnUpdateAllSilent' });
+      if (targetItems.length === 0) return;
+      const mode = await askUpdateExecutionModeDialog(targetItems, {
+        title: t('updateModeModal.titleAll'),
+      });
+      if (mode === 'cancel') return;
+      await enqueueUpdateItems(targetItems, {
+        silent: mode === 'silent',
+        forceInteractive: mode === 'interactive',
+      });
       return;
     }
 
     if (btn.id === 'btnBatchUpdateSelected') {
       const entries = getVisibleUpdateEntries();
       const selectedItems = entries.map((entry) => entry.item).filter((item) => state.selectedUpdateIds.has(item.id));
-      const selectedSilentOnly =
-        selectedItems.length > 0 && selectedItems.every((item) => evaluateItemPolicy(item, 'update').silentOnly);
-      await enqueueUpdateItems(selectedItems, { silent: selectedSilentOnly });
+      if (selectedItems.length === 0) return;
+      const mode = await askUpdateExecutionModeDialog(selectedItems, {
+        title: t('updateModeModal.titleSelected'),
+      });
+      if (mode === 'cancel') return;
+      await enqueueUpdateItems(selectedItems, {
+        silent: mode === 'silent',
+        forceInteractive: mode === 'interactive',
+      });
     }
   });
 }
@@ -1089,7 +1120,10 @@ async function bootstrap() {
   await initRendererI18n();
   onI18nChange(() => handleLanguageChanged());
   initLightbox();
-  initModals({ onReload: reloadUI });
+  initModals({
+    onReload: reloadUI,
+    onEnqueueUpdates: (items, opts) => enqueueUpdateItems(items, opts),
+  });
   setupGridEvents();
   setupScanProgressBanner();
   setupUpdatesBatchBar();
@@ -1256,6 +1290,50 @@ async function bootstrap() {
       renderActiveView();
     },
     onFilterChange: () => renderCatalogGrid(),
+    onViewModeChange: () => renderCatalogGrid(),
+    onCheckAllUpdates: async () => {
+      if (checkAllUpdatesInFlight) {
+        showToast(t('toasts.checkAllUpdatesRunning'), { type: 'info' });
+        return;
+      }
+      checkAllUpdatesInFlight = true;
+      try {
+        await ensureProviderAvailabilityChecked();
+        const pcScanPromise = runInstalledScan({ silent: true });
+        const archiveRes = await window.electronAPI.runScan('smart');
+        const [pcRes, webRes] = await Promise.all([
+          pcScanPromise,
+          window.electronAPI.checkWebVersions(),
+          window.electronAPI.scanLocalVersions({ silent: true }),
+        ]);
+
+        await reloadUI();
+
+        if (archiveRes?.error === 'LOCKED') {
+          showToast(t('toasts.archiveScanLocked'), { type: 'warn', duration: 5000 });
+        }
+        if (webRes?.error && !webRes.canceled && !webRes.alreadyRunning) {
+          showToast(t('toasts.onlineCheckFailed', { error: webRes.error }), { type: 'error', duration: 6000 });
+          return;
+        }
+
+        const archiveUpd = webRes?.success ? webRes.count || 0 : 0;
+        const providerUpd = pcRes?.success ? (pcRes.stats?.updatesAvailable ?? 0) : 0;
+        if (archiveUpd > 0 && providerUpd > 0) {
+          showToast(t('toasts.checkAllUpdatesFoundBoth', { archiveCount: archiveUpd, providerCount: providerUpd }), {
+            type: 'success',
+          });
+        } else if (archiveUpd > 0) {
+          showToast(t('toasts.checkAllUpdatesFoundArchive', { count: archiveUpd }), { type: 'success' });
+        } else if (providerUpd > 0) {
+          showToast(t('toasts.checkAllUpdatesFoundProvider', { count: providerUpd }), { type: 'success' });
+        } else {
+          showToast(t('toasts.checkAllUpdatesDone'), { type: 'info' });
+        }
+      } finally {
+        checkAllUpdatesInFlight = false;
+      }
+    },
     onOpenSettings: () => openSettingsModal(),
     onToggleAdminSession: () => toggleAdminSession(),
     onAuthLogin: async () => {

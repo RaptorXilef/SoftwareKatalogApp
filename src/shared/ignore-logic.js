@@ -213,6 +213,46 @@ export function versionsMatchExact(targetVersion, ignoredVersion) {
 }
 
 /**
+ * Findet das zugehoerige Paket aus der Paketliste fuer einen Eintrag der Ignorierliste.
+ * @param {Record<string, any> | null | undefined} entry
+ * @param {Array<Record<string, any>>} [packages]
+ * @returns {Record<string, any> | null}
+ */
+export function findMatchingPackageForIgnoreEntry(entry, packages = []) {
+  if (!entry || typeof entry !== 'object' || !Array.isArray(packages) || packages.length === 0) {
+    return null;
+  }
+
+  const ruleKeys = new Set();
+  const rk = String(entry.packageKey || '')
+    .trim()
+    .toLowerCase();
+  if (rk) ruleKeys.add(rk);
+
+  const rpm = String(entry.packageManager || '')
+    .trim()
+    .toLowerCase();
+  const rpid = String(entry.packageId || '')
+    .trim()
+    .toLowerCase();
+  if (rpm && rpid) ruleKeys.add(`${rpm}:${rpid}`);
+  if (rpid && rpm === 'archive') ruleKeys.add(`archive:${rpid}`);
+
+  if (ruleKeys.size === 0) return null;
+
+  for (const pkg of packages) {
+    if (!pkg || typeof pkg !== 'object') continue;
+    const pkgKeys = getIgnoreMatchKeys(pkg);
+    for (const key of ruleKeys) {
+      if (pkgKeys.has(key)) {
+        return pkg;
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Findet eine passende Ignorier-Regel fuer das Paket und die angebotene Zielversion.
  * @param {Record<string, any> | null | undefined} item
  * @param {unknown} targetVersion

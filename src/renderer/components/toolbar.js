@@ -1,14 +1,24 @@
+import { isCatalogFilterOptionAvailable } from '../../shared/catalog-filter-logic.js';
+import { isPackageVisible, matchesUpdateScope } from '../../shared/unified-packages.js';
 import {
+  getActiveFilterMode,
   getActiveOriginFilter,
   getActiveSortMode,
+  getActiveTag,
+  getCatalogViewMode,
+  getItemStatus,
   getTabCounts,
   getTotalDevPendingUpdates,
   getUpdateScope,
   getUsableProviders,
   isDevTabEnabled,
   isItemVisibleForTab,
+  isProviderUsable,
+  setActiveFilterMode,
   setActiveOriginFilter,
   setActiveSortMode,
+  setActiveTag,
+  setCatalogViewMode,
   setUpdateScope,
   state,
 } from '../state.js';
@@ -208,6 +218,17 @@ function renderOriginFilterBar() {
       .join('');
 }
 
+function renderViewModeToggle() {
+  const container = document.getElementById('viewModeToggle');
+  if (!container) return;
+  const currentMode = getCatalogViewMode();
+  qsa(container, '[data-view-mode]').forEach((btn) => {
+    const isActive = btn.dataset.viewMode === currentMode;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+  });
+}
+
 export function syncToolbarForTab() {
   const devEnabled = isDevTabEnabled();
   if (!devEnabled && state.activeTab === 'dev') {
@@ -228,11 +249,23 @@ export function syncToolbarForTab() {
   const mainToolbar = document.getElementById('mainToolbar');
   if (mainToolbar) mainToolbar.hidden = !isCatalogView;
 
-  const filterSelect = document.getElementById('filterSelect');
-  if (filterSelect) filterSelect.hidden = tab !== 'archive';
-
-  const tagsDetails = document.getElementById('tagsDetails');
-  if (tagsDetails) tagsDetails.hidden = tab !== 'archive';
+  const filterSelect = qsSelect(document, '#filterSelect');
+  if (filterSelect) {
+    filterSelect.hidden = !isCatalogView;
+    if (isCatalogView) {
+      qsa(filterSelect, 'option').forEach((opt) => {
+        if (opt instanceof HTMLOptionElement) {
+          opt.hidden = !isCatalogFilterOptionAvailable(tab, opt.value);
+        }
+      });
+      const mode = getActiveFilterMode(tab);
+      filterSelect.value = mode;
+      if (filterSelect.selectedOptions[0]?.hidden) {
+        setActiveFilterMode('all', tab);
+        filterSelect.value = 'all';
+      }
+    }
+  }
 
   const sortSelect = qsSelect(document, '#sortSelect');
   if (sortSelect) {
@@ -247,7 +280,9 @@ export function syncToolbarForTab() {
     }
   }
 
+  renderViewModeToggle();
   renderOriginFilterBar();
+  renderTagChips();
 
   const updatesBatchBar = document.getElementById('updatesBatchBar');
   if (updatesBatchBar) updatesBatchBar.hidden = tab !== 'updates';
@@ -267,26 +302,59 @@ export function syncToolbarForTab() {
 
 export function renderTagChips() {
   const container = document.getElementById('tagContainer');
+  const tagsDetails = document.getElementById('tagsDetails');
   if (!container) return;
+
+  const tab = state.activeTab;
+  const isCatalogView = tab === 'updates' || tab === 'installed' || tab === 'archive';
+  if (!isCatalogView) {
+    if (tagsDetails) tagsDetails.hidden = true;
+    return;
+  }
 
   const visibleHidden = state.settings.visibleHiddenCats || [];
   const allTags = new Set();
 
-  for (const item of state.catalog) {
-    const isHidden = Boolean(item.hiddenCategory?.trim());
-    if (isHidden && !visibleHidden.includes(item.hiddenCategory)) continue;
-    if (!isItemVisibleForTab({ ...item, inArchive: true }, 'archive')) continue;
-    for (const tag of item.tags) allTags.add(tag);
+  for (const item of state.packages) {
+    if (!isPackageVisible(item, visibleHidden)) continue;
+    if (!item.inArchive && item.origin === 'pc' && item.pcSource !== 'registry' && item.packageManager) {
+      if (!isProviderUsable(item.packageManager)) continue;
+    }
+    if (!isItemVisibleForTab(item, tab)) continue;
+
+    if (tab === 'archive') {
+      if (!item.inArchive) continue;
+    } else if (tab === 'installed') {
+      if (!item.isInstalled) continue;
+    } else if (tab === 'updates') {
+      if (item.origin === 'pc' && item.packageManager && !isProviderUsable(item.packageManager)) continue;
+      const st = getItemStatus(item);
+      if (!matchesUpdateScope(item, st, state.updateScope)) continue;
+    }
+
+    for (const tag of item.tags || []) {
+      if (tag) allTags.add(tag);
+    }
+  }
+
+  const activeTag = getActiveTag(tab);
+  if (activeTag && !allTags.has(activeTag)) {
+    setActiveTag(null, tab);
+  }
+  const effectiveActiveTag = getActiveTag(tab);
+
+  if (tagsDetails) {
+    tagsDetails.hidden = tab !== 'archive' && allTags.size === 0;
   }
 
   const locale = getI18nLocale() || 'en';
   const chips = [
-    `<button type="button" class="tag-chip ${!state.activeTag ? 'active' : ''}" data-tag="all">${escapeHTML(t('common.all'))}</button>`,
+    `<button type="button" class="tag-chip ${!effectiveActiveTag ? 'active' : ''}" data-tag="all">${escapeHTML(t('common.all'))}</button>`,
     ...Array.from(allTags)
       .sort((a, b) => a.localeCompare(b, locale))
       .map(
         (tag) =>
-          `<button type="button" class="tag-chip ${state.activeTag === tag ? 'active' : ''}" data-tag="${escapeHTML(tag)}">${escapeHTML(tag)}</button>`
+          `<button type="button" class="tag-chip ${effectiveActiveTag === tag ? 'active' : ''}" data-tag="${escapeHTML(tag)}">${escapeHTML(tag)}</button>`
       ),
   ];
 
@@ -341,8 +409,18 @@ export function initToolbar(handlers) {
   });
 
   filterSelect?.addEventListener('change', () => {
-    state.filterMode = filterSelect.value;
+    setActiveFilterMode(filterSelect.value);
     handlers.onFilterChange();
+  });
+
+  document.getElementById('viewModeToggle')?.addEventListener('click', async (e) => {
+    const btn = closestEl(e.target, '[data-view-mode]');
+    if (!btn) return;
+    const nextMode = btn.dataset.viewMode;
+    if (!nextMode || nextMode === getCatalogViewMode()) return;
+    await setCatalogViewMode(nextMode);
+    renderViewModeToggle();
+    handlers.onViewModeChange?.(nextMode);
   });
 
   originFilterBar?.addEventListener('click', (e) => {
@@ -350,6 +428,7 @@ export function initToolbar(handlers) {
     if (scopeBtn) {
       setUpdateScope(scopeBtn.dataset.updateScope);
       renderOriginFilterBar();
+      renderTagChips();
       handlers.onFilterChange();
       return;
     }
@@ -365,14 +444,15 @@ export function initToolbar(handlers) {
     const chip = closestEl(e.target, '.tag-chip');
     if (!chip) return;
     const tag = chip.dataset.tag;
-    state.activeTag = tag === 'all' ? null : tag;
+    setActiveTag(tag === 'all' ? null : tag);
     renderTagChips();
     handlers.onFilterChange();
   });
 
-  // Die 3 parallelen Hauptprüfungen
-  document.getElementById('btnCheckArchive')?.addEventListener('click', () => handlers.onScanArchive('smart'));
+  // Hauptprüfungen sortiert nach Nutzerrelevanz
+  document.getElementById('btnCheckAllUpdates')?.addEventListener('click', () => handlers.onCheckAllUpdates?.());
   document.getElementById('btnCheckOnline')?.addEventListener('click', () => handlers.onCheckOnline());
+  document.getElementById('btnCheckArchive')?.addEventListener('click', () => handlers.onScanArchive('smart'));
   document.getElementById('btnCheckLocal')?.addEventListener('click', () => handlers.onCheckLocal());
 
   // Popover-Menü (⋯)

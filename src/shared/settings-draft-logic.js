@@ -5,12 +5,55 @@ import { normalizeEnabledProviders, normalizeProviderSettings } from './provider
 import { normalizeCatalogViewMode, normalizeDefaultSortModes, normalizeStartTab } from './unified-packages.js';
 
 export const SETTINGS_TABS = Object.freeze([
-  { id: 'general', label: '⚙️ Allgemein', icon: '⚙️', labelKey: 'settings.tabs.general' },
-  { id: 'archive', label: '🗄️ Archiv & Downloads', icon: '🗄️', labelKey: 'settings.tabs.archive' },
-  { id: 'providers', label: '📦 Paketmanager', icon: '📦', labelKey: 'settings.tabs.providers' },
-  { id: 'updates', label: '🔔 Hintergrund & Updates', icon: '🔔', labelKey: 'settings.tabs.updates' },
-  { id: 'security', label: '🛡️ Sicherheit & Richtlinien', icon: '🛡️', labelKey: 'settings.tabs.security' },
-  { id: 'maintenance', label: '🛠️ Wartung & Über', icon: '🛠️', labelKey: 'settings.tabs.maintenance' },
+  {
+    id: 'general',
+    label: '✨ Start & Aussehen',
+    icon: '✨',
+    labelKey: 'settings.tabs.general',
+    descKey: 'settings.tabDescriptions.general',
+  },
+  {
+    id: 'updates',
+    label: '🔔 Updates & Automatik',
+    icon: '🔔',
+    labelKey: 'settings.tabs.updates',
+    descKey: 'settings.tabDescriptions.updates',
+  },
+  {
+    id: 'archive',
+    label: '🗄️ Archiv & Downloads',
+    icon: '🗄️',
+    labelKey: 'settings.tabs.archive',
+    descKey: 'settings.tabDescriptions.archive',
+  },
+  {
+    id: 'providers',
+    label: '📦 Paketmanager',
+    icon: '📦',
+    labelKey: 'settings.tabs.providers',
+    descKey: 'settings.tabDescriptions.providers',
+  },
+  {
+    id: 'security',
+    label: '🛡️ Admin & Sicherheit',
+    icon: '🛡️',
+    labelKey: 'settings.tabs.security',
+    descKey: 'settings.tabDescriptions.security',
+  },
+  {
+    id: 'policies',
+    label: '📋 Zugriffsrichtlinien',
+    icon: '📋',
+    labelKey: 'settings.tabs.policies',
+    descKey: 'settings.tabDescriptions.policies',
+  },
+  {
+    id: 'maintenance',
+    label: '🛠️ Wartung & Info',
+    icon: '🛠️',
+    labelKey: 'settings.tabs.maintenance',
+    descKey: 'settings.tabDescriptions.maintenance',
+  },
 ]);
 
 const VALID_SETTINGS_TAB_IDS = new Set(SETTINGS_TABS.map((t) => t.id));
@@ -22,14 +65,16 @@ const DEFAULT_FILENAME_PATTERN = '{Name}_v{Version}{Arch}{Ext}';
 /**
  * Normalisiert eine Tab-ID fuer das Einstellungs-Modal.
  * @param {unknown} tab
- * @returns {'general' | 'archive' | 'providers' | 'updates' | 'security' | 'maintenance'}
+ * @returns {'general' | 'updates' | 'archive' | 'providers' | 'security' | 'policies' | 'maintenance'}
  */
 export function normalizeSettingsTab(tab) {
   const clean = String(tab || '')
     .trim()
     .toLowerCase();
   if (VALID_SETTINGS_TAB_IDS.has(clean)) {
-    return /** @type {'general' | 'archive' | 'providers' | 'updates' | 'security' | 'maintenance'} */ (clean);
+    return /** @type {'general' | 'updates' | 'archive' | 'providers' | 'security' | 'policies' | 'maintenance'} */ (
+      clean
+    );
   }
   return 'general';
 }

@@ -5,6 +5,7 @@ import {
   buildIgnoreEntryFromPackage,
   filterIgnoredEntries,
   findMatchingIgnoreRule,
+  findMatchingPackageForIgnoreEntry,
   getIgnorePackageKey,
   IGNORE_EXPORT_FORMAT,
   isUpdateIgnored,
@@ -408,5 +409,57 @@ describe('ignore-logic: Export / Import-Validierung & Merge', () => {
     const replaced = mergeIgnoredUpdates(existing, imported, { mode: 'replace', generateId: () => 'gen-id' });
     assert.equal(replaced.added, 3);
     assert.equal(replaced.total, 3);
+  });
+});
+
+describe('ignore-logic: Paket-Zuordnung fuer Einmal-Update', () => {
+  it('findet passende Pakete aus Katalog und PC-Liste fuer Ignorier-Eintraege', () => {
+    const packages = [
+      {
+        id: 'arch-vlc',
+        name: 'VLC Media Player',
+        inArchive: true,
+        packageManager: 'winget',
+        packageId: 'VideoLAN.VLC',
+      },
+      {
+        id: 'arch-custom',
+        name: 'Eigenes Tool',
+        inArchive: true,
+        packageManager: '',
+        packageId: '',
+      },
+      {
+        id: 'winget:git.git',
+        name: 'Git',
+        inArchive: false,
+        packageManager: 'winget',
+        packageId: 'Git.Git',
+      },
+    ];
+
+    const vlcMatch = findMatchingPackageForIgnoreEntry(
+      { packageKey: 'winget:videolan.vlc', packageManager: 'winget', packageId: 'VideoLAN.VLC' },
+      packages
+    );
+    assert.equal(vlcMatch?.id, 'arch-vlc');
+
+    const archiveMatch = findMatchingPackageForIgnoreEntry(
+      { packageKey: 'archive:arch-custom', packageManager: 'archive', packageId: 'arch-custom' },
+      packages
+    );
+    assert.equal(archiveMatch?.id, 'arch-custom');
+
+    const pcMatch = findMatchingPackageForIgnoreEntry(
+      { packageKey: 'winget:git.git', packageManager: 'winget', packageId: 'Git.Git' },
+      packages
+    );
+    assert.equal(pcMatch?.id, 'winget:git.git');
+
+    const missing = findMatchingPackageForIgnoreEntry(
+      { packageKey: 'winget:unknown.app', packageManager: 'winget', packageId: 'Unknown.App' },
+      packages
+    );
+    assert.equal(missing, null);
   });
 });

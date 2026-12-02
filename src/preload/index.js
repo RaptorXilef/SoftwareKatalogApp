@@ -168,6 +168,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   checkArchivePath: (rawPath, index) => ipcRenderer.invoke('check-archive-path', rawPath, index),
   saveSettings: (settings) => ipcRenderer.invoke('save-settings', settings),
   saveFavorites: (favorites) => ipcRenderer.invoke('save-favorites', favorites),
+  saveCatalogViewMode: (viewMode) => ipcRenderer.invoke('save-catalog-view-mode', viewMode),
   selectDir: (opts) => ipcRenderer.invoke('select-dir', opts),
   selectFile: (filters, returnAbsolute = false) => ipcRenderer.invoke('select-file', filters, returnAbsolute),
   resetPaths: (type) => ipcRenderer.invoke('reset-paths', type),

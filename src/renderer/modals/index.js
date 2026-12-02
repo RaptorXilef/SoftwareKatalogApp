@@ -16,13 +16,18 @@ import { renderWingetMatcherModal } from './winget-matcher-modal.js';
 
 /** @type {(opts?: any) => Promise<void> | void} */
 let reloadHandler = () => {};
+/** @type {(items: any[], opts?: any) => Promise<any> | any} */
+let enqueueUpdatesHandler = () => ({ success: false });
 
 /**
- * @param {{ onReload?: (opts?: any) => Promise<void> | void }} [options]
+ * @param {{ onReload?: (opts?: any) => Promise<void> | void, onEnqueueUpdates?: (items: any[], opts?: any) => Promise<any> | any }} [options]
  */
-export function initModals({ onReload } = {}) {
+export function initModals({ onReload, onEnqueueUpdates } = {}) {
   if (typeof onReload === 'function') {
     reloadHandler = onReload;
+  }
+  if (typeof onEnqueueUpdates === 'function') {
+    enqueueUpdatesHandler = onEnqueueUpdates;
   }
 }
 
@@ -31,9 +36,18 @@ export async function triggerCatalogReload(opts) {
   await reloadHandler(opts);
 }
 
+/**
+ * @param {Array<Record<string, any>>} items
+ * @param {Record<string, any>} [opts]
+ */
+export async function triggerEnqueueUpdates(items, opts = {}) {
+  return enqueueUpdatesHandler(items, opts);
+}
+
 export function resetModalContent() {
   const content = document.getElementById('modalContent');
   if (!content) return;
+  content.classList.remove('modal-settings');
   content.onclick = null;
   content.onchange = null;
   content.oninput = null;

@@ -128,13 +128,52 @@
         </optgroup>
       </select>
 
-      <!-- Die 3 klaren Hauptaktionen (können parallel laufen!) -->
+      <fieldset id="viewModeToggle" class="view-mode-toggle" aria-label="View mode" data-i18n-aria-label="toolbar.viewModeAria">
+        <button
+          type="button"
+          class="view-mode-btn active"
+          data-view-mode="cards"
+          aria-pressed="true"
+          title="Card view"
+          aria-label="Card view"
+          data-i18n-title="toolbar.viewModeCardsTitle"
+          data-i18n-aria-label="toolbar.viewModeCardsTitle"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"></rect>
+            <rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"></rect>
+            <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"></rect>
+            <rect x="9" y="9" width="5.5" height="5.5" rx="1.2"></rect>
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="view-mode-btn"
+          data-view-mode="table"
+          aria-pressed="false"
+          title="Table view"
+          aria-label="Table view"
+          data-i18n-title="toolbar.viewModeTableTitle"
+          data-i18n-aria-label="toolbar.viewModeTableTitle"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="2" width="13" height="2.4" rx="0.9"></rect>
+            <rect x="1.5" y="6.8" width="13" height="2.4" rx="0.9"></rect>
+            <rect x="1.5" y="11.6" width="13" height="2.4" rx="0.9"></rect>
+          </svg>
+        </button>
+      </fieldset>
+
+      <!-- Hauptprüfungen sortiert nach Nutzerrelevanz (können parallel laufen!) -->
       <div class="toolbar-checks">
-        <button type="button" id="btnCheckArchive" class="btn btn-archive" title="Checks the Archive for new folders and changed setup files" data-i18n-title="toolbar.checkArchiveTitle">
-          🔄 <span data-i18n="toolbar.checkArchive">Check Archive</span>
+        <button type="button" id="btnCheckAllUpdates" class="btn btn-primary" title="Checks PC (installed versions), online sources, and the Archive for updates" data-i18n-title="toolbar.checkAllUpdatesTitle">
+          🔄 <span data-i18n="toolbar.checkAllUpdates">Check for Updates</span>
         </button>
         <button type="button" id="btnCheckOnline" class="btn btn-online" title="Checks online (GitHub, Winget, Web) for newer versions" data-i18n-title="toolbar.checkOnlineTitle">
           🌐 <span data-i18n="toolbar.checkOnline">Online Updates</span>
+        </button>
+        <button type="button" id="btnCheckArchive" class="btn btn-archive" title="Checks the Archive for new folders and changed setup files" data-i18n-title="toolbar.checkArchiveTitle">
+          🗄️ <span data-i18n="toolbar.checkArchive">Check Archive</span>
         </button>
         <button type="button" id="btnCheckLocal" class="btn btn-local" title="Scans installed PC programs (Winget &amp; Registry) and local versions" data-i18n-title="toolbar.checkLocalTitle">
           💻 <span data-i18n="toolbar.checkLocal">Check PC</span>

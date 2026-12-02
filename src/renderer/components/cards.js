@@ -1,3 +1,4 @@
+import { getSelectedDownloadableArchiveItems, matchesCatalogStatusFilter } from '../../shared/catalog-filter-logic.js';
 import { buildCatalogTableRowModel, getCatalogTableColumns } from '../../shared/catalog-table-logic.js';
 import { getInstallModeBadge } from '../../shared/installer-logic.js';
 import { formatScanProgressBanner, formatSourceNameList } from '../../shared/scan-progress-logic.js';
@@ -11,13 +12,13 @@ import {
 import { compareVersions } from '../../shared/version.js';
 import {
   evaluateItemPolicy,
+  getActiveFilterMode,
   getActiveOriginFilter,
   getActiveSortMode,
+  getActiveTag,
   getCatalogViewMode,
   getItemStatus,
   getSelectedIdsForTab,
-  hasAnyLocalPath,
-  hasOnlineSource,
   isItemNew,
   isItemVisibleForTab,
   isProviderUsable,
@@ -274,6 +275,9 @@ function matchesTabAndFilter(item, st) {
 
   if (!isItemVisibleForTab(item, tab)) return false;
 
+  const activeFilterMode = getActiveFilterMode(tab);
+  const activeTag = getActiveTag(tab);
+
   if (tab === 'updates') {
     if (!isProviderItemVisible(item)) return false;
     if (item.origin === 'pc' && item.packageManager && !isProviderUsable(item.packageManager)) return false;
@@ -282,7 +286,9 @@ function matchesTabAndFilter(item, st) {
     if (!['all', 'in-archive', 'not-in-archive'].includes(originFilter) && !isProviderUsable(originFilter)) {
       return false;
     }
-    return matchesProviderFilter(item, originFilter);
+    if (!matchesProviderFilter(item, originFilter)) return false;
+    if (activeTag && (!Array.isArray(item.tags) || !item.tags.includes(activeTag))) return false;
+    return matchesCatalogStatusFilter(item, st, activeFilterMode);
   }
 
   if (tab === 'installed') {
@@ -292,24 +298,15 @@ function matchesTabAndFilter(item, st) {
     if (!['all', 'in-archive', 'not-in-archive'].includes(originFilter) && !isProviderUsable(originFilter)) {
       return false;
     }
-    return matchesProviderFilter(item, originFilter);
+    if (!matchesProviderFilter(item, originFilter)) return false;
+    if (activeTag && (!Array.isArray(item.tags) || !item.tags.includes(activeTag))) return false;
+    return matchesCatalogStatusFilter(item, st, activeFilterMode);
   }
 
   // Archiv-Tab
   if (!item.inArchive) return false;
-  if (state.activeTag && !item.tags.includes(state.activeTag)) return false;
-
-  if (state.filterMode === 'any-update' && !st.hasWebUpdate && !st.hasArchiveUpdate) return false;
-  if (state.filterMode === 'webupdate' && !st.hasWebUpdate) return false;
-  if (state.filterMode === 'archiveupdate' && !st.hasArchiveUpdate) return false;
-  if (state.filterMode === 'installed' && !item.isInstalled) return false;
-  if (state.filterMode === 'missing-path') {
-    const isStandard = !item.softwareType || item.softwareType === 'default';
-    if (!isStandard || hasAnyLocalPath(item)) return false;
-  }
-  if (state.filterMode === 'missing-web' && hasOnlineSource(item)) return false;
-
-  return true;
+  if (activeTag && (!Array.isArray(item.tags) || !item.tags.includes(activeTag))) return false;
+  return matchesCatalogStatusFilter(item, st, activeFilterMode);
 }
 
 function getTabBaseCount(visibleHidden) {
@@ -834,7 +831,7 @@ function renderEmptyState() {
     return `
       <div class="empty-state">
         <h3>${escapeHTML(t('empty.archiveEmptyTitle'))}</h3>
-        <p>${escapeHTML(t('empty.archiveEmptyDescPrefix'))}<strong>🔄 ${escapeHTML(t('toolbar.checkArchive'))}</strong>${escapeHTML(t('empty.archiveEmptyDescSuffix'))}</p>
+        <p>${escapeHTML(t('empty.archiveEmptyDescPrefix'))}<strong>🗄️ ${escapeHTML(t('toolbar.checkArchive'))}</strong>${escapeHTML(t('empty.archiveEmptyDescSuffix'))}</p>
       </div>
     `;
   }
@@ -860,6 +857,11 @@ export function getPendingArchiveWebUpdateItems() {
     }
   }
   return items;
+}
+
+export function getSelectedDownloadableArchiveUpdateItems(entries = null) {
+  const activeEntries = entries ?? getVisibleUpdateEntries();
+  return getSelectedDownloadableArchiveItems(activeEntries, state.selectedUpdateIds);
 }
 
 export function getVisibleUpdateEntries() {
@@ -888,6 +890,7 @@ export function renderUpdatesBatchBar(entries = null) {
   const allSelected = totalCount > 0 && selectedCount === totalCount;
   const someSelected = selectedCount > 0 && selectedCount < totalCount;
   const pendingArchiveDownloads = getPendingArchiveWebUpdateItems().length;
+  const selectedArchiveDownloads = getSelectedDownloadableArchiveUpdateItems(activeEntries).length;
   const ignoredCount = state.ignoredUpdates.length;
   const disabledAttr = state.isBatchActionRunning ? 'disabled' : '';
 
@@ -895,12 +898,10 @@ export function renderUpdatesBatchBar(entries = null) {
     selectedCount > 0 ? activeEntries.filter((e) => state.selectedUpdateIds.has(e.item.id)) : activeEntries;
   let silentCount = 0;
   let protectedCount = 0;
-  let policySilentOnlyCount = 0;
   let adwareConflictCount = 0;
 
   for (const { item } of modeSourceEntries) {
     const policyEval = evaluateItemPolicy(item, 'update');
-    if (policyEval.silentOnly) policySilentOnlyCount++;
     if (policyEval.adwareConflict) adwareConflictCount++;
     if (!item.inArchive) continue;
     const badge = getInstallModeBadge(item);
@@ -908,7 +909,6 @@ export function renderUpdatesBatchBar(entries = null) {
     else if (badge?.type === 'protected') protectedCount++;
   }
 
-  const allSilentOnly = modeSourceEntries.length > 0 && policySilentOnlyCount === modeSourceEntries.length;
   const anySilentOnly =
     activeEntries.length > 0 && activeEntries.every(({ item }) => evaluateItemPolicy(item, 'update').silentOnly);
 
@@ -935,14 +935,6 @@ export function renderUpdatesBatchBar(entries = null) {
   }
   const modePillsHtml = modePills.length > 0 ? `<div class="batch-mode-pills">${modePills.join('')}</div>` : '';
 
-  const standardAllBtnHtml = anySilentOnly
-    ? ''
-    : `<button type="button" class="btn btn-primary" id="btnUpdateAllStandard" ${totalCount === 0 || state.isBatchActionRunning ? 'disabled' : ''}>
-        ⬆️ ${escapeHTML(t('batch.updateAll'))} <span class="btn-count-badge">${totalCount}</span>
-      </button>`;
-  const silentAllBtnCls = anySilentOnly ? 'btn-primary' : 'btn-local';
-  const selectedBtnLabel = allSilentOnly ? `⚡ ${t('batch.updateSelectedSilent')}` : `⬆️ ${t('batch.updateSelected')}`;
-
   bar.hidden = false;
   bar.innerHTML = `
     <div class="batch-bar-left">
@@ -960,12 +952,14 @@ export function renderUpdatesBatchBar(entries = null) {
       <button type="button" class="btn btn-online" id="btnBatchDownloadArchive" ${pendingArchiveDownloads === 0 || state.isBatchActionRunning ? 'disabled' : ''}>
         ⬇️ ${escapeHTML(t('batch.downloadOnlineToArchive'))} <span class="btn-count-badge">${pendingArchiveDownloads}</span>
       </button>
-      ${standardAllBtnHtml}
-      <button type="button" class="btn ${silentAllBtnCls}" id="btnUpdateAllSilent" ${totalCount === 0 || state.isBatchActionRunning ? 'disabled' : ''}>
-        ⚡ ${escapeHTML(t('batch.updateAllSilent'))} <span class="btn-count-badge">${totalCount}</span>
+      <button type="button" class="btn btn-ghost" id="btnBatchDownloadSelectedArchive" ${selectedArchiveDownloads === 0 || state.isBatchActionRunning ? 'disabled' : ''}>
+        📥 ${escapeHTML(t('batch.downloadSelectedOnlineToArchive'))} <span class="btn-count-badge">${selectedArchiveDownloads}</span>
+      </button>
+      <button type="button" class="btn btn-primary" id="btnUpdateAll" ${totalCount === 0 || state.isBatchActionRunning ? 'disabled' : ''}>
+        ⬆️ ${escapeHTML(t('batch.updateAll'))} <span class="btn-count-badge">${totalCount}</span>
       </button>
       <button type="button" class="btn btn-ghost" id="btnBatchUpdateSelected" ${selectedCount === 0 ? 'disabled' : disabledAttr}>
-        ${escapeHTML(selectedBtnLabel)} <span class="btn-count-badge">${selectedCount}</span>
+        ⬆️ ${escapeHTML(t('batch.updateSelected'))} <span class="btn-count-badge">${selectedCount}</span>
       </button>
     </div>
   `;

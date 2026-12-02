@@ -98,6 +98,7 @@ export async function renderSettingsModal(initialTab = 'general') {
   const modal = document.getElementById('modalContent');
   if (!overlay || !modal) return;
   resetModalContent();
+  modal.classList.add('modal-settings');
   const modalToken = ++activeSettingsToken;
   let activeTab = normalizeSettingsTab(initialTab);
 
@@ -994,13 +995,27 @@ export async function renderSettingsModal(initialTab = 'general') {
     (tab) => `
       <button
         type="button"
-        class="tab-btn settings-tab-btn ${tab.id === activeTab ? 'active' : ''}"
+        class="settings-nav-btn ${tab.id === activeTab ? 'active' : ''}"
         role="tab"
         aria-selected="${tab.id === activeTab ? 'true' : 'false'}"
         data-settings-tab="${tab.id}"
-      >${escapeHTML(tab.icon ? `${tab.icon} ${t(tab.labelKey)}` : tab.label)}</button>
+      >
+        <span class="settings-nav-icon" aria-hidden="true">${escapeHTML(tab.icon || '')}</span>
+        <span class="settings-nav-label">${escapeHTML(t(tab.labelKey))}</span>
+      </button>
     `
   ).join('');
+
+  const renderPanelHeaderHtml = (tabId) => {
+    const meta = SETTINGS_TABS.find((entry) => entry.id === tabId);
+    if (!meta) return '';
+    return `
+      <header class="settings-panel-head">
+        <h3>${escapeHTML(`${meta.icon} ${t(meta.labelKey)}`)}</h3>
+        <p class="muted">${escapeHTML(t(meta.descKey))}</p>
+      </header>
+    `;
+  };
 
   const installModeInfo = formatInstallModeInfo(info.installKind, info.arch, {
     isPackaged: info.isPackaged,
@@ -1159,12 +1174,9 @@ export async function renderSettingsModal(initialTab = 'general') {
       .join('');
   };
 
-  const renderBackgroundSectionHtml = () => {
+  const renderStartupTraySectionHtml = () => {
     const isPortableMode = info.installKind !== 'installed';
     const autostartSupported = currentAutostartStatus?.supported !== false;
-    const isElevatedNow = Boolean(
-      currentAdminStatus?.isProcessElevated || currentAdminStatus?.mode === 'elevated' || currentBgStatus?.isElevated
-    );
     const hasAdminTask = Boolean(currentAutostartStatus?.adminTaskExists);
     const hasNormalAutostart = Boolean(currentAutostartStatus?.normalEnabled);
 
@@ -1175,6 +1187,61 @@ export async function renderSettingsModal(initialTab = 'general') {
         : hasNormalAutostart
           ? `<span class="admin-session-status-badge is-active" id="settingsAutostartBadge">🟢 ${escapeHTML(t('settings.background.autostartNormal'))}</span>`
           : `<span class="admin-session-status-badge is-off" id="settingsAutostartBadge">⚪ ${escapeHTML(t('settings.background.autostartOff'))}</span>`;
+
+    return `
+      <div class="settings-card-head">
+        <h4>🚀 ${escapeHTML(t('settings.general.startupTrayTitle'))}</h4>
+        ${autostartBadge}
+      </div>
+
+      ${
+        isPortableMode
+          ? `<div class="auth-integrity-banner is-warn bg-portable-hint" role="status">ℹ️ ${escapeHTML(t('settings.background.portableHint', { mode: installModeInfo.label }))}</div>`
+          : ''
+      }
+
+      <div class="settings-subgroup">
+        <label class="check-row">
+          <input type="checkbox" id="cfgAutostartEnabled" ${draftSettings.autostartEnabled ? 'checked' : ''} ${autostartSupported ? '' : 'disabled'}>
+          <span>${escapeHTML(t('settings.background.autostartCheckboxPrefix'))}<code>--tray</code>${escapeHTML(t('settings.background.autostartCheckboxSuffix'))}</span>
+        </label>
+        <label class="form-field">
+          <span>${escapeHTML(t('settings.background.autostartModeLabel'))}</span>
+          <select id="cfgAutostartMode" ${autostartSupported ? '' : 'disabled'}>
+            <option value="normal" ${draftSettings.autostartMode === 'normal' ? 'selected' : ''}>${escapeHTML(t('settings.background.autostartModeNormal'))}</option>
+            <option value="admin" ${draftSettings.autostartMode === 'admin' ? 'selected' : ''}>${escapeHTML(t('settings.background.autostartModeAdmin', { taskName: AUTOSTART_TASK_NAME }))}</option>
+          </select>
+        </label>
+        <p class="panel-hint">
+          ${escapeHTML(t('settings.background.autostartAdminHintPrefix'))}<code>AtLogOn</code>${escapeHTML(t('settings.background.autostartAdminHintSuffix'))}
+        </p>
+      </div>
+
+      <hr class="settings-divider">
+
+      <div class="settings-subgroup">
+        <label class="check-row">
+          <input type="checkbox" id="cfgMinimizeToTrayOnClose" ${draftSettings.minimizeToTrayOnClose ? 'checked' : ''}>
+          <span>${escapeHTML(t('settings.background.minimizeToTrayLabel'))}</span>
+        </label>
+        <p class="panel-hint">
+          ${escapeHTML(t('settings.background.trayArgsHintPrefix'))}<code>--tray</code>${escapeHTML(t('settings.background.trayArgsHintMid'))}<code>--minimized</code>${escapeHTML(t('settings.background.trayArgsHintSuffix'))}
+        </p>
+        <label class="check-row">
+          <input type="checkbox" id="cfgScanOnStartup" ${draftSettings.scanOnStartup ? 'checked' : ''}>
+          <span>${escapeHTML(t('settings.updates.scanOnStartupLabel'))}</span>
+        </label>
+        <p class="panel-hint">${escapeHTML(t('settings.updates.scanOnStartupHint'))}</p>
+      </div>
+    `;
+  };
+
+  const renderBackgroundSectionHtml = () => {
+    const autostartSupported = currentAutostartStatus?.supported !== false;
+    const isElevatedNow = Boolean(
+      currentAdminStatus?.isProcessElevated || currentAdminStatus?.mode === 'elevated' || currentBgStatus?.isElevated
+    );
+    const hasAdminTask = Boolean(currentAutostartStatus?.adminTaskExists);
 
     const lastCheckText = currentBgStatus?.lastCheckAt
       ? t('settings.background.lastCheck', {
@@ -1259,47 +1326,7 @@ export async function renderSettingsModal(initialTab = 'general') {
         `;
 
     return `
-      <h3>🔔 ${escapeHTML(t('settings.background.title'))}</h3>
-
-      ${
-        isPortableMode
-          ? `<div class="auth-integrity-banner is-warn bg-portable-hint" role="status">ℹ️ ${escapeHTML(t('settings.background.portableHint', { mode: installModeInfo.label }))}</div>`
-          : ''
-      }
-
-      <div class="auth-policy-box bg-settings-group">
-        <h4>🖥️ ${escapeHTML(t('settings.background.trayTitle'))}</h4>
-        <label class="check-row">
-          <input type="checkbox" id="cfgMinimizeToTrayOnClose" ${draftSettings.minimizeToTrayOnClose ? 'checked' : ''}>
-          <span>${escapeHTML(t('settings.background.minimizeToTrayLabel'))}</span>
-        </label>
-        <p class="panel-hint">
-          ${escapeHTML(t('settings.background.trayArgsHintPrefix'))}<code>--tray</code>${escapeHTML(t('settings.background.trayArgsHintMid'))}<code>--minimized</code>${escapeHTML(t('settings.background.trayArgsHintSuffix'))}
-        </p>
-      </div>
-
-      <div class="auth-policy-box bg-settings-group">
-        <div class="auth-status-top">
-          <h4>🚀 ${escapeHTML(t('settings.background.autostartTitle'))}</h4>
-          ${autostartBadge}
-        </div>
-        <label class="check-row">
-          <input type="checkbox" id="cfgAutostartEnabled" ${draftSettings.autostartEnabled ? 'checked' : ''} ${autostartSupported ? '' : 'disabled'}>
-          <span>${escapeHTML(t('settings.background.autostartCheckboxPrefix'))}<code>--tray</code>${escapeHTML(t('settings.background.autostartCheckboxSuffix'))}</span>
-        </label>
-        <label class="form-field">
-          <span>${escapeHTML(t('settings.background.autostartModeLabel'))}</span>
-          <select id="cfgAutostartMode" ${autostartSupported ? '' : 'disabled'}>
-            <option value="normal" ${draftSettings.autostartMode === 'normal' ? 'selected' : ''}>${escapeHTML(t('settings.background.autostartModeNormal'))}</option>
-            <option value="admin" ${draftSettings.autostartMode === 'admin' ? 'selected' : ''}>${escapeHTML(t('settings.background.autostartModeAdmin', { taskName: AUTOSTART_TASK_NAME }))}</option>
-          </select>
-        </label>
-        <p class="panel-hint">
-          ${escapeHTML(t('settings.background.autostartAdminHintPrefix'))}<code>AtLogOn</code>${escapeHTML(t('settings.background.autostartAdminHintSuffix'))}
-        </p>
-      </div>
-
-      <div class="auth-policy-box bg-settings-group">
+      <div class="settings-card">
         <h4>🔄 ${escapeHTML(t('settings.background.periodicTitle'))}</h4>
         <label class="check-row">
           <input type="checkbox" id="cfgBackgroundCheckEnabled" ${draftSettings.backgroundCheckEnabled ? 'checked' : ''}>
@@ -1334,8 +1361,8 @@ export async function renderSettingsModal(initialTab = 'general') {
         </label>
       </div>
 
-      <div class="auth-policy-box bg-settings-group">
-        <div class="auth-status-top">
+      <div class="settings-card">
+        <div class="settings-card-head">
           <h4>⚡ ${escapeHTML(t('settings.background.autoUpdateTitle'))}</h4>
           ${
             draftSettings.autoUpdateEnabled && currentBgStatus?.autoUpdatePaused
@@ -1365,230 +1392,131 @@ export async function renderSettingsModal(initialTab = 'general') {
   };
 
   modal.innerHTML = `
-    <div class="modal-header">
-      <h2>${escapeHTML(t('settings.title'))}</h2>
+    <div class="modal-header settings-modal-header">
+      <h2>⚙️ ${escapeHTML(t('settings.title'))}</h2>
       <button type="button" class="icon-btn" data-settings-action="close" title="${escapeHTML(t('common.close'))}" aria-label="${escapeHTML(t('common.close'))}">✕</button>
     </div>
 
-    <nav class="modal-tabs settings-tabs" role="tablist" aria-label="${escapeHTML(t('settings.tabsAria'))}">
-      ${tabsNavHtml}
-    </nav>
+    <div class="settings-shell">
+      <nav class="settings-sidebar" role="tablist" aria-label="${escapeHTML(t('settings.tabsAria'))}">
+        ${tabsNavHtml}
+      </nav>
 
-    <div class="modal-body settings-body">
-      <!-- TAB 1: ALLGEMEIN -->
-      <section class="tab-panel" role="tabpanel" data-settings-panel="general" ${activeTab === 'general' ? '' : 'hidden'}>
-        <section class="settings-section">
-          <h3>⚙️ ${escapeHTML(t('settings.general.sectionTitle'))}</h3>
-          <div class="form-grid-2">
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.general.languageLabel'))}</span>
-              <select id="cfgLanguage">
-                ${languageOptionsHtml}
-              </select>
-            </label>
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.general.startTabLabel'))}</span>
-              <select id="cfgStartTab">
-                <option value="updates" ${draftSettings.startTab === 'updates' ? 'selected' : ''}>⬆️ ${escapeHTML(`${t('tabs.updates')}${t('settings.general.startTabDefaultSuffix')}`)}</option>
-                <option value="installed" ${draftSettings.startTab === 'installed' ? 'selected' : ''}>💻 ${escapeHTML(t('tabs.installed'))}</option>
-                <option value="archive" ${draftSettings.startTab === 'archive' ? 'selected' : ''}>🗄️ ${escapeHTML(t('tabs.archive'))}</option>
-                <option value="bundles" ${draftSettings.startTab === 'bundles' ? 'selected' : ''}>📦 ${escapeHTML(t('tabs.bundles'))}</option>
-                <option value="discover" ${draftSettings.startTab === 'discover' ? 'selected' : ''}>🛍️ ${escapeHTML(t('tabs.discover'))}</option>
-                <option value="dev" ${draftSettings.startTab === 'dev' ? 'selected' : ''} ${draftSettings.showDevTab ? '' : 'hidden'}>🛠️ ${escapeHTML(t('tabs.dev'))}</option>
-              </select>
-            </label>
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.general.catalogViewModeLabel'))}</span>
-              <select id="cfgCatalogViewMode">
-                <option value="cards" ${draftSettings.catalogViewMode === 'cards' ? 'selected' : ''}>🗂️ ${escapeHTML(t('settings.general.viewModeCards'))}</option>
-                <option value="table" ${draftSettings.catalogViewMode === 'table' ? 'selected' : ''}>📋 ${escapeHTML(t('settings.general.viewModeTable'))}</option>
-              </select>
-            </label>
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.general.newBadgeDaysLabel'))}</span>
-              <input type="number" id="cfgNewBadgeDays" value="${draftSettings.newBadgeDays}" min="0" max="365">
-            </label>
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.general.versionDepthLabel'))}</span>
-              <input type="number" id="cfgVersionDepth" value="${draftSettings.versionCompareDepth}" min="1" max="10">
-            </label>
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.general.defaultSortUpdates'))}</span>
-              <select id="cfgDefaultSortUpdates">
-                <option value="az" ${draftSettings.defaultSortModes.updates === 'az' ? 'selected' : ''}>${escapeHTML(`${t('settings.general.sortOptionAz')}${t('settings.general.sortDefaultSuffix')}`)}</option>
-                <option value="updates" ${draftSettings.defaultSortModes.updates === 'updates' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdates'))}</option>
-                <option value="webarchive" ${draftSettings.defaultSortModes.updates === 'webarchive' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionWebArchive'))}</option>
-                <option value="update" ${draftSettings.defaultSortModes.updates === 'update' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdate'))}</option>
-              </select>
-            </label>
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.general.defaultSortInstalled'))}</span>
-              <select id="cfgDefaultSortInstalled">
-                <option value="az" ${draftSettings.defaultSortModes.installed === 'az' ? 'selected' : ''}>${escapeHTML(`${t('settings.general.sortOptionAz')}${t('settings.general.sortDefaultSuffix')}`)}</option>
-                <option value="updates" ${draftSettings.defaultSortModes.installed === 'updates' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdates'))}</option>
-                <option value="webarchive" ${draftSettings.defaultSortModes.installed === 'webarchive' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionWebArchive'))}</option>
-                <option value="update" ${draftSettings.defaultSortModes.installed === 'update' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdate'))}</option>
-              </select>
-            </label>
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.general.defaultSortArchive'))}</span>
-              <select id="cfgDefaultSortArchive">
-                <option value="az" ${draftSettings.defaultSortModes.archive === 'az' ? 'selected' : ''}>${escapeHTML(`${t('settings.general.sortOptionAz')}${t('settings.general.sortDefaultSuffix')}`)}</option>
-                <option value="updates" ${draftSettings.defaultSortModes.archive === 'updates' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdates'))}</option>
-                <option value="webarchive" ${draftSettings.defaultSortModes.archive === 'webarchive' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionWebArchive'))}</option>
-                <option value="update" ${draftSettings.defaultSortModes.archive === 'update' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdate'))}</option>
-                <option value="installed" ${draftSettings.defaultSortModes.archive === 'installed' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionInstalled'))}</option>
-                <option value="newest" ${draftSettings.defaultSortModes.archive === 'newest' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionNewest'))}</option>
-                <option value="updated" ${draftSettings.defaultSortModes.archive === 'updated' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdated'))}</option>
-              </select>
-            </label>
-          </div>
-          <label class="check-row">
-            <input type="checkbox" id="cfgShowDevTab" ${draftSettings.showDevTab ? 'checked' : ''}>
-            <span>🛠️ ${escapeHTML(t('settings.general.showDevTabLabel'))}</span>
-          </label>
-          <p class="panel-hint">
-            ${escapeHTML(t('settings.general.languageHintPrefix'))}<code>fr.json</code>${escapeHTML(t('settings.general.languageHintSuffix'))}
-            <code>${escapeHTML(userLocalesDir)}</code>
-            ${userLocalesDir ? `<button type="button" class="btn btn-ghost btn-xs" data-settings-action="open-locales-dir">📁 data/locales/</button>` : ''}
-          </p>
-        </section>
+      <div class="modal-body settings-body">
+        <!-- TAB 1: START & AUSSEHEN -->
+        <section class="tab-panel settings-tab-panel" role="tabpanel" data-settings-panel="general" ${activeTab === 'general' ? '' : 'hidden'}>
+          ${renderPanelHeaderHtml('general')}
 
-        <section class="settings-section">
-          <h3>👁️ ${escapeHTML(t('settings.general.hiddenCatsTitle'))}</h3>
-          <div class="form-field">
-            <span>${escapeHTML(t('settings.general.hiddenCatsLabel'))}</span>
-            <div class="hidden-cats-wrap">${hiddenCheckboxes}</div>
-          </div>
-        </section>
-      </section>
-
-      <!-- TAB 2: ARCHIV & DOWNLOADS -->
-      <section class="tab-panel" role="tabpanel" data-settings-panel="archive" ${activeTab === 'archive' ? '' : 'hidden'}>
-        <section class="settings-section">
-          <div class="field-header-row">
-            <h3>🗄️ ${escapeHTML(t('settings.archive.multiRootTitle'))}</h3>
-            <button type="button" class="btn btn-ghost btn-xs" data-settings-action="add-archive-path">➕ ${escapeHTML(t('settings.archive.addPathBtn'))}</button>
-          </div>
-          <div class="form-field">
-            <span>${escapeHTML(t('settings.archive.locationsLabel'))}</span>
-            <div id="archivePathsList" class="archive-paths-list">
-              ${renderArchiveRootsListHtml(archiveItems)}
+          <section class="settings-card">
+            <h4>🎨 ${escapeHTML(t('settings.general.appearanceTitle'))}</h4>
+            <div class="form-grid-2">
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.general.languageLabel'))}</span>
+                <select id="cfgLanguage">
+                  ${languageOptionsHtml}
+                </select>
+              </label>
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.general.catalogViewModeLabel'))}</span>
+                <select id="cfgCatalogViewMode">
+                  <option value="cards" ${draftSettings.catalogViewMode === 'cards' ? 'selected' : ''}>🗂️ ${escapeHTML(t('settings.general.viewModeCards'))}</option>
+                  <option value="table" ${draftSettings.catalogViewMode === 'table' ? 'selected' : ''}>📋 ${escapeHTML(t('settings.general.viewModeTable'))}</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.general.startTabLabel'))}</span>
+                <select id="cfgStartTab">
+                  <option value="updates" ${draftSettings.startTab === 'updates' ? 'selected' : ''}>⬆️ ${escapeHTML(`${t('tabs.updates')}${t('settings.general.startTabDefaultSuffix')}`)}</option>
+                  <option value="installed" ${draftSettings.startTab === 'installed' ? 'selected' : ''}>💻 ${escapeHTML(t('tabs.installed'))}</option>
+                  <option value="archive" ${draftSettings.startTab === 'archive' ? 'selected' : ''}>🗄️ ${escapeHTML(t('tabs.archive'))}</option>
+                  <option value="bundles" ${draftSettings.startTab === 'bundles' ? 'selected' : ''}>📦 ${escapeHTML(t('tabs.bundles'))}</option>
+                  <option value="discover" ${draftSettings.startTab === 'discover' ? 'selected' : ''}>🛍️ ${escapeHTML(t('tabs.discover'))}</option>
+                  <option value="dev" ${draftSettings.startTab === 'dev' ? 'selected' : ''} ${draftSettings.showDevTab ? '' : 'hidden'}>🛠️ ${escapeHTML(t('tabs.dev'))}</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.general.newBadgeDaysLabel'))}</span>
+                <input type="number" id="cfgNewBadgeDays" value="${draftSettings.newBadgeDays}" min="0" max="365">
+              </label>
             </div>
+            <label class="check-row">
+              <input type="checkbox" id="cfgShowDevTab" ${draftSettings.showDevTab ? 'checked' : ''}>
+              <span>🛠️ ${escapeHTML(t('settings.general.showDevTabLabel'))}</span>
+            </label>
             <p class="panel-hint">
-              ${escapeHTML(t('settings.archive.locationsHint'))}
+              ${escapeHTML(t('settings.general.languageHintPrefix'))}<code>fr.json</code>${escapeHTML(t('settings.general.languageHintSuffix'))}
+              <code>${escapeHTML(userLocalesDir)}</code>
+              ${userLocalesDir ? `<button type="button" class="btn btn-ghost btn-xs" data-settings-action="open-locales-dir">📁 data/locales/</button>` : ''}
             </p>
-          </div>
-        </section>
+          </section>
 
-        <section class="settings-section">
-          <h3>🔍 ${escapeHTML(t('settings.archive.scannerTitle'))}</h3>
-          <div class="form-grid-2">
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.archive.autoExtensionsLabel'))}</span>
-              <input type="text" id="cfgAutoExt" value="${escapeHTML(draftSettings.autoExtensions.join(', '))}">
-            </label>
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.archive.nestedDepthLabel'))}</span>
-              <input type="number" id="cfgNestedDepth" value="${draftSettings.nestedDepth}" min="1" max="5">
-            </label>
-          </div>
-          <label class="check-row">
-            <input type="checkbox" id="cfgScanNested" ${draftSettings.scanNested ? 'checked' : ''}>
-            <span>${escapeHTML(t('settings.archive.scanNestedLabel'))}</span>
-          </label>
-        </section>
+          <section class="settings-card" id="settingsStartupTraySection">
+            ${renderStartupTraySectionHtml()}
+          </section>
 
-        <section class="settings-section">
-          <h3>⬇️ ${escapeHTML(t('settings.archive.downloadsTitle'))}</h3>
-          <label class="form-field">
-            <span>${escapeHTML(t('settings.archive.saveModeLabel'))}</span>
-            <select id="cfgArchiveSaveMode">
-              <option value="ask" ${draftSettings.archiveSaveMode === 'ask' ? 'selected' : ''}>${escapeHTML(t('settings.archive.saveModeAsk'))}</option>
-              <option value="auto-id" ${draftSettings.archiveSaveMode === 'auto-id' ? 'selected' : ''}>${escapeHTML(t('settings.archive.saveModeAutoId'))}</option>
-              <option value="none" ${draftSettings.archiveSaveMode === 'none' ? 'selected' : ''}>${escapeHTML(t('settings.archive.saveModeNone'))}</option>
-            </select>
-          </label>
-          <label class="check-row">
-            <input type="checkbox" id="cfgAutoSave" ${draftSettings.autoSaveDownloads ? 'checked' : ''}>
-            <span>${escapeHTML(t('settings.archive.autoSaveLabel'))}</span>
-          </label>
-          <label class="check-row">
-            <input type="checkbox" id="cfgKeepOriginal" ${draftSettings.keepOriginalNameIfVersioned ? 'checked' : ''}>
-            <span>${escapeHTML(t('settings.archive.keepOriginalLabel'))}</span>
-          </label>
-          <div class="form-grid-2">
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.archive.filenamePatternLabel'))}</span>
-              <input type="text" id="cfgFilenamePattern" value="${escapeHTML(draftSettings.filenamePattern)}">
-            </label>
-            <div class="form-field">
-              <span>${escapeHTML(t('settings.archive.filenamePreviewLabel'))}</span>
-              <div id="filenamePreview" class="filename-preview"></div>
+          <section class="settings-card">
+            <h4>↕️ ${escapeHTML(t('settings.general.defaultSortTitle'))}</h4>
+            <div class="form-grid-3">
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.general.defaultSortUpdates'))}</span>
+                <select id="cfgDefaultSortUpdates">
+                  <option value="az" ${draftSettings.defaultSortModes.updates === 'az' ? 'selected' : ''}>${escapeHTML(`${t('settings.general.sortOptionAz')}${t('settings.general.sortDefaultSuffix')}`)}</option>
+                  <option value="updates" ${draftSettings.defaultSortModes.updates === 'updates' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdates'))}</option>
+                  <option value="webarchive" ${draftSettings.defaultSortModes.updates === 'webarchive' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionWebArchive'))}</option>
+                  <option value="update" ${draftSettings.defaultSortModes.updates === 'update' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdate'))}</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.general.defaultSortInstalled'))}</span>
+                <select id="cfgDefaultSortInstalled">
+                  <option value="az" ${draftSettings.defaultSortModes.installed === 'az' ? 'selected' : ''}>${escapeHTML(`${t('settings.general.sortOptionAz')}${t('settings.general.sortDefaultSuffix')}`)}</option>
+                  <option value="updates" ${draftSettings.defaultSortModes.installed === 'updates' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdates'))}</option>
+                  <option value="webarchive" ${draftSettings.defaultSortModes.installed === 'webarchive' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionWebArchive'))}</option>
+                  <option value="update" ${draftSettings.defaultSortModes.installed === 'update' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdate'))}</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.general.defaultSortArchive'))}</span>
+                <select id="cfgDefaultSortArchive">
+                  <option value="az" ${draftSettings.defaultSortModes.archive === 'az' ? 'selected' : ''}>${escapeHTML(`${t('settings.general.sortOptionAz')}${t('settings.general.sortDefaultSuffix')}`)}</option>
+                  <option value="updates" ${draftSettings.defaultSortModes.archive === 'updates' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdates'))}</option>
+                  <option value="webarchive" ${draftSettings.defaultSortModes.archive === 'webarchive' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionWebArchive'))}</option>
+                  <option value="update" ${draftSettings.defaultSortModes.archive === 'update' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdate'))}</option>
+                  <option value="installed" ${draftSettings.defaultSortModes.archive === 'installed' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionInstalled'))}</option>
+                  <option value="newest" ${draftSettings.defaultSortModes.archive === 'newest' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionNewest'))}</option>
+                  <option value="updated" ${draftSettings.defaultSortModes.archive === 'updated' ? 'selected' : ''}>${escapeHTML(t('settings.general.sortOptionUpdated'))}</option>
+                </select>
+              </label>
             </div>
-          </div>
-          <p class="panel-hint">${escapeHTML(t('settings.archive.placeholdersPrefix'))} <code>{Name}</code>, <code>{Version}</code>, <code>{Arch}</code>, <code>{Ext}</code></p>
-        </section>
-      </section>
-
-      <!-- TAB 3: PAKETMANAGER -->
-      <section class="tab-panel" role="tabpanel" data-settings-panel="providers" ${activeTab === 'providers' ? '' : 'hidden'}>
-        <section class="settings-section">
-          <div class="field-header-row">
-            <h3>📦 ${escapeHTML(t('settings.providers.title'))}</h3>
-            <button type="button" class="btn btn-ghost btn-xs" id="btnRecheckProviders" data-settings-action="recheck-providers">🔄 ${escapeHTML(t('settings.providers.recheckBtn'))}</button>
-          </div>
-          <p class="panel-hint">
-            ${escapeHTML(t('settings.providers.hintPrefix'))}<code>VCPKG_ROOT</code>${escapeHTML(t('settings.providers.hintSuffix'))}
-          </p>
-          <div class="form-field">
-            <div id="providerSettingsContainer" class="provider-groups-wrap">${renderProvidersHtml()}</div>
-            ${plannedHintText ? `<p class="planned-providers-hint">${escapeHTML(plannedHintText)}</p>` : ''}
-          </div>
+          </section>
         </section>
 
-        <section class="settings-section">
-          <h3>🧹 ${escapeHTML(t('settings.providers.cacheTitle'))}</h3>
-          <div class="cache-status-bar">
-            <div class="cache-status-text">
-              <strong>${escapeHTML(t('settings.providers.cacheSubtitle'))}</strong>
-              <span id="providerCacheCount" class="muted">
-                ${totalCacheEntries} ${escapeHTML(totalCacheEntries === 1 ? t('settings.providers.cacheCountSingular') : t('settings.providers.cacheCountPlural'))}${expiredCacheEntries > 0 ? escapeHTML(t('settings.providers.cacheExpiredSuffix', { count: expiredCacheEntries })) : ''}
-              </span>
+        <!-- TAB 2: UPDATES & AUTOMATIK -->
+        <section class="tab-panel settings-tab-panel" role="tabpanel" data-settings-panel="updates" ${activeTab === 'updates' ? '' : 'hidden'}>
+          ${renderPanelHeaderHtml('updates')}
+
+          <div class="settings-card-stack" id="settingsBackgroundSection">
+            ${renderBackgroundSectionHtml()}
+          </div>
+
+          <section class="settings-card">
+            <h4>🚀 ${escapeHTML(t('settings.updates.appUpdatesTitle'))}</h4>
+            <div class="form-grid-2">
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.updates.intervalLabel'))}</span>
+                <select id="cfgUpdateInterval">
+                  <option value="0" ${draftSettings.updateInterval === 0 ? 'selected' : ''}>${escapeHTML(t('settings.updates.intervalStartup'))}</option>
+                  <option value="24" ${draftSettings.updateInterval === 24 ? 'selected' : ''}>${escapeHTML(t('settings.updates.intervalDaily'))}</option>
+                  <option value="168" ${draftSettings.updateInterval === 168 ? 'selected' : ''}>${escapeHTML(t('settings.updates.intervalWeekly'))}</option>
+                  <option value="720" ${draftSettings.updateInterval === 720 ? 'selected' : ''}>${escapeHTML(t('settings.updates.intervalMonthly'))}</option>
+                  <option value="-1" ${draftSettings.updateInterval === -1 ? 'selected' : ''}>${escapeHTML(t('settings.updates.intervalNever'))}</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.general.versionDepthLabel'))}</span>
+                <input type="number" id="cfgVersionDepth" value="${draftSettings.versionCompareDepth}" min="1" max="10">
+              </label>
             </div>
-            <button type="button" class="btn btn-ghost btn-xs" id="btnClearProviderCache" data-settings-action="clear-provider-cache" ${totalCacheEntries === 0 ? 'disabled' : ''}>
-              🧹 ${escapeHTML(t('settings.providers.cacheClearBtn'))}
-            </button>
-          </div>
-          <div class="cache-status-bar">
-            <div class="cache-status-text">
-              <strong>${escapeHTML(t('settings.providers.iconCacheSubtitle'))}</strong>
-              <span id="iconCacheCount" class="muted">
-                ${escapeHTML(t('settings.providers.iconCacheSummary', { entries: iconCacheEntries, files: iconCacheFiles, size: formatIconCacheSize(iconCacheBytes) }))}
-              </span>
-            </div>
-            <button type="button" class="btn btn-ghost btn-xs" id="btnClearIconCache" data-settings-action="clear-icon-cache" ${iconCacheEmpty ? 'disabled' : ''}>
-              🖼️ ${escapeHTML(t('settings.providers.iconCacheClearBtn'))}
-            </button>
-          </div>
-        </section>
-      </section>
-
-      <!-- TAB 4: HINTERGRUND & UPDATES -->
-      <section class="tab-panel" role="tabpanel" data-settings-panel="updates" ${activeTab === 'updates' ? '' : 'hidden'}>
-        <section class="settings-section">
-          <h3>🚀 ${escapeHTML(t('settings.updates.appUpdatesTitle'))}</h3>
-          <div class="form-grid-2">
-            <label class="form-field">
-              <span>${escapeHTML(t('settings.updates.intervalLabel'))}</span>
-              <select id="cfgUpdateInterval">
-                <option value="0" ${draftSettings.updateInterval === 0 ? 'selected' : ''}>${escapeHTML(t('settings.updates.intervalStartup'))}</option>
-                <option value="24" ${draftSettings.updateInterval === 24 ? 'selected' : ''}>${escapeHTML(t('settings.updates.intervalDaily'))}</option>
-                <option value="168" ${draftSettings.updateInterval === 168 ? 'selected' : ''}>${escapeHTML(t('settings.updates.intervalWeekly'))}</option>
-                <option value="720" ${draftSettings.updateInterval === 720 ? 'selected' : ''}>${escapeHTML(t('settings.updates.intervalMonthly'))}</option>
-                <option value="-1" ${draftSettings.updateInterval === -1 ? 'selected' : ''}>${escapeHTML(t('settings.updates.intervalNever'))}</option>
-              </select>
-            </label>
             <div class="form-field">
               <span>${escapeHTML(t('settings.updates.installedVersionLabel'))}</span>
               <div class="app-update-box">
@@ -1603,95 +1531,211 @@ export async function renderSettingsModal(initialTab = 'general') {
                   : ''
               }
             </div>
-          </div>
+          </section>
         </section>
 
-        <section class="settings-section">
-          <h3>🔄 ${escapeHTML(t('settings.updates.startupScanTitle'))}</h3>
-          <label class="check-row">
-            <input type="checkbox" id="cfgScanOnStartup" ${draftSettings.scanOnStartup ? 'checked' : ''}>
-            <span>${escapeHTML(t('settings.updates.scanOnStartupLabel'))}</span>
-          </label>
-          <p class="panel-hint">${escapeHTML(t('settings.updates.scanOnStartupHint'))}</p>
-        </section>
+        <!-- TAB 3: ARCHIV & DOWNLOADS -->
+        <section class="tab-panel settings-tab-panel" role="tabpanel" data-settings-panel="archive" ${activeTab === 'archive' ? '' : 'hidden'}>
+          ${renderPanelHeaderHtml('archive')}
 
-        <section class="settings-section" id="settingsBackgroundSection">
-          ${renderBackgroundSectionHtml()}
-        </section>
-      </section>
-
-      <!-- TAB 5: SICHERHEIT & RICHTLINIEN -->
-      <section class="tab-panel" role="tabpanel" data-settings-panel="security" ${activeTab === 'security' ? '' : 'hidden'}>
-        <section class="settings-section" id="settingsElevationSection">
-          <h3>🛡️ ${escapeHTML(t('settings.security.elevationTitle'))}</h3>
-          <div class="admin-session-card" id="settingsAdminSessionCard">
-            <div class="admin-session-card-info">
-              <div class="admin-session-head">
-                <strong>${escapeHTML(t('settings.security.currentStatusLabel'))}</strong>
-                <span id="settingsAdminStatusBadge" class="admin-session-status-badge ${initialAdminMeta.badgeCls}">${escapeHTML(initialAdminMeta.badgeText)}</span>
+          <section class="settings-card">
+            <div class="settings-card-head">
+              <h4>🗄️ ${escapeHTML(t('settings.archive.multiRootTitle'))}</h4>
+              <button type="button" class="btn btn-ghost btn-xs" data-settings-action="add-archive-path">➕ ${escapeHTML(t('settings.archive.addPathBtn'))}</button>
+            </div>
+            <div class="form-field">
+              <span>${escapeHTML(t('settings.archive.locationsLabel'))}</span>
+              <div id="archivePathsList" class="archive-paths-list">
+                ${renderArchiveRootsListHtml(archiveItems)}
               </div>
-              <p id="settingsAdminStatusDesc" class="panel-hint">${escapeHTML(initialAdminMeta.desc)}</p>
+              <p class="panel-hint">
+                ${escapeHTML(t('settings.archive.locationsHint'))}
+              </p>
             </div>
-            <button
-              type="button"
-              class="btn ${initialAdminMeta.btnCls}"
-              id="btnSettingsToggleAdminSession"
-              data-settings-action="toggle-admin-session"
-              ${initialAdminMeta.btnDisabled ? 'disabled' : ''}
-            >${escapeHTML(initialAdminMeta.btnText)}</button>
-          </div>
-          <label class="check-row">
-            <input type="checkbox" id="cfgAutoRequestAdminForBatch" ${draftSettings.autoRequestAdminForBatch ? 'checked' : ''}>
-            <span>${escapeHTML(t('settings.security.autoRequestAdminBatch'))}</span>
-          </label>
+          </section>
+
+          <section class="settings-card">
+            <h4>⬇️ ${escapeHTML(t('settings.archive.downloadsTitle'))}</h4>
+            <label class="form-field">
+              <span>${escapeHTML(t('settings.archive.saveModeLabel'))}</span>
+              <select id="cfgArchiveSaveMode">
+                <option value="ask" ${draftSettings.archiveSaveMode === 'ask' ? 'selected' : ''}>${escapeHTML(t('settings.archive.saveModeAsk'))}</option>
+                <option value="auto-id" ${draftSettings.archiveSaveMode === 'auto-id' ? 'selected' : ''}>${escapeHTML(t('settings.archive.saveModeAutoId'))}</option>
+                <option value="none" ${draftSettings.archiveSaveMode === 'none' ? 'selected' : ''}>${escapeHTML(t('settings.archive.saveModeNone'))}</option>
+              </select>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="cfgAutoSave" ${draftSettings.autoSaveDownloads ? 'checked' : ''}>
+              <span>${escapeHTML(t('settings.archive.autoSaveLabel'))}</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="cfgKeepOriginal" ${draftSettings.keepOriginalNameIfVersioned ? 'checked' : ''}>
+              <span>${escapeHTML(t('settings.archive.keepOriginalLabel'))}</span>
+            </label>
+            <div class="form-grid-2">
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.archive.filenamePatternLabel'))}</span>
+                <input type="text" id="cfgFilenamePattern" value="${escapeHTML(draftSettings.filenamePattern)}">
+              </label>
+              <div class="form-field">
+                <span>${escapeHTML(t('settings.archive.filenamePreviewLabel'))}</span>
+                <div id="filenamePreview" class="filename-preview"></div>
+              </div>
+            </div>
+            <p class="panel-hint">${escapeHTML(t('settings.archive.placeholdersPrefix'))} <code>{Name}</code>, <code>{Version}</code>, <code>{Arch}</code>, <code>{Ext}</code></p>
+          </section>
+
+          <section class="settings-card">
+            <h4>🔍 ${escapeHTML(t('settings.archive.scannerTitle'))}</h4>
+            <div class="form-grid-2">
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.archive.autoExtensionsLabel'))}</span>
+                <input type="text" id="cfgAutoExt" value="${escapeHTML(draftSettings.autoExtensions.join(', '))}">
+              </label>
+              <label class="form-field">
+                <span>${escapeHTML(t('settings.archive.nestedDepthLabel'))}</span>
+                <input type="number" id="cfgNestedDepth" value="${draftSettings.nestedDepth}" min="1" max="5">
+              </label>
+            </div>
+            <label class="check-row">
+              <input type="checkbox" id="cfgScanNested" ${draftSettings.scanNested ? 'checked' : ''}>
+              <span>${escapeHTML(t('settings.archive.scanNestedLabel'))}</span>
+            </label>
+            <hr class="settings-divider">
+            <div class="form-field">
+              <span>👁️ ${escapeHTML(t('settings.general.hiddenCatsLabel'))}</span>
+              <div class="hidden-cats-wrap">${hiddenCheckboxes}</div>
+            </div>
+          </section>
         </section>
 
-        <section class="settings-section" id="settingsAdminSection">
-          ${renderAuthSectionHtml(currentAuthStatus)}
+        <!-- TAB 4: PAKETMANAGER -->
+        <section class="tab-panel settings-tab-panel" role="tabpanel" data-settings-panel="providers" ${activeTab === 'providers' ? '' : 'hidden'}>
+          ${renderPanelHeaderHtml('providers')}
+
+          <section class="settings-card">
+            <div class="settings-card-head">
+              <h4>📦 ${escapeHTML(t('settings.providers.title'))}</h4>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnRecheckProviders" data-settings-action="recheck-providers">🔄 ${escapeHTML(t('settings.providers.recheckBtn'))}</button>
+            </div>
+            <p class="panel-hint">
+              ${escapeHTML(t('settings.providers.hintPrefix'))}<code>VCPKG_ROOT</code>${escapeHTML(t('settings.providers.hintSuffix'))}
+            </p>
+            <div class="form-field">
+              <div id="providerSettingsContainer" class="provider-groups-wrap">${renderProvidersHtml()}</div>
+              ${plannedHintText ? `<p class="planned-providers-hint">${escapeHTML(plannedHintText)}</p>` : ''}
+            </div>
+          </section>
         </section>
 
-        <section class="settings-section" id="settingsPolicySection">
-          ${renderPolicySectionHtml()}
-        </section>
-      </section>
+        <!-- TAB 5: ADMIN & SICHERHEIT -->
+        <section class="tab-panel settings-tab-panel" role="tabpanel" data-settings-panel="security" ${activeTab === 'security' ? '' : 'hidden'}>
+          ${renderPanelHeaderHtml('security')}
 
-      <!-- TAB 6: WARTUNG & ÜBER -->
-      <section class="tab-panel" role="tabpanel" data-settings-panel="maintenance" ${activeTab === 'maintenance' ? '' : 'hidden'}>
-        <section class="settings-section">
-          <h3>💾 ${escapeHTML(t('settings.maintenance.backupTitle'))}</h3>
-          <div class="inline-btn-group">
-            <button type="button" class="btn btn-primary" data-settings-action="backup-create">💾 ${escapeHTML(t('settings.maintenance.backupCreateBtn'))}</button>
-            <button type="button" class="btn btn-ghost" data-settings-action="backup-restore">📂 ${escapeHTML(t('settings.maintenance.backupRestoreBtn'))}</button>
-          </div>
-          <div class="inline-btn-group">
-            <button type="button" class="btn btn-ghost" data-settings-action="open-data-dir">📁 ${escapeHTML(t('settings.maintenance.openDataDirBtn'))}</button>
-            <button type="button" class="btn btn-ghost" data-settings-action="open-state">📁 ${escapeHTML(t('settings.maintenance.openStateBtn'))}</button>
-          </div>
+          <section class="settings-card" id="settingsElevationSection">
+            <h4>🛡️ ${escapeHTML(t('settings.security.elevationTitle'))}</h4>
+            <div class="admin-session-card" id="settingsAdminSessionCard">
+              <div class="admin-session-card-info">
+                <div class="admin-session-head">
+                  <strong>${escapeHTML(t('settings.security.currentStatusLabel'))}</strong>
+                  <span id="settingsAdminStatusBadge" class="admin-session-status-badge ${initialAdminMeta.badgeCls}">${escapeHTML(initialAdminMeta.badgeText)}</span>
+                </div>
+                <p id="settingsAdminStatusDesc" class="panel-hint">${escapeHTML(initialAdminMeta.desc)}</p>
+              </div>
+              <button
+                type="button"
+                class="btn ${initialAdminMeta.btnCls}"
+                id="btnSettingsToggleAdminSession"
+                data-settings-action="toggle-admin-session"
+                ${initialAdminMeta.btnDisabled ? 'disabled' : ''}
+              >${escapeHTML(initialAdminMeta.btnText)}</button>
+            </div>
+            <label class="check-row">
+              <input type="checkbox" id="cfgAutoRequestAdminForBatch" ${draftSettings.autoRequestAdminForBatch ? 'checked' : ''}>
+              <span>${escapeHTML(t('settings.security.autoRequestAdminBatch'))}</span>
+            </label>
+          </section>
+
+          <section class="settings-card" id="settingsAdminSection">
+            ${renderAuthSectionHtml(currentAuthStatus)}
+          </section>
         </section>
 
-        <section class="settings-section">
-          <h3>⚠️ ${escapeHTML(t('settings.maintenance.dangerTitle'))}</h3>
-          <div class="settings-danger-box">
-            <p class="panel-hint">${escapeHTML(t('settings.maintenance.dangerHint'))}</p>
+        <!-- TAB 6: ZUGRIFFSRICHTLINIEN -->
+        <section class="tab-panel settings-tab-panel" role="tabpanel" data-settings-panel="policies" ${activeTab === 'policies' ? '' : 'hidden'}>
+          ${renderPanelHeaderHtml('policies')}
+
+          <section class="settings-card" id="settingsPolicySection">
+            ${renderPolicySectionHtml()}
+          </section>
+        </section>
+
+        <!-- TAB 7: WARTUNG & INFO -->
+        <section class="tab-panel settings-tab-panel" role="tabpanel" data-settings-panel="maintenance" ${activeTab === 'maintenance' ? '' : 'hidden'}>
+          ${renderPanelHeaderHtml('maintenance')}
+
+          <section class="settings-card">
+            <h4>🧹 ${escapeHTML(t('settings.providers.cacheTitle'))}</h4>
+            <div class="cache-status-bar">
+              <div class="cache-status-text">
+                <strong>${escapeHTML(t('settings.providers.cacheSubtitle'))}</strong>
+                <span id="providerCacheCount" class="muted">
+                  ${totalCacheEntries} ${escapeHTML(totalCacheEntries === 1 ? t('settings.providers.cacheCountSingular') : t('settings.providers.cacheCountPlural'))}${expiredCacheEntries > 0 ? escapeHTML(t('settings.providers.cacheExpiredSuffix', { count: expiredCacheEntries })) : ''}
+                </span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnClearProviderCache" data-settings-action="clear-provider-cache" ${totalCacheEntries === 0 ? 'disabled' : ''}>
+                🧹 ${escapeHTML(t('settings.providers.cacheClearBtn'))}
+              </button>
+            </div>
+            <div class="cache-status-bar">
+              <div class="cache-status-text">
+                <strong>${escapeHTML(t('settings.providers.iconCacheSubtitle'))}</strong>
+                <span id="iconCacheCount" class="muted">
+                  ${escapeHTML(t('settings.providers.iconCacheSummary', { entries: iconCacheEntries, files: iconCacheFiles, size: formatIconCacheSize(iconCacheBytes) }))}
+                </span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnClearIconCache" data-settings-action="clear-icon-cache" ${iconCacheEmpty ? 'disabled' : ''}>
+                🖼️ ${escapeHTML(t('settings.providers.iconCacheClearBtn'))}
+              </button>
+            </div>
+          </section>
+
+          <section class="settings-card">
+            <h4>💾 ${escapeHTML(t('settings.maintenance.backupTitle'))}</h4>
             <div class="inline-btn-group">
-              <button type="button" class="btn btn-danger" data-danger-action="reset-auto-paths">${escapeHTML(t('settings.maintenance.resetAutoPathsBtn'))}</button>
-              <button type="button" class="btn btn-danger" data-danger-action="reset-manual-paths">${escapeHTML(t('settings.maintenance.resetManualPathsBtn'))}</button>
-              <button type="button" class="btn btn-danger" data-danger-action="reset-local-ver">${escapeHTML(t('settings.maintenance.resetLocalVerBtn'))}</button>
+              <button type="button" class="btn btn-primary" data-settings-action="backup-create">💾 ${escapeHTML(t('settings.maintenance.backupCreateBtn'))}</button>
+              <button type="button" class="btn btn-ghost" data-settings-action="backup-restore">📂 ${escapeHTML(t('settings.maintenance.backupRestoreBtn'))}</button>
             </div>
-          </div>
-        </section>
+            <div class="inline-btn-group">
+              <button type="button" class="btn btn-ghost" data-settings-action="open-data-dir">📁 ${escapeHTML(t('settings.maintenance.openDataDirBtn'))}</button>
+              <button type="button" class="btn btn-ghost" data-settings-action="open-state">📁 ${escapeHTML(t('settings.maintenance.openStateBtn'))}</button>
+            </div>
+          </section>
 
-        <section class="settings-section">
-          <h3>ℹ️ ${escapeHTML(t('settings.about.title'))}</h3>
-          <div class="settings-about-row">
-            <div>
-              <strong>${escapeHTML(t('settings.about.versionTitle', { version: info.version }))}</strong>
-              <div class="muted">${escapeHTML(t('settings.about.subtitle'))}</div>
+          <section class="settings-card">
+            <h4>⚠️ ${escapeHTML(t('settings.maintenance.dangerTitle'))}</h4>
+            <div class="settings-danger-box">
+              <p class="panel-hint">${escapeHTML(t('settings.maintenance.dangerHint'))}</p>
+              <div class="inline-btn-group">
+                <button type="button" class="btn btn-danger" data-danger-action="reset-auto-paths">${escapeHTML(t('settings.maintenance.resetAutoPathsBtn'))}</button>
+                <button type="button" class="btn btn-danger" data-danger-action="reset-manual-paths">${escapeHTML(t('settings.maintenance.resetManualPathsBtn'))}</button>
+                <button type="button" class="btn btn-danger" data-danger-action="reset-local-ver">${escapeHTML(t('settings.maintenance.resetLocalVerBtn'))}</button>
+              </div>
             </div>
-            <button type="button" class="btn btn-ghost" data-settings-action="open-github">${escapeHTML(t('settings.about.githubBtn'))}</button>
-          </div>
+          </section>
+
+          <section class="settings-card">
+            <h4>ℹ️ ${escapeHTML(t('settings.about.title'))}</h4>
+            <div class="settings-about-row">
+              <div>
+                <strong>${escapeHTML(t('settings.about.versionTitle', { version: info.version }))}</strong>
+                <div class="muted">${escapeHTML(t('settings.about.subtitle'))}</div>
+              </div>
+              <button type="button" class="btn btn-ghost" data-settings-action="open-github">${escapeHTML(t('settings.about.githubBtn'))}</button>
+            </div>
+          </section>
         </section>
-      </section>
+      </div>
     </div>
 
     <div class="modal-footer settings-footer">
@@ -1727,6 +1771,10 @@ export async function renderSettingsModal(initialTab = 'general') {
       if (!(panel instanceof HTMLElement)) return;
       panel.hidden = panel.dataset.settingsPanel !== activeTab;
     });
+    const bodyEl = modal.querySelector('.settings-body');
+    if (bodyEl instanceof HTMLElement) {
+      bodyEl.scrollTop = 0;
+    }
   };
 
   const syncDraftFromDom = () => {
@@ -1799,6 +1847,10 @@ export async function renderSettingsModal(initialTab = 'general') {
 
   const refreshBackgroundSectionUi = () => {
     if (modalToken !== activeSettingsToken || overlay.hidden) return;
+    const startupSec = modal.querySelector('#settingsStartupTraySection');
+    if (startupSec instanceof HTMLElement) {
+      startupSec.innerHTML = renderStartupTraySectionHtml();
+    }
     const sec = modal.querySelector('#settingsBackgroundSection');
     if (sec instanceof HTMLElement) {
       sec.innerHTML = renderBackgroundSectionHtml();
