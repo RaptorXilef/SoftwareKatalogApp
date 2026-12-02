@@ -104,6 +104,7 @@ import {
   updateDevProject,
 } from './dev-projects/dev-projects-service.js';
 import { configureDevScanner, scanDevProject } from './dev-projects/dev-scanner.js';
+import { exportDiagnosticBundle, openLogsFolder } from './diagnostics.js';
 import {
   configureElevatedHelper,
   getAdminSessionStatus,
@@ -722,6 +723,8 @@ function registerIpcHandlers() {
   });
   handleIpc('create-backup', () => createBackup());
   handleIpc('restore-backup', () => restoreBackup());
+  handleIpc('export-diagnostic-bundle', () => exportDiagnosticBundle());
+  handleIpc('open-logs-folder', () => openLogsFolder());
 
   // App Self-Update
   handleIpc('check-app-update', () => checkAppUpdate());

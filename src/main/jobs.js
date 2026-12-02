@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { BrowserWindow } from 'electron';
+import { appLog } from './logger.js';
 
 const activeJobs = new Map();
 
@@ -54,6 +55,7 @@ export function createJob({ type, title, dedupeKey = null, cancelable = true, on
   };
 
   activeJobs.set(id, job);
+  appLog.info('jobs', `Job gestartet: ${title}`, { jobId: id, meta: { type, dedupeKey } });
   broadcastJobs();
 
   return {
@@ -73,6 +75,8 @@ export function createJob({ type, title, dedupeKey = null, cancelable = true, on
       job.detail = detail;
       job.cancelable = false;
       job.action = action;
+      const logLevel = status === 'error' ? 'error' : status === 'canceled' ? 'warn' : 'info';
+      appLog[logLevel]('jobs', `Job beendet (${status}): ${title} - ${detail}`, { jobId: id, meta: { type, status } });
       broadcastJobs();
 
       if (autoRemoveMs > 0 && !action) {
@@ -104,6 +108,7 @@ export async function cancelJob(id) {
   }
 
   job.detail = 'Abgebrochen';
+  appLog.warn('jobs', `Job abgebrochen: ${job.title}`, { jobId: id, meta: { type: job.type } });
   broadcastJobs();
 
   setTimeout(() => {

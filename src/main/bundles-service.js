@@ -12,6 +12,7 @@ import {
   resolveImportedBundleId,
   validateImportBundlesPayload,
 } from '../shared/bundles-logic.js';
+import { SCHEMA_VERSIONS } from '../shared/schema-validator.js';
 import { buildUnifiedPackages, canDownloadOnline } from '../shared/unified-packages.js';
 import { extractVersion, sanitizeFileName } from '../shared/version.js';
 import { checkArchiveTargetCollision, findExistingArchiveLink, linkPackageToArchive } from './archive-linker.js';
@@ -20,6 +21,7 @@ import { loadCatalogWithLiveStatus } from './catalog-service.js';
 import { getConfig, getDataFolder } from './config.js';
 import { createJob } from './jobs.js';
 import { getProvider } from './providers/registry.js';
+import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.js';
 import { downloadWebUpdate } from './web-updater.js';
 import { executeAndVerifyInstaller, scanInstalledSoftware, scanLocalVersions } from './windows-tools.js';
 
@@ -29,34 +31,26 @@ function getBundlesFilePath() {
 
 function writeBundlesAtomic(bundles) {
   const filePath = getBundlesFilePath();
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  const payload = JSON.stringify(bundles, null, 2);
-  try {
-    fs.writeFileSync(tmpPath, payload, 'utf-8');
-    fs.renameSync(tmpPath, filePath);
-  } finally {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.unlinkSync(tmpPath);
-      }
-    } catch {
-      // Temp-Datei konnte nicht bereinigt werden
-    }
-  }
+  writeJsonAtomicSync(filePath, { schemaVersion: SCHEMA_VERSIONS.bundles, bundles });
 }
 
 function readBundlesFromDisk() {
   const filePath = getBundlesFilePath();
-  if (!fs.existsSync(filePath)) return [];
+  if (!fs.existsSync(filePath) && !fs.existsSync(`${filePath}.bak`)) return [];
 
-  try {
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.bundles) ? raw.bundles : [];
-    return list.map((b) => normalizeBundle(b)).filter((b) => b.id);
-  } catch (e) {
-    console.error('Fehler beim Lesen der data/bundles.json:', e);
+  const readRes = readJsonWithBackupSync(filePath, {
+    fallback: [],
+    onRecover: ({ reason }) => {
+      console.warn(`data/bundles.json aus .bak-Backup wiederhergestellt (${reason})`);
+    },
+  });
+  if (!readRes.ok) {
+    console.error('Fehler beim Lesen der data/bundles.json:', readRes.error);
     return [];
   }
+  const raw = readRes.data;
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.bundles) ? raw.bundles : [];
+  return list.map((b) => normalizeBundle(b)).filter((b) => b.id);
 }
 
 export function loadBundles() {

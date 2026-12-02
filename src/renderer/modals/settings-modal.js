@@ -1764,6 +1764,15 @@ export async function renderSettingsModal(initialTab = 'general') {
           </section>
 
           <section class="settings-card">
+            <h4>🩺 ${escapeHTML(t('settings.maintenance.diagnosticsTitle'))}</h4>
+            <p class="panel-hint">${escapeHTML(t('settings.maintenance.diagnosticsHint'))}</p>
+            <div class="inline-btn-group">
+              <button type="button" class="btn btn-primary" data-settings-action="export-diagnostics">🩺 ${escapeHTML(t('settings.maintenance.exportDiagnosticsBtn'))}</button>
+              <button type="button" class="btn btn-ghost" data-settings-action="open-logs-dir">📄 ${escapeHTML(t('settings.maintenance.openLogsDirBtn'))}</button>
+            </div>
+          </section>
+
+          <section class="settings-card">
             <h4>💾 ${escapeHTML(t('settings.maintenance.backupTitle'))}</h4>
             <div class="inline-btn-group">
               <button type="button" class="btn btn-primary" data-settings-action="backup-create">💾 ${escapeHTML(t('settings.maintenance.backupCreateBtn'))}</button>
@@ -3049,6 +3058,20 @@ export async function renderSettingsModal(initialTab = 'general') {
       } else {
         if (btn instanceof HTMLButtonElement) btn.disabled = false;
         showToast(t('settings.providers.iconCacheClearFailedToast'), { type: 'error' });
+      }
+    } else if (act === 'export-diagnostics') {
+      const res = await window.electronAPI.exportDiagnosticBundle();
+      if (res?.success) {
+        showToast(t('settings.maintenance.diagnosticsExportedToast', { count: res.logCount || 0 }), {
+          type: 'success',
+        });
+      } else if (res?.error) {
+        showToast(res.error, { type: 'error' });
+      }
+    } else if (act === 'open-logs-dir') {
+      const res = await window.electronAPI.openLogsFolder();
+      if (res && !res.success && res.error) {
+        showToast(res.error, { type: 'error' });
       }
     } else if (act === 'backup-create') {
       const res = await window.electronAPI.createBackup();

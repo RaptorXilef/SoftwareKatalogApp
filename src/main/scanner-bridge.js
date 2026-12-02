@@ -7,6 +7,24 @@ import { createJob } from './jobs.js';
 
 const lastCounts = { smart: 0, update: 0, full: 0 };
 
+function killProcessTree(child) {
+  if (!child) return;
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true });
+    } catch {
+      // Ignorieren
+    }
+  }
+  if (!child.killed) {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // Ignorieren
+    }
+  }
+}
+
 function cleanupScanLock(dataDir) {
   const lockFile = path.join(dataDir, 'scan.lock');
   try {
@@ -36,7 +54,7 @@ export async function runArchiveScan(mode = 'smart') {
     cancelable: true,
     onCancel: () => {
       if (child && !child.killed) {
-        child.kill('SIGTERM');
+        killProcessTree(child);
       }
       cleanupScanLock(dataDir);
     },

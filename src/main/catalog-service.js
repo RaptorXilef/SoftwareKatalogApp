@@ -10,16 +10,44 @@ import {
   normalizeRejectedBindings,
 } from '../shared/multi-provider-logic.js';
 import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
+import {
+  SCHEMA_VERSIONS,
+  validateCatalogJson,
+  validateMetaJson,
+  wrapCatalogEnvelope,
+} from '../shared/schema-validator.js';
 import { invalidateArchiveIcon, lookupCachedArchiveIcon, queueArchiveIconWarm } from './archive-icon-cache.js';
 import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig } from './config.js';
+import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.js';
 import { scanSingleFolder } from './scanner-bridge.js';
 
+/**
+ * Liest alle Katalog-Eintraege validiert und mit automatischem `.bak`-Fallback.
+ * Unterstuetzt sowohl das versionierte Envelope-Format als auch Legacy-Arrays.
+ * @returns {Array<Record<string, any>>}
+ */
+export function readCatalogItemsSync() {
+  const { absJsonPath } = getConfig();
+  if (!fs.existsSync(absJsonPath) && !fs.existsSync(`${absJsonPath}.bak`)) return [];
+  const res = readJsonWithBackupSync(absJsonPath, {
+    fallback: { items: [] },
+    validator: validateCatalogJson,
+    onRecover: ({ reason }) => {
+      console.warn(`catalog.json aus .bak-Backup wiederhergestellt (${reason})`);
+    },
+  });
+  return Array.isArray(res.result?.items) ? res.result.items : [];
+}
+
+/**
+ * @returns {Array<Record<string, any>>}
+ */
 export function loadCatalogWithLiveStatus() {
-  const { absJsonPath, appFolder, installedVersions } = getConfig();
-  if (!fs.existsSync(absJsonPath)) return [];
+  const { appFolder, installedVersions } = getConfig();
 
   try {
-    const data = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+    const data = readCatalogItemsSync();
+    if (data.length === 0) return [];
     const iconIndex = createIconCacheIndex({ cacheDir: getIconCacheDir() });
 
     return data.map((item) => {
@@ -120,34 +148,23 @@ export function loadCatalogWithLiveStatus() {
 
 export function writeCatalogAtomic(catData) {
   const { absJsonPath } = getConfig();
-  const tmpFile = `${absJsonPath}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(catData, null, 2), 'utf-8');
-  fs.renameSync(tmpFile, absJsonPath);
+  const payload = wrapCatalogEnvelope(Array.isArray(catData) ? catData : []);
+  writeJsonAtomicSync(absJsonPath, payload);
 }
 
 /**
  * Speichert eine erkannte Web-Version konsistent in meta.json UND catalog.json.
  */
 export function persistWebVersion(itemId, webVersion) {
-  const { absJsonPath, appFolder } = getConfig();
-  if (!fs.existsSync(absJsonPath)) return false;
+  const { appFolder } = getConfig();
+  const catData = readCatalogItemsSync();
+  if (catData.length === 0) return false;
 
-  const catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
   const item = catData.find((i) => i.id === itemId);
   if (!item) return false;
 
   item.webVersion = webVersion;
-  const absItemDir = item.path ? path.resolve(appFolder, item.path) : '';
-  const metaPath = absItemDir ? path.join(absItemDir, '_metadata', 'meta.json') : '';
-  if (metaPath && fs.existsSync(metaPath)) {
-    try {
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
-      meta.webVersion = webVersion;
-      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
-    } catch (e) {
-      console.warn(`Konnte meta.json für ${item.name} nicht aktualisieren:`, e);
-    }
-  }
+  writeMetaJsonFields(appFolder, item.path, { webVersion });
 
   writeCatalogAtomic(catData);
   return true;
@@ -157,11 +174,14 @@ function writeMetaJsonFields(appFolder, itemPath, patch) {
   if (!itemPath) return;
   const absItemDir = path.resolve(appFolder, itemPath);
   const metaPath = path.join(absItemDir, '_metadata', 'meta.json');
-  if (!fs.existsSync(metaPath)) return;
+  if (!fs.existsSync(metaPath) && !fs.existsSync(`${metaPath}.bak`)) return;
   try {
-    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
-    Object.assign(meta, patch);
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+    const readRes = readJsonWithBackupSync(metaPath, {
+      fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: path.basename(absItemDir) },
+      validator: (parsed) => validateMetaJson(parsed, path.basename(absItemDir)),
+    });
+    const meta = { ...(readRes.data || {}), ...patch, schemaVersion: SCHEMA_VERSIONS.meta };
+    writeJsonAtomicSync(metaPath, meta);
   } catch (e) {
     console.warn(`Konnte meta.json unter ${metaPath} nicht aktualisieren:`, e);
   }
@@ -175,10 +195,9 @@ export function updateItemProviderBindings(
   itemId,
   { incomingBindings = [], rejectedBindings = null, pinnedProvider = undefined, webVersion = undefined } = {}
 ) {
-  const { absJsonPath, appFolder } = getConfig();
-  if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
-
-  const catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+  const { appFolder } = getConfig();
+  const catData = readCatalogItemsSync();
+  if (catData.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
   const item = catData.find((i) => i.id === itemId);
   if (!item) return { success: false, error: 'Archiv-Eintrag nicht gefunden.' };
 
@@ -235,9 +254,9 @@ export function confirmItemProviderBinding(itemId, providerId, packageId) {
     return { success: false, error: 'Ungueltige Provider-Angabe.' };
   }
 
-  const { absJsonPath, appFolder } = getConfig();
-  if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
-  const catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+  const { appFolder } = getConfig();
+  const catData = readCatalogItemsSync();
+  if (catData.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
   const item = catData.find((i) => i.id === itemId);
   if (!item) return { success: false, error: 'Archiv-Eintrag nicht gefunden.' };
 
@@ -299,9 +318,9 @@ export function rejectItemProviderBinding(itemId, providerId, packageId) {
     return { success: false, error: 'Ungueltige Provider-Angabe.' };
   }
 
-  const { absJsonPath, appFolder } = getConfig();
-  if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
-  const catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+  const { appFolder } = getConfig();
+  const catData = readCatalogItemsSync();
+  if (catData.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
   const item = catData.find((i) => i.id === itemId);
   if (!item) return { success: false, error: 'Archiv-Eintrag nicht gefunden.' };
 
@@ -342,15 +361,13 @@ export function rejectItemProviderBinding(itemId, providerId, packageId) {
  * @param {Array<Record<string, any>>} installedPrograms
  */
 export function crossLearnArchiveBindings(installedPrograms = []) {
-  const { absJsonPath, appFolder } = getConfig();
-  if (!fs.existsSync(absJsonPath) || !Array.isArray(installedPrograms) || installedPrograms.length === 0) {
+  const { appFolder } = getConfig();
+  if (!Array.isArray(installedPrograms) || installedPrograms.length === 0) {
     return { learnedCount: 0 };
   }
 
-  let catData;
-  try {
-    catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
-  } catch {
+  const catData = readCatalogItemsSync();
+  if (catData.length === 0) {
     return { learnedCount: 0 };
   }
 
@@ -450,7 +467,8 @@ export async function saveMetaJson(targetPath, data) {
     if (!fs.existsSync(metaDir)) fs.mkdirSync(metaDir, { recursive: true });
 
     const metaFile = path.join(metaDir, 'meta.json');
-    fs.writeFileSync(metaFile, JSON.stringify(data, null, 2), 'utf-8');
+    const validated = validateMetaJson(data, path.basename(resolvedTarget));
+    writeJsonAtomicSync(metaFile, { ...validated.data, schemaVersion: SCHEMA_VERSIONS.meta });
 
     // Einzelordner-Rescan hält catalog.json (inkl. scanMtime) sofort synchron
     const res = await scanSingleFolder(resolvedTarget);
@@ -479,6 +497,7 @@ export async function createSoftwareEntry(targetDir) {
     if (!fs.existsSync(metaDir)) fs.mkdirSync(metaDir, { recursive: true });
     if (!fs.existsSync(metaFile)) {
       const template = {
+        schemaVersion: SCHEMA_VERSIONS.meta,
         name: path.basename(targetDir),
         softwareType: 'default',
         category: '',
@@ -495,7 +514,7 @@ export async function createSoftwareEntry(targetDir) {
         webSourceType: 'none',
         links: {},
       };
-      fs.writeFileSync(metaFile, JSON.stringify(template, null, 2), 'utf-8');
+      writeJsonAtomicSync(metaFile, template, { createBackup: false });
     }
 
     await scanSingleFolder(targetDir);
@@ -567,17 +586,20 @@ export async function deleteMediaFile(targetPath, mediaFilePath) {
 
 export async function resetAllPaths(type) {
   try {
-    const { absJsonPath, appFolder } = getConfig();
-    if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
-
-    const catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+    const { appFolder } = getConfig();
+    const catData = readCatalogItemsSync();
+    if (catData.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
     let modified = 0;
 
     for (const item of catData) {
       const absItemDir = item.path ? path.resolve(appFolder, item.path) : '';
       const metaPath = absItemDir ? path.join(absItemDir, '_metadata', 'meta.json') : '';
-      if (metaPath && fs.existsSync(metaPath)) {
-        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+      if (metaPath && (fs.existsSync(metaPath) || fs.existsSync(`${metaPath}.bak`))) {
+        const readRes = readJsonWithBackupSync(metaPath, {
+          fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: item.name || path.basename(absItemDir) },
+          validator: (parsed) => validateMetaJson(parsed, item.name || path.basename(absItemDir)),
+        });
+        const meta = { ...(readRes.data || {}), schemaVersion: SCHEMA_VERSIONS.meta };
         if (type === 'auto') {
           meta.autoPaths = [];
           item.autoPaths = [];
@@ -585,7 +607,7 @@ export async function resetAllPaths(type) {
           meta.installPaths = [];
           item.installPaths = [];
         }
-        fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+        writeJsonAtomicSync(metaPath, meta);
         modified++;
       }
     }

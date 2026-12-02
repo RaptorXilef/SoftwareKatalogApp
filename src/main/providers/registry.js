@@ -1,8 +1,10 @@
+import { createProviderCircuitBreaker, shouldTripProviderCircuit } from '../../shared/circuit-breaker-logic.js';
 import { resolveUpdateExecutionTarget } from '../../shared/multi-provider-logic.js';
 import { normalizeProviderCategory, normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.js';
 import { evaluatePackageAccess } from '../auth-service.js';
 import { loadCatalogWithLiveStatus } from '../catalog-service.js';
 import { getConfig, saveConfig } from '../config.js';
+import { appLog } from '../logger.js';
 import { archiveProvider } from './archive-provider.js';
 import { bunProvider } from './bun-provider.js';
 import { cargoProvider } from './cargo-provider.js';
@@ -41,7 +43,61 @@ export const PLANNED_PROVIDERS = [];
 
 const registry = new Map();
 const availabilityCache = new Map();
+const providerCircuitBreaker = createProviderCircuitBreaker({
+  failureThreshold: 3,
+  cooldownMs: 5 * 60 * 1000,
+});
 let defaultsInitialized = false;
+
+const CIRCUIT_WRAPPED_METHODS = ['search', 'listInstalled', 'listUpgrades', 'show', 'listVersions'];
+
+function wrapProviderMethodWithCircuitBreaker(providerId, methodName, fn) {
+  if (providerId === 'archive' || typeof fn !== 'function') return fn;
+  return async (...args) => {
+    const check = providerCircuitBreaker.canExecute(providerId);
+    if (!check.allowed) {
+      return {
+        success: false,
+        circuitOpen: true,
+        retryAfterMs: check.retryAfterMs,
+        error: check.reason,
+        results: [],
+        packages: [],
+        upgrades: [],
+        versions: [],
+      };
+    }
+
+    try {
+      const res = await fn(...args);
+      if (shouldTripProviderCircuit(res)) {
+        const failRes = providerCircuitBreaker.recordFailure(providerId, res?.error || `${methodName} failed`);
+        if (failRes.tripped) {
+          appLog.warn('circuit-breaker', `Provider "${providerId}" isoliert (${failRes.failures} Fehler)`, {
+            meta: { providerId, methodName, error: res?.error || '' },
+          });
+        }
+      } else if (res && !res.canceled && !res.aborted) {
+        providerCircuitBreaker.recordSuccess(providerId);
+      }
+      return res;
+    } catch (err) {
+      if (shouldTripProviderCircuit(err)) {
+        const failRes = providerCircuitBreaker.recordFailure(providerId, err?.message || `${methodName} threw error`);
+        if (failRes.tripped) {
+          appLog.warn('circuit-breaker', `Provider "${providerId}" isoliert (${failRes.failures} Fehler)`, {
+            meta: { providerId, methodName, error: err?.message || String(err) },
+          });
+        }
+      }
+      throw err;
+    }
+  };
+}
+
+export function getProviderCircuitStates() {
+  return providerCircuitBreaker.getAllStates();
+}
 
 function normalizeCapabilities(raw = {}) {
   const normalized = {};
@@ -103,6 +159,15 @@ export function registerProvider(provider) {
     installManager: installManagerFn,
     uninstallManager: uninstallManagerFn,
   };
+  for (const methodName of CIRCUIT_WRAPPED_METHODS) {
+    if (typeof normalized[methodName] === 'function') {
+      normalized[methodName] = wrapProviderMethodWithCircuitBreaker(
+        cleanId,
+        methodName,
+        normalized[methodName].bind(normalized)
+      );
+    }
+  }
   registry.set(cleanId, normalized);
   availabilityCache.delete(cleanId);
   return normalized;
@@ -113,6 +178,7 @@ export function unregisterProvider(id) {
     .trim()
     .toLowerCase();
   availabilityCache.delete(cleanId);
+  providerCircuitBreaker.reset(cleanId);
   return registry.delete(cleanId);
 }
 
@@ -209,6 +275,9 @@ export async function checkProviderAvailability(providerId, { signal = null } = 
     const normalized = normalizeAvailabilityResult(await provider.checkAvailability({ signal }));
     const cached = { ...normalized, checkedAt: Date.now() };
     availabilityCache.set(provider.id, cached);
+    if (normalized.available) {
+      providerCircuitBreaker.recordSuccess(provider.id);
+    }
     return cached;
   } catch (err) {
     const failed = {

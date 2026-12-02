@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { classifyInstallerExitCode } from '../../shared/installer-logic.js';
 import {
   buildMsiInstallArgs,
   buildMsiUninstallArgs,
@@ -10,6 +11,7 @@ import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.
 import { extractVersion } from '../../shared/version.js';
 import { checkArchiveTargetCollision, linkPackageToArchive } from '../archive-linker.js';
 import { evaluatePackageAccess } from '../auth-service.js';
+import { verifyInstallerBinary } from '../binary-integrity.js';
 import { isAdminSessionActive, runStartProcessElevated } from '../elevated-helper.js';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runPowerShellScript } from './cli-runner.js';
@@ -43,11 +45,18 @@ async function runMsiExec(args, { signal = null, timeoutMs = INSTALL_TIMEOUT_MS 
       if (elevRes.timedOut) {
         return { success: false, exitCode: -1, error: elevRes.error || 'Zeitüberschreitung bei msiexec.exe.' };
       }
-      if (elevRes.canceled || elevRes.code === 1602 || elevRes.code === 1223) {
+      const classified = classifyInstallerExitCode(elevRes.code);
+      if (elevRes.canceled || classified.canceled) {
         return { success: false, canceled: true, exitCode: elevRes.code || 1223 };
       }
-      if (elevRes.code === 0 || elevRes.code === 3010) {
-        return { success: true, exitCode: elevRes.code, rebootRequired: elevRes.code === 3010 };
+      if (classified.ok) {
+        return {
+          success: true,
+          exitCode: classified.exitCode,
+          rebootRequired: classified.rebootRequired,
+          rebootInitiated: classified.rebootInitiated,
+          rebootHint: classified.rebootHint,
+        };
       }
       return {
         success: false,
@@ -85,12 +94,19 @@ async function runMsiExec(args, { signal = null, timeoutMs = INSTALL_TIMEOUT_MS 
 
   const exitMatch = out.match(/EXIT:(-?\d+)/);
   const exitCode = exitMatch ? parseInt(exitMatch[1], 10) : res.code;
+  const classified = classifyInstallerExitCode(exitCode);
 
-  if (exitCode === 1602 || exitCode === 1223) {
+  if (classified.canceled) {
     return { success: false, canceled: true, exitCode };
   }
-  if (exitCode === 0 || exitCode === 3010) {
-    return { success: true, exitCode, rebootRequired: exitCode === 3010 };
+  if (classified.ok) {
+    return {
+      success: true,
+      exitCode: classified.exitCode,
+      rebootRequired: classified.rebootRequired,
+      rebootInitiated: classified.rebootInitiated,
+      rebootHint: classified.rebootHint,
+    };
   }
 
   return {
@@ -204,7 +220,24 @@ export async function installLocalMsi({
     };
   }
 
-  const effectiveSilent = decision.silentOnly ? true : Boolean(silent);
+  let effectiveSilent = decision.silentOnly ? true : Boolean(silent);
+  const integrityRes = await verifyInstallerBinary(cleanPath, {
+    requestedSilent: effectiveSilent,
+    policySilentOnly: decision.silentOnly,
+  });
+  if (!integrityRes.allowed) {
+    return {
+      success: false,
+      integrityBlocked: true,
+      integrityReason: integrityRes.reason,
+      error: integrityRes.error,
+    };
+  }
+  const integrityDowngraded = Boolean(integrityRes.downgradeToInteractive);
+  if (integrityDowngraded) {
+    effectiveSilent = false;
+  }
+
   const installRes = await msiProvider.install(cleanPath, {
     silent: effectiveSilent,
     itemName: displayName,
@@ -212,7 +245,11 @@ export async function installLocalMsi({
   });
 
   if (!installRes?.success) {
-    return installRes;
+    return {
+      ...installRes,
+      integrityDowngraded,
+      integrityWarning: integrityRes.warning || '',
+    };
   }
 
   if (saveToArchive && targetDir) {

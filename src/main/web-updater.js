@@ -10,14 +10,16 @@ import {
   resolveActiveUpdateProvider,
 } from '../shared/multi-provider-logic.js';
 import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
+import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.js';
 import { buildArchiveFilename, extractVersion } from '../shared/version.js';
 import { extractLinkFromHtml, extractVersionFromHtml } from '../shared/web-scraper-logic.js';
 import { resolveArchiveProviders } from './auto-resolver.js';
-import { persistWebVersion, writeCatalogAtomic } from './catalog-service.js';
+import { persistWebVersion, readCatalogItemsSync, writeCatalogAtomic } from './catalog-service.js';
 import { getConfig } from './config.js';
 import { createJob } from './jobs.js';
 import { getProvider } from './providers/registry.js';
 import { wingetProvider } from './providers/winget-provider.js';
+import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.js';
 import { scanSingleFolder } from './scanner-bridge.js';
 import { getFileVersion } from './windows-tools.js';
 
@@ -342,7 +344,7 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
     if (signal?.aborted) return { success: false, canceled: true };
 
     const enabledSet = new Set((cfg.enabledProviders || []).map((id) => normalizeProviderId(id)));
-    const catData = JSON.parse(fs.readFileSync(absJsonPath, 'utf-8'));
+    const catData = readCatalogItemsSync();
 
     const getCheckableBindings = (item) => {
       const rejected = normalizeRejectedBindings(item.rejectedBindings);
@@ -483,12 +485,16 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
 
       if (versionChanged || updatedBindings.length > 0) {
         const metaPath = path.join(appFolder, item.path, '_metadata', 'meta.json');
-        if (fs.existsSync(metaPath)) {
+        if (fs.existsSync(metaPath) || fs.existsSync(`${metaPath}.bak`)) {
           try {
-            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+            const readRes = readJsonWithBackupSync(metaPath, {
+              fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: item.name },
+              validator: (parsed) => validateMetaJson(parsed, item.name),
+            });
+            const meta = { ...(readRes.data || {}), schemaVersion: SCHEMA_VERSIONS.meta };
             if (versionChanged) meta.webVersion = resolvedVersion;
             if (updatedBindings.length > 0) meta.providerBindings = nextBindings;
-            fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+            writeJsonAtomicSync(metaPath, meta);
           } catch (e) {
             console.warn(`meta.json Update fehlgeschlagen für ${item.name}:`, e);
           }
@@ -1006,6 +1012,27 @@ export async function downloadWebUpdate(
       if (fs.existsSync(targetFinalPath)) fs.unlinkSync(targetFinalPath);
       fs.renameSync(partFilePath, targetFinalPath);
       partFilePath = null;
+
+      // Verifizierten SHA-256-Hash in _metadata/meta.json persistieren (fuer spaetere Ausfuehrungspruefung)
+      if (resolved.sha256) {
+        const metaPath = path.join(targetSoftwareDir, '_metadata', 'meta.json');
+        if (fs.existsSync(metaPath) || fs.existsSync(`${metaPath}.bak`)) {
+          try {
+            const readRes = readJsonWithBackupSync(metaPath, {
+              fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: item.name },
+              validator: (parsed) => validateMetaJson(parsed, item.name),
+            });
+            const meta = { ...(readRes.data || {}), schemaVersion: SCHEMA_VERSIONS.meta };
+            meta.fileHashes = {
+              ...(meta.fileHashes && typeof meta.fileHashes === 'object' ? meta.fileHashes : {}),
+              [path.basename(targetFinalPath)]: resolved.sha256.toLowerCase(),
+            };
+            writeJsonAtomicSync(metaPath, meta);
+          } catch (e) {
+            console.warn(`Konnte SHA-256-Hash nicht in meta.json speichern (${item.name}):`, e);
+          }
+        }
+      }
 
       reportProgress(99, 'Aktualisiere Katalogeintrag...');
       await scanSingleFolder(targetSoftwareDir);

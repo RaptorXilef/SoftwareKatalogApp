@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildPersistentIconIndexKeys, createIconCacheIndex } from '../shared/icon-cache-store.js';
+import { SCHEMA_VERSIONS } from '../shared/schema-validator.js';
 import { getIconCacheDir, getUserDataFolder } from './config.js';
+import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.js';
 
 const INSTALLED_SNAPSHOT_FILENAME = 'installed-snapshot.json';
-let snapshotWriteSeq = 0;
 
 function getInstalledSnapshotPath() {
   return path.join(getUserDataFolder(), INSTALLED_SNAPSHOT_FILENAME);
@@ -19,36 +20,12 @@ function getInstalledSnapshotPath() {
 export function saveInstalledSnapshot(programs, scannedAt = Date.now()) {
   try {
     const filePath = getInstalledSnapshotPath();
-    const dir = path.dirname(filePath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-
-    const payload = JSON.stringify(
-      {
-        version: 1,
-        scannedAt: Number.isFinite(Number(scannedAt)) ? Number(scannedAt) : Date.now(),
-        programs: Array.isArray(programs) ? programs : [],
-      },
-      null,
-      2
-    );
-
-    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${++snapshotWriteSeq}.tmp`;
-    try {
-      fs.writeFileSync(tmpPath, payload, 'utf-8');
-      try {
-        fs.renameSync(tmpPath, filePath);
-      } catch {
-        fs.writeFileSync(filePath, payload, 'utf-8');
-      }
-    } finally {
-      try {
-        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-      } catch {
-        // Temp-Datei ignorieren
-      }
-    }
+    writeJsonAtomicSync(filePath, {
+      schemaVersion: SCHEMA_VERSIONS.installedSnapshot,
+      version: 1,
+      scannedAt: Number.isFinite(Number(scannedAt)) ? Number(scannedAt) : Date.now(),
+      programs: Array.isArray(programs) ? programs : [],
+    });
     return { success: true };
   } catch (err) {
     console.warn('Konnte installed-snapshot.json nicht speichern:', err?.message || err);
@@ -63,11 +40,15 @@ export function saveInstalledSnapshot(programs, scannedAt = Date.now()) {
 export function loadInstalledSnapshot() {
   try {
     const filePath = getInstalledSnapshotPath();
-    if (!fs.existsSync(filePath)) {
+    if (!fs.existsSync(filePath) && !fs.existsSync(`${filePath}.bak`)) {
       return { success: true, hasSnapshot: false, programs: [], scannedAt: null };
     }
 
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    const readRes = readJsonWithBackupSync(filePath, { fallback: null });
+    if (!readRes.ok || !readRes.data) {
+      throw new Error(readRes.error || 'Snapshot konnte nicht gelesen werden.');
+    }
+    const parsed = readRes.data;
     const rawPrograms = Array.isArray(parsed?.programs) ? parsed.programs : Array.isArray(parsed) ? parsed : [];
     const iconIndex = createIconCacheIndex({ cacheDir: getIconCacheDir() });
 

@@ -182,6 +182,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resetLocalVersions: () => ipcRenderer.invoke('reset-local-versions'),
   createBackup: () => ipcRenderer.invoke('create-backup'),
   restoreBackup: () => ipcRenderer.invoke('restore-backup'),
+  exportDiagnosticBundle: () => ipcRenderer.invoke('export-diagnostic-bundle'),
+  openLogsFolder: () => ipcRenderer.invoke('open-logs-folder'),
   // App Self-Update & Admin-Sitzung
   checkAppUpdate: () => ipcRenderer.invoke('check-app-update'),
   installAppUpdate: (url, installKindOrIsPortable) =>

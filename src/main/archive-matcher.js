@@ -8,10 +8,12 @@ import {
 } from '../shared/archive-matcher-logic.js';
 import { getI18nLocale } from '../shared/i18n.js';
 import { mergeInstalledSoftware } from '../shared/installed-merger.js';
+import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.js';
 import { loadCatalogWithLiveStatus } from './catalog-service.js';
 import { isInsideTargetDir } from './config.js';
 import { createJob } from './jobs.js';
 import { wingetProvider } from './providers/winget-provider.js';
+import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.js';
 import { scanSingleFolder } from './scanner-bridge.js';
 import { readRegistryUninstallEntries } from './windows-tools.js';
 
@@ -282,14 +284,14 @@ export async function applyWingetMatches(assignments = []) {
           fs.mkdirSync(metaDir, { recursive: true });
         }
 
-        let meta = { name: entry.itemName || path.basename(resolvedPath) };
-        if (fs.existsSync(metaFile)) {
-          try {
-            meta = JSON.parse(fs.readFileSync(metaFile, 'utf-8'));
-          } catch {
-            meta = { name: entry.itemName || path.basename(resolvedPath) };
-          }
-        }
+        const readRes = readJsonWithBackupSync(metaFile, {
+          fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: entry.itemName || path.basename(resolvedPath) },
+          validator: (parsed) => validateMetaJson(parsed, entry.itemName || path.basename(resolvedPath)),
+        });
+        const meta = {
+          ...(readRes.data || { name: entry.itemName || path.basename(resolvedPath) }),
+          schemaVersion: SCHEMA_VERSIONS.meta,
+        };
 
         meta.packageManager = cleanPm;
         meta.packageId = cleanPid;
@@ -300,7 +302,7 @@ export async function applyWingetMatches(assignments = []) {
           }
         }
 
-        fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2), 'utf-8');
+        writeJsonAtomicSync(metaFile, meta);
         const scanRes = await scanSingleFolder(resolvedPath);
         if (!scanRes.success) {
           errors.push(`${entry.itemName || path.basename(resolvedPath)}: ${scanRes.error || 'Rescan fehlgeschlagen'}`);

@@ -2,6 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readJsonWithBackupAsync, writeJsonAtomicAsync } from '../main/safe-json-store.js';
 import {
   buildSoftwareMergeKeys,
   getArchiveRootLabel,
@@ -18,6 +19,12 @@ import {
 } from '../shared/multi-provider-logic.js';
 import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
 import { resolveScannerAppDir } from '../shared/scanner-path-logic.js';
+import {
+  validateCatalogJson,
+  validateConfigJson,
+  validateMetaJson,
+  wrapCatalogEnvelope,
+} from '../shared/schema-validator.js';
 import {
   extractExeFingerprint,
   extractMsiFingerprintsBatch,
@@ -69,11 +76,18 @@ async function loadConfig() {
     autoExtensions: ['.exe', '.msi', '.zip'],
   };
 
-  if (existsSync(configPath)) {
-    try {
-      Object.assign(config, JSON.parse(await fs.readFile(configPath, 'utf-8')));
-    } catch (e) {
-      console.error(`Fehler beim Lesen der config.json: ${e.message}`);
+  if (existsSync(configPath) || existsSync(`${configPath}.bak`)) {
+    const readRes = await readJsonWithBackupAsync(configPath, {
+      fallback: config,
+      validator: (parsed) => validateConfigJson(parsed, config),
+      onRecover: ({ reason }) => {
+        console.warn(`scanner: config.json aus .bak wiederhergestellt (${reason})`);
+      },
+    });
+    if (readRes.ok && readRes.data) {
+      Object.assign(config, readRes.data);
+    } else if (readRes.error) {
+      console.error(`Fehler beim Lesen der config.json: ${readRes.error}`);
     }
   }
 
@@ -147,6 +161,7 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
   let metaProviderBindings = [];
   let rejectedBindings = [];
   let keepAllVersions = false;
+  let fileHashes = {};
   let githubAssetPattern = '';
   let webVersionUrl = '';
   let webVersionPrefix = '';
@@ -186,12 +201,18 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
     });
 
     const jsonPath = path.join(metaDir, 'meta.json');
-    if (existsSync(jsonPath)) {
+    if (existsSync(jsonPath) || existsSync(`${jsonPath}.bak`)) {
       try {
-        const metaStat = await fs.stat(jsonPath);
-        if (metaStat.mtimeMs > updatedAt) updatedAt = metaStat.mtimeMs;
+        if (existsSync(jsonPath)) {
+          const metaStat = await fs.stat(jsonPath);
+          if (metaStat.mtimeMs > updatedAt) updatedAt = metaStat.mtimeMs;
+        }
 
-        const data = JSON.parse(await fs.readFile(jsonPath, 'utf-8'));
+        const metaRes = await readJsonWithBackupAsync(jsonPath, {
+          fallback: {},
+          validator: (parsed) => validateMetaJson(parsed, path.basename(softwareDir)),
+        });
+        const data = metaRes.data || {};
 
         if (data.name) customName = data.name;
         if (data.description) {
@@ -260,6 +281,9 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
           rejectedBindings = normalizeRejectedBindings(data.rejectedBindings);
         }
         if (typeof data.keepAllVersions === 'boolean') keepAllVersions = data.keepAllVersions;
+        if (data.fileHashes && typeof data.fileHashes === 'object' && !Array.isArray(data.fileHashes)) {
+          fileHashes = { ...data.fileHashes };
+        }
         if (data.installMode === 'silent' || data.installMode === 'interactive-required') {
           installMode = data.installMode;
         }
@@ -463,6 +487,7 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
     binaryFingerprint,
     ...(pendingMsiTarget ? { _pendingMsiTarget: pendingMsiTarget } : {}),
     keepAllVersions,
+    ...(Object.keys(fileHashes).length > 0 ? { fileHashes } : {}),
     githubAssetPattern,
     webVersionUrl,
     webVersionPrefix,
@@ -601,9 +626,7 @@ async function scanDirectory(currentDir, cacheMap, config, rootInfo, currentDept
 
 async function writeCatalogAtomic(outputFile, list) {
   list.sort((a, b) => a.name.localeCompare(b.name, 'de', { sensitivity: 'base' }));
-  const tmpFile = `${outputFile}.tmp`;
-  await fs.writeFile(tmpFile, JSON.stringify(list, null, 2), 'utf-8');
-  await fs.rename(tmpFile, outputFile);
+  await writeJsonAtomicAsync(outputFile, wrapCatalogEnvelope(list));
 }
 
 function resolveRootForDir(absDir, roots) {
@@ -627,12 +650,12 @@ function buildCacheMapFromCatalog(oldData) {
 async function runSingleScan(config) {
   const metaDir = path.join(SINGLE_TARGET, META_FOLDER_NAME);
   let existingList = [];
-  if (existsSync(config.OUTPUT_FILE)) {
-    try {
-      existingList = JSON.parse(await fs.readFile(config.OUTPUT_FILE, 'utf-8'));
-    } catch {
-      existingList = [];
-    }
+  if (existsSync(config.OUTPUT_FILE) || existsSync(`${config.OUTPUT_FILE}.bak`)) {
+    const readRes = await readJsonWithBackupAsync(config.OUTPUT_FILE, {
+      fallback: { items: [] },
+      validator: validateCatalogJson,
+    });
+    existingList = Array.isArray(readRes.result?.items) ? readRes.result.items : [];
   }
 
   if (!existsSync(metaDir)) {
@@ -743,11 +766,17 @@ async function run() {
 
     const startTime = Date.now();
     let oldData = [];
-    if (existsSync(config.OUTPUT_FILE)) {
-      try {
-        oldData = JSON.parse(await fs.readFile(config.OUTPUT_FILE, 'utf-8'));
-      } catch (e) {
-        console.error(`Fehler beim Laden des alten Katalogs: ${e.message}`);
+    if (existsSync(config.OUTPUT_FILE) || existsSync(`${config.OUTPUT_FILE}.bak`)) {
+      const readRes = await readJsonWithBackupAsync(config.OUTPUT_FILE, {
+        fallback: { items: [] },
+        validator: validateCatalogJson,
+        onRecover: ({ reason }) => {
+          console.warn(`scanner: catalog.json aus .bak wiederhergestellt (${reason})`);
+        },
+      });
+      oldData = Array.isArray(readRes.result?.items) ? readRes.result.items : [];
+      if (!readRes.ok && readRes.error) {
+        console.error(`Fehler beim Laden des alten Katalogs: ${readRes.error}`);
       }
     }
 

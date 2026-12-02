@@ -1877,6 +1877,11 @@
       "importedToast": "Zugriffsrichtlinien importiert und aktiviert."
     },
     "maintenance": {
+      "diagnosticsTitle": "Diagnose & Protokolle",
+      "diagnosticsHint": "Exportiert anonymisierte Log-Dateien, Provider-Versionen, Circuit-Breaker-Status und Einstellungen als JSON-Diagnosepaket (ohne Benutzernamen, Passwörter oder UNC-Servernamen).",
+      "exportDiagnosticsBtn": "Diagnose-Paket exportieren",
+      "openLogsDirBtn": "Log-Ordner öffnen",
+      "diagnosticsExportedToast": "Diagnose-Paket erfolgreich exportiert ({count} Log-Einträge).",
       "backupTitle": "Backup & Speicherorte",
       "backupCreateBtn": "Backup erstellen",
       "backupRestoreBtn": "Backup wiederherstellen",

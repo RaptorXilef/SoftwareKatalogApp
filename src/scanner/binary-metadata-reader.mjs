@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -143,15 +143,42 @@ export async function extractMsiFingerprintsBatch(msiTargets) {
     await fs.writeFile(tmpInput, pathsJson, 'utf-8');
     await fs.writeFile(tmpScript, `\uFEFF${psScript}`, 'utf-8');
 
+    const timeoutMs = Math.min(60000, 10000 + msiTargets.length * 1500);
     const stdout = await new Promise((resolve) => {
-      execFile(
+      const child = spawn(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmpScript],
-        { windowsHide: true, timeout: Math.min(60000, 10000 + msiTargets.length * 1500), maxBuffer: 8 * 1024 * 1024 },
-        (err, out) => {
-          resolve(err ? '' : String(out || '').trim());
-        }
+        { shell: false, windowsHide: true }
       );
+      let out = '';
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+      const timer = setTimeout(() => {
+        if (process.platform === 'win32' && child.pid) {
+          try {
+            spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true });
+          } catch {
+            // Ignorieren
+          }
+        }
+        try {
+          if (!child.killed) child.kill('SIGTERM');
+        } catch {
+          // Ignorieren
+        }
+        finish('');
+      }, timeoutMs);
+
+      child.stdout?.on('data', (chunk) => {
+        if (out.length < 8 * 1024 * 1024) out += chunk.toString('utf8');
+      });
+      child.on('error', () => finish(''));
+      child.on('close', (code) => finish(code === 0 ? out.trim() : ''));
     });
 
     if (!stdout) return results;

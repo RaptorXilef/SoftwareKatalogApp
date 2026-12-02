@@ -26,6 +26,7 @@ import {
   pickBestDisplayName,
 } from '../shared/installed-merger.js';
 import {
+  classifyInstallerExitCode,
   normalizeInstallMode,
   resolveInstallExecutionPlan,
   sanitizeInnoInfFileName,
@@ -44,15 +45,18 @@ import {
   markScanPhaseMerging,
   markScanSourceDone,
 } from '../shared/scan-progress-logic.js';
+import { validateRegistryDumpJson } from '../shared/schema-validator.js';
 import { compareVersions, extractVersion } from '../shared/version.js';
 import { clearArchiveIconCache, getArchiveIconCacheStats, invalidateArchiveIcon } from './archive-icon-cache.js';
 import { evaluatePackageAccess } from './auth-service.js';
+import { verifyInstallerBinary } from './binary-integrity.js';
 import { crossLearnArchiveBindings, loadCatalogWithLiveStatus, saveMetaJson } from './catalog-service.js';
 import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig } from './config.js';
 import { isAdminSessionActive, runStartProcessElevated } from './elevated-helper.js';
 import { loadInstalledSnapshot, saveInstalledSnapshot } from './installed-snapshot.js';
 import { detectInstallerFile } from './installer-detector.js';
 import { createJob } from './jobs.js';
+import { appLog } from './logger.js';
 import {
   getCachedProviderAvailability,
   getEnabledProviders,
@@ -688,13 +692,62 @@ export async function executeAndVerifyInstaller({
       return { success: false, canceled: true };
     }
 
+    // Integritaets- & Authenticode-Signaturpruefung direkt auf der lokalen Kopie (kein NAS-TOCTOU)
+    reportProgress(28, 'Prüfe Datei-Integrität und digitale Signatur...');
+    const sourceBaseName = path.basename(sourcePath);
+    const expectedSha256 =
+      catItem?.fileHashes?.[sourceBaseName] || catItem?.fileHashes?.[sourceBaseName.toLowerCase()] || '';
+    const integrityRes = await verifyInstallerBinary(tempPath, {
+      expectedSha256,
+      requestedSilent: plan.effectiveSilent,
+      policySilentOnly: policyDecision.silentOnly,
+      signal,
+    });
+
+    if (!integrityRes.allowed) {
+      appLog.warn('integrity', `Installer blockiert: ${displayName} (${integrityRes.reason})`, {
+        jobId: job?.id || null,
+        meta: { reason: integrityRes.reason, signatureStatus: integrityRes.signature?.status || '' },
+      });
+      await cleanupTempFiles([tempPath, tempInfPath]);
+      job?.finish('error', integrityRes.error || 'Integritätsprüfung fehlgeschlagen.', { autoRemoveMs: 7000 });
+      return {
+        success: false,
+        integrityBlocked: true,
+        integrityReason: integrityRes.reason,
+        error: integrityRes.error,
+        effectiveSilent: false,
+        adwareProtected: plan.adwareProtected,
+        usedInf: false,
+      };
+    }
+
+    let effectivePlan = plan;
+    let integrityDowngraded = false;
+    if (integrityRes.downgradeToInteractive) {
+      integrityDowngraded = true;
+      appLog.warn('integrity', `Silent-Modus auf Interaktiv herabgestuft: ${displayName}`, {
+        jobId: job?.id || null,
+        meta: { reason: integrityRes.reason, signatureStatus: integrityRes.signature?.status || '' },
+      });
+      effectivePlan = resolveInstallExecutionPlan({
+        installMode: 'interactive',
+        silentArgs: '',
+        innoInfPath: '',
+        ext,
+        allowSilent: false,
+        forceSilent: false,
+      });
+      reportProgress(35, integrityRes.warning);
+    }
+
     const adminHint = isAdminSessionActive() ? ' (Admin-Sitzung)' : '';
-    reportProgress(null, `${plan.bannerHint}${adminHint}`);
-    const msiArgs = plan.extraArgs ? `/i "${tempPath}" ${plan.extraArgs}` : `/i "${tempPath}"`;
+    reportProgress(null, `${effectivePlan.bannerHint}${adminHint}`);
+    const msiArgs = effectivePlan.extraArgs ? `/i "${tempPath}" ${effectivePlan.extraArgs}` : `/i "${tempPath}"`;
     const procRes =
       ext === '.msi'
         ? await runProcessAndGetExitCode('msiexec.exe', msiArgs, { signal })
-        : await runProcessAndGetExitCode(tempPath, plan.extraArgs || '', { signal });
+        : await runProcessAndGetExitCode(tempPath, effectivePlan.extraArgs || '', { signal });
 
     // Temp-Dateien aufräumen
     await cleanupTempFiles([tempPath, tempInfPath]);
@@ -704,9 +757,11 @@ export async function executeAndVerifyInstaller({
       return {
         success: false,
         canceled: true,
-        effectiveSilent: plan.effectiveSilent,
-        adwareProtected: plan.adwareProtected,
-        usedInf: plan.usedInf,
+        effectiveSilent: effectivePlan.effectiveSilent,
+        adwareProtected: effectivePlan.adwareProtected,
+        usedInf: effectivePlan.usedInf,
+        integrityDowngraded,
+        integrityWarning: integrityRes.warning || '',
       };
     }
 
@@ -720,23 +775,28 @@ export async function executeAndVerifyInstaller({
         success: false,
         canceled: wasCanceled,
         error: msg,
-        effectiveSilent: plan.effectiveSilent,
-        adwareProtected: plan.adwareProtected,
-        usedInf: plan.usedInf,
+        effectiveSilent: effectivePlan.effectiveSilent,
+        adwareProtected: effectivePlan.adwareProtected,
+        usedInf: effectivePlan.usedInf,
+        integrityDowngraded,
+        integrityWarning: integrityRes.warning || '',
       };
     }
 
     const exitCode = procRes.exitCode;
 
-    if (exitCode === 1602 || exitCode === 1223) {
+    const classified = classifyInstallerExitCode(exitCode);
+    if (classified.canceled) {
       job?.finish('canceled', 'Installation wurde abgebrochen.', { autoRemoveMs: 3500 });
       return {
         success: false,
         canceled: true,
         exitCode,
-        effectiveSilent: plan.effectiveSilent,
-        adwareProtected: plan.adwareProtected,
-        usedInf: plan.usedInf,
+        effectiveSilent: effectivePlan.effectiveSilent,
+        adwareProtected: effectivePlan.adwareProtected,
+        usedInf: effectivePlan.usedInf,
+        integrityDowngraded,
+        integrityWarning: integrityRes.warning || '',
       };
     }
 
@@ -751,20 +811,25 @@ export async function executeAndVerifyInstaller({
     const bumpedVersion = newVersion && oldVersion && compareVersions(newVersion, oldVersion, depth) > 0;
 
     if (reachedTarget || bumpedVersion) {
-      job?.finish('done', `Erfolgreich installiert (v${newVersion})`, { autoRemoveMs: 4000 });
+      const rebootSuffix = classified.rebootRequired ? ` (${classified.rebootHint || 'Neustart erforderlich'})` : '';
+      job?.finish('done', `Erfolgreich installiert (v${newVersion})${rebootSuffix}`, { autoRemoveMs: 4000 });
       return {
         success: true,
         verified: true,
         newVersion,
         exitCode,
-        effectiveSilent: plan.effectiveSilent,
-        adwareProtected: plan.adwareProtected,
-        usedInf: plan.usedInf,
+        rebootRequired: classified.rebootRequired,
+        rebootInitiated: classified.rebootInitiated,
+        effectiveSilent: effectivePlan.effectiveSilent,
+        adwareProtected: effectivePlan.adwareProtected,
+        usedInf: effectivePlan.usedInf,
+        integrityDowngraded,
+        integrityWarning: integrityRes.warning || '',
       };
     }
 
-    if (exitCode === 0 || exitCode === 3010) {
-      const rebootHint = exitCode === 3010 ? ' (Neustart empfohlen)' : '';
+    if (classified.ok) {
+      const rebootHint = classified.rebootRequired ? ` (${classified.rebootHint || 'Neustart empfohlen'})` : '';
       job?.finish('done', `Setup beendet${rebootHint} - neue Version noch nicht erkannt (läuft ggf. im Hintergrund).`, {
         autoRemoveMs: 0, // Bleibt sichtbar mit Aktion!
         action: { label: 'Status erneut prüfen', type: 'recheck-local', itemId },
@@ -774,9 +839,13 @@ export async function executeAndVerifyInstaller({
         verified: false,
         newVersion,
         exitCode,
-        effectiveSilent: plan.effectiveSilent,
-        adwareProtected: plan.adwareProtected,
-        usedInf: plan.usedInf,
+        rebootRequired: classified.rebootRequired,
+        rebootInitiated: classified.rebootInitiated,
+        effectiveSilent: effectivePlan.effectiveSilent,
+        adwareProtected: effectivePlan.adwareProtected,
+        usedInf: effectivePlan.usedInf,
+        integrityDowngraded,
+        integrityWarning: integrityRes.warning || '',
       };
     }
 
@@ -922,7 +991,11 @@ export async function readRegistryUninstallEntries(signal = null) {
 
   try {
     const parsed = JSON.parse(stdout);
-    return Array.isArray(parsed) ? parsed : [parsed];
+    const validated = validateRegistryDumpJson(parsed);
+    if (validated.warnings.length > 0) {
+      console.warn('Registry-Dump Validierungshinweise:', validated.warnings.slice(0, 5).join('; '));
+    }
+    return validated.entries;
   } catch (e) {
     console.warn('Registry-JSON konnte nicht geparst werden:', e.message);
     return [];

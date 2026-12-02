@@ -1,0 +1,31 @@
+WARN  Scoop bucket check skipped
+{
+  "buckets": [
+    { "Name": "main", "Source": "https://github.com/ScoopInstaller/Main" },
+    { "Name": "extras", "Source": "https://github.com/ScoopInstaller/Extras" }
+  ],
+  "apps": [
+    {
+      "Name": "7zip",
+      "Version": "24.08",
+      "Source": "main",
+      "Updated": "2024-10-12T10:00:00",
+      "Info": ""
+    },
+    {
+      "Name": "7zip",
+      "Version": "24.08",
+      "Source": "main",
+      "Updated": "2024-10-12T10:00:00",
+      "Info": "duplicate"
+    },
+    {
+      "Name": "ripgrep",
+      "Version": "14.1.1",
+      "Source": "main",
+      "Updated": "2024-11-01T12:30:00",
+      "Info": "Schnelle Suche für Büro-Dateien"
+    },
+    null
+  ]
+}

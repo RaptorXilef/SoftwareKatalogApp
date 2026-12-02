@@ -1877,6 +1877,11 @@
       "importedToast": "Access policies imported and activated."
     },
     "maintenance": {
+      "diagnosticsTitle": "Diagnostics & Logs",
+      "diagnosticsHint": "Exports anonymized log files, provider versions, circuit breaker states, and settings as a JSON diagnostic bundle (without usernames, passwords, or UNC hostnames).",
+      "exportDiagnosticsBtn": "Export diagnostic bundle",
+      "openLogsDirBtn": "Open logs folder",
+      "diagnosticsExportedToast": "Diagnostic bundle exported successfully ({count} log entries).",
       "backupTitle": "Backup & Storage Locations",
       "backupCreateBtn": "Create backup",
       "backupRestoreBtn": "Restore backup",

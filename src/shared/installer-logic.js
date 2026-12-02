@@ -395,3 +395,93 @@ export function getInstallModeBadge(item, { t = undefined } = {}) {
   }
   return null;
 }
+
+/**
+ * Klassifiziert Windows-Installer- und Paketmanager-Exit-Codes einheitlich:
+ * - 0: Erfolg
+ * - 3010 (ERROR_SUCCESS_REBOOT_REQUIRED): Erfolg, Neustart erforderlich
+ * - 1641 (ERROR_SUCCESS_REBOOT_INITIATED): Erfolg, Neustart eingeleitet
+ * - 1602 / 1223: Durch Benutzer abgebrochen
+ * - -1978335189 (0x8A15002B): Winget "bereits aktuell / kein Update anwendbar"
+ * @param {number | string | null | undefined} rawExitCode
+ */
+export function classifyInstallerExitCode(rawExitCode) {
+  const code = typeof rawExitCode === 'number' ? rawExitCode : Number(rawExitCode);
+  const exitCode = Number.isFinite(code) ? Math.trunc(code) : -1;
+
+  if (exitCode === 0) {
+    return {
+      ok: true,
+      status: 'success',
+      exitCode,
+      rebootRequired: false,
+      rebootInitiated: false,
+      canceled: false,
+      alreadyUpToDate: false,
+      rebootHint: '',
+    };
+  }
+
+  if (exitCode === 3010) {
+    return {
+      ok: true,
+      status: 'reboot-required',
+      exitCode,
+      rebootRequired: true,
+      rebootInitiated: false,
+      canceled: false,
+      alreadyUpToDate: false,
+      rebootHint: 'Neustart erforderlich (Code 3010)',
+    };
+  }
+
+  if (exitCode === 1641) {
+    return {
+      ok: true,
+      status: 'reboot-initiated',
+      exitCode,
+      rebootRequired: true,
+      rebootInitiated: true,
+      canceled: false,
+      alreadyUpToDate: false,
+      rebootHint: 'Neustart eingeleitet (Code 1641)',
+    };
+  }
+
+  if (exitCode === 1602 || exitCode === 1223) {
+    return {
+      ok: false,
+      status: 'canceled',
+      exitCode,
+      rebootRequired: false,
+      rebootInitiated: false,
+      canceled: true,
+      alreadyUpToDate: false,
+      rebootHint: '',
+    };
+  }
+
+  if (exitCode === -1978335189) {
+    return {
+      ok: true,
+      status: 'already-up-to-date',
+      exitCode,
+      rebootRequired: false,
+      rebootInitiated: false,
+      canceled: false,
+      alreadyUpToDate: true,
+      rebootHint: '',
+    };
+  }
+
+  return {
+    ok: false,
+    status: 'error',
+    exitCode,
+    rebootRequired: false,
+    rebootInitiated: false,
+    canceled: false,
+    alreadyUpToDate: false,
+    rebootHint: '',
+  };
+}

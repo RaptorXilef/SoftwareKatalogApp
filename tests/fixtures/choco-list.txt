@@ -1,0 +1,9 @@
+Chocolatey v2.3.0
+7zip|24.08.0
+git|2.47.1
+git|2.47.1
+vlc|3.0.21
+ungueltige id mit leerzeichen|1.0.0
+DefekteZeileOhnePipe
+buero-tool|1.2.3
+4 packages installed.

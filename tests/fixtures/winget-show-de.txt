@@ -1,0 +1,17 @@
+Gefunden Büro-Werkzeug (Übersicht) [Firma.BueroWerkzeug]
+Version: 3.5.0
+Herausgeber: Beispiel GmbH & Co. KG
+Herausgeber-URL: https://example.org/firma
+Autor: Max Müller
+Beschreibung: Ein kompaktes Werkzeug für tägliche Büro-Aufgaben mit Unterstützung für ä, ö, ü und ß.
+Startseite: https://example.org/buero
+Lizenz: MIT
+Lizenz-URL: https://example.org/buero/license
+Tags:
+  büro
+  produktivität
+  dienstprogramm
+Installationsprogramm:
+  Installationsprogrammtyp: inno
+  Installationsprogramm-URL: https://downloads.example.org/buero/BueroWerkzeug-3.5.0-x64.exe
+  Installationsprogramm-SHA256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

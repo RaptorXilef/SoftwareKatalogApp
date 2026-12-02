@@ -22,6 +22,7 @@ import {
   normalizeProviderSettings,
   normalizeStrictOriginLock,
 } from '../shared/provider-lifecycle-logic.js';
+import { SCHEMA_VERSIONS, validateConfigJson, validateStateJson } from '../shared/schema-validator.js';
 import {
   DEFAULT_CATALOG_VIEW_MODE,
   DEFAULT_SORT_MODES,
@@ -29,6 +30,7 @@ import {
   normalizeDefaultSortModes,
   normalizeStartTab,
 } from '../shared/unified-packages.js';
+import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.js';
 
 const STATE_KEYS = [
   'lastUpdateCheck',
@@ -445,29 +447,42 @@ export function getConfig() {
   const config = { ...DEFAULT_CONFIG };
   const state = { ...DEFAULT_STATE };
 
-  if (fs.existsSync(configPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-      Object.assign(rawConfig, parsed);
-      Object.assign(config, parsed);
-    } catch (e) {
-      console.error('Fehler beim Lesen der data/config.json:', e);
+  if (fs.existsSync(configPath) || fs.existsSync(`${configPath}.bak`)) {
+    const readRes = readJsonWithBackupSync(configPath, {
+      fallback: { schemaVersion: SCHEMA_VERSIONS.config, ...DEFAULT_CONFIG },
+      validator: (parsed) => validateConfigJson(parsed, DEFAULT_CONFIG),
+      onRecover: ({ reason }) => {
+        console.warn(`data/config.json aus .bak-Backup wiederhergestellt (${reason})`);
+      },
+    });
+    if (readRes.ok && readRes.data) {
+      Object.assign(rawConfig, readRes.data);
+      Object.assign(config, readRes.data);
+    } else if (readRes.error) {
+      console.error('Fehler beim Lesen der data/config.json:', readRes.error);
     }
   } else {
     try {
-      const serialized = JSON.stringify(config, null, 2);
-      fs.writeFileSync(configPath, serialized, 'utf-8');
+      const initialConfig = { schemaVersion: SCHEMA_VERSIONS.config, ...config };
+      const serialized = writeJsonAtomicSync(configPath, initialConfig, { createBackup: false });
       syncInstalledDataBackup(dataDir, { configJson: serialized });
     } catch (e) {
       console.error('Fehler beim Erstellen der data/config.json:', e);
     }
   }
 
-  if (fs.existsSync(statePath)) {
-    try {
-      Object.assign(state, JSON.parse(fs.readFileSync(statePath, 'utf-8')));
-    } catch (e) {
-      console.error('Fehler beim Lesen der state.json:', e);
+  if (fs.existsSync(statePath) || fs.existsSync(`${statePath}.bak`)) {
+    const stateRes = readJsonWithBackupSync(statePath, {
+      fallback: { schemaVersion: SCHEMA_VERSIONS.state, ...DEFAULT_STATE },
+      validator: (parsed) => validateStateJson(parsed, DEFAULT_STATE),
+      onRecover: ({ reason }) => {
+        console.warn(`state.json aus .bak-Backup wiederhergestellt (${reason})`);
+      },
+    });
+    if (stateRes.ok && stateRes.data) {
+      Object.assign(state, stateRes.data);
+    } else if (stateRes.error) {
+      console.error('Fehler beim Lesen der state.json:', stateRes.error);
     }
   }
 
@@ -610,11 +625,11 @@ export function saveConfig(newSettings) {
     'absScriptPath',
     'scriptPath', // Altlast aus alter config.json nicht mehr mitschleppen
   ]);
-  const newState = {};
-  const newConfig = {};
+  const newState = { schemaVersion: SCHEMA_VERSIONS.state };
+  const newConfig = { schemaVersion: SCHEMA_VERSIONS.config };
 
   for (const [key, value] of Object.entries(merged)) {
-    if (ignoreKeys.has(key)) continue;
+    if (ignoreKeys.has(key) || key === 'schemaVersion') continue;
     if (STATE_KEYS.includes(key)) {
       newState[key] = value;
     } else {
@@ -622,9 +637,8 @@ export function saveConfig(newSettings) {
     }
   }
 
-  const serializedConfig = JSON.stringify(newConfig, null, 2);
-  fs.writeFileSync(configPath, serializedConfig, 'utf-8');
-  fs.writeFileSync(statePath, JSON.stringify(newState, null, 2), 'utf-8');
+  const serializedConfig = writeJsonAtomicSync(configPath, newConfig);
+  writeJsonAtomicSync(statePath, newState);
   syncInstalledDataBackup(dataDir, { configJson: serializedConfig });
 }
 

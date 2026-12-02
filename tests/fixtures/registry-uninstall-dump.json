@@ -1,0 +1,37 @@
+[
+  {
+    "displayName": "Büro-Suite \"Profi\" 2025 (x64)",
+    "displayVersion": "12.4.0",
+    "publisher": "Muster-Software GmbH",
+    "uninstallString": "MsiExec.exe /X{11111111-2222-3333-4444-555555555555}",
+    "quietUninstallString": "MsiExec.exe /X{11111111-2222-3333-4444-555555555555} /qn",
+    "displayIcon": "C:\\Program Files\\BueroSuite\\buero.exe,0",
+    "installLocation": "C:\\Program Files\\BueroSuite\\",
+    "registryKey": "{11111111-2222-3333-4444-555555555555}",
+    "windowsInstaller": 1,
+    "systemComponent": 0,
+    "parentKeyName": ""
+  },
+  {
+    "DisplayName": "7-Zip 24.08 (x64)",
+    "DisplayVersion": "24.08",
+    "Publisher": "Igor Pavlov",
+    "UninstallString": "\"C:\\Program Files\\7-Zip\\Uninstall.exe\"",
+    "InstallLocation": "C:\\Program Files\\7-Zip\\",
+    "PSChildName": "7-Zip",
+    "WindowsInstaller": 0,
+    "SystemComponent": 0
+  },
+  {
+    "displayName": "Windows-Systemkomponente (versteckt)",
+    "displayVersion": "1.0.0",
+    "publisher": "Microsoft",
+    "systemComponent": 1
+  },
+  {
+    "displayName": "   ",
+    "displayVersion": "0.0.1"
+  },
+  "corrupt-non-object-entry",
+  42
+]

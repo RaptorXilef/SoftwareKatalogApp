@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { SCHEMA_VERSIONS } from '../shared/schema-validator.js';
 import {
   buildLinkedMetaObject,
   inspectArchiveTargetCollision,
@@ -9,6 +10,7 @@ import {
 import { loadCatalogWithLiveStatus } from './catalog-service.js';
 import { getConfig } from './config.js';
 import { getProvider } from './providers/registry.js';
+import { writeJsonAtomicSync } from './safe-json-store.js';
 import { scanSingleFolder } from './scanner-bridge.js';
 import { downloadWebUpdate } from './web-updater.js';
 import { extractCachedAppIcon } from './windows-tools.js';
@@ -210,7 +212,7 @@ export async function linkPackageToArchive({
     resolvedTargetDir,
   });
 
-  fs.writeFileSync(metaFile, JSON.stringify(nextMeta, null, 2), 'utf-8');
+  writeJsonAtomicSync(metaFile, { schemaVersion: SCHEMA_VERSIONS.meta, ...nextMeta });
 
   await ensureArchiveIcon({
     resolvedTargetDir,

@@ -1,0 +1,11 @@
+Chocolatey v2.3.0
+7zip 24.09.0 [Approved]
+ Title: 7-Zip (Archiv-Werkzeug für Größe & Geschwindigkeit) | Published: 2024-11-30
+ Number of Downloads: 12345678 | Downloads for this version: 9999
+ Package url
+ Software Site: https://www.7-zip.org/
+ Software License: https://www.7-zip.org/license.txt
+ Tags: 7zip archiv komprimierung büro
+ Summary: Freies Datenkompressionsprogramm mit hoher Kompressionsrate.
+ Description: 7-Zip ist ein Open-Source-Packprogramm für Windows mit Unterstützung für 7z, ZIP, TAR und GZIP.
+  Es unterstützt lange Dateinamen mit Umlauten (ä, ö, ü, ß).

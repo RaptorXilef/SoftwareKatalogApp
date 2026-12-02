@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
+import { classifyInstallerExitCode } from '../../shared/installer-logic.js';
 import {
   mergeWingetShowResults,
   parseWingetExportJson,
@@ -301,19 +302,24 @@ export const msstoreProvider = {
       return { success: false, canceled: true, exitCode: code };
     }
 
-    const alreadyUpToDate = code === -1978335189;
-    if (code === 0 || code === 3010 || alreadyUpToDate) {
-      const rebootRequired = code === 3010;
-      const msg = alreadyUpToDate
+    const classified = classifyInstallerExitCode(code);
+    if (classified.ok) {
+      const msg = classified.alreadyUpToDate
         ? 'Bereits auf dem neuesten Stand.'
-        : rebootRequired
-          ? 'Installiert (Neustart empfohlen).'
+        : classified.rebootRequired
+          ? `Installiert (${classified.rebootHint || 'Neustart empfohlen'}).`
           : 'Erfolgreich über MS Store installiert.';
       job?.finish('done', msg, { autoRemoveMs: 4000 });
-      return { success: true, exitCode: code, rebootRequired, alreadyUpToDate };
+      return {
+        success: true,
+        exitCode: classified.exitCode,
+        rebootRequired: classified.rebootRequired,
+        rebootInitiated: classified.rebootInitiated,
+        alreadyUpToDate: classified.alreadyUpToDate,
+      };
     }
 
-    if (code === 1602 || code === 1223) {
+    if (classified.canceled) {
       job?.finish('canceled', 'Installation wurde abgebrochen.', { autoRemoveMs: 3500 });
       return { success: false, canceled: true, exitCode: code };
     }

@@ -7,6 +7,7 @@ import {
   clampKeepVersions,
   formatBytes,
 } from '../shared/archive-cleaner-logic.js';
+import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.js';
 import {
   moveFileSafe,
   readLiveKeepAllVersions,
@@ -16,6 +17,7 @@ import {
 import { loadCatalogWithLiveStatus } from './catalog-service.js';
 import { getConfig, isInsideTargetDir } from './config.js';
 import { createJob } from './jobs.js';
+import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.js';
 import { scanSingleFolder } from './scanner-bridge.js';
 
 async function collectLiveArchiveProgramEntries() {
@@ -74,17 +76,14 @@ export async function setKeepAllVersions(itemPath, keepAllVersions = true) {
       fs.mkdirSync(metaDir, { recursive: true });
     }
 
-    let meta = { name: path.basename(resolvedPath) };
-    if (fs.existsSync(metaFile)) {
-      try {
-        meta = JSON.parse(fs.readFileSync(metaFile, 'utf-8'));
-      } catch {
-        meta = { name: path.basename(resolvedPath) };
-      }
-    }
+    const readRes = readJsonWithBackupSync(metaFile, {
+      fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: path.basename(resolvedPath) },
+      validator: (parsed) => validateMetaJson(parsed, path.basename(resolvedPath)),
+    });
+    const meta = { ...(readRes.data || { name: path.basename(resolvedPath) }), schemaVersion: SCHEMA_VERSIONS.meta };
 
     meta.keepAllVersions = Boolean(keepAllVersions);
-    fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2), 'utf-8');
+    writeJsonAtomicSync(metaFile, meta);
     await scanSingleFolder(resolvedPath);
 
     return { success: true, keepAllVersions: meta.keepAllVersions };
