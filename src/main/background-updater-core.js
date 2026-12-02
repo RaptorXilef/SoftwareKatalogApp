@@ -4,7 +4,14 @@ import {
   normalizeBackgroundSettings,
 } from '../shared/background-update-logic.js';
 import { evaluatePackagePolicy } from '../shared/policy-logic.js';
-import { buildUnifiedPackages, getPackageStatus, isPackageVisible } from '../shared/unified-packages.js';
+import { isProviderUsableInUi } from '../shared/provider-lifecycle-logic.js';
+import {
+  buildUnifiedPackages,
+  DEFAULT_UPDATE_SCOPE,
+  getPackageStatus,
+  isPackageVisible,
+  matchesUpdateScope,
+} from '../shared/unified-packages.js';
 
 const INITIAL_STARTUP_CHECK_DELAY_MS = 90_000;
 
@@ -49,6 +56,7 @@ export function createBackgroundUpdater(deps = {}) {
   const checkWebVersionsFn =
     typeof deps.checkWebVersionsFn === 'function' ? deps.checkWebVersionsFn : async () => ({ success: true, count: 0 });
   const loadIgnoredFn = typeof deps.loadIgnoredFn === 'function' ? deps.loadIgnoredFn : () => ({ entries: [] });
+  const listProvidersFn = typeof deps.listProvidersFn === 'function' ? deps.listProvidersFn : () => [];
   const getAccessPolicyFn =
     typeof deps.getAccessPolicyFn === 'function'
       ? deps.getAccessPolicyFn
@@ -270,12 +278,29 @@ export function createBackgroundUpdater(deps = {}) {
       const isAdminAuthenticated = Boolean(policyRes.isAdmin);
       const depth = cfg.versionCompareDepth ?? 3;
       const visibleHiddenCats = Array.isArray(cfg.visibleHiddenCats) ? cfg.visibleHiddenCats : [];
+      const providersRaw = listProvidersFn();
+      const providersList = Array.isArray(providersRaw)
+        ? providersRaw
+        : Array.isArray(providersRaw?.providers)
+          ? providersRaw.providers
+          : [];
+      const providerById = new Map(
+        providersList.filter((p) => p?.id).map((p) => [String(p.id).trim().toLowerCase(), p])
+      );
+      const isProviderUsable = (providerId) => {
+        if (!providerId || providerById.size === 0) return true;
+        const provider = providerById.get(String(providerId).trim().toLowerCase());
+        return provider ? isProviderUsableInUi(provider) : true;
+      };
 
       const visibleUpdates = [];
       for (const item of packages) {
         if (!isPackageVisible(item, visibleHiddenCats)) continue;
+        if (!item.inArchive && item.origin === 'pc' && item.packageManager && !isProviderUsable(item.packageManager)) {
+          continue;
+        }
         const st = getPackageStatus(item, { versionCompareDepth: depth, ignoredUpdates });
-        if (!st.hasVisibleUpdate) continue;
+        if (!matchesUpdateScope(item, st, DEFAULT_UPDATE_SCOPE)) continue;
         if (!evaluatePackagePolicy(item, 'update', accessPolicy, isAdminAuthenticated).visible) continue;
         visibleUpdates.push({
           item,

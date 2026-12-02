@@ -21,6 +21,7 @@ import {
   renderAdminSessionButton,
   renderAuthHeaderControls,
   renderTagChips,
+  syncKnownTrayUpdateCount,
   syncToolbarForTab,
   updateNavCounts,
 } from './components/toolbar.js';
@@ -1358,7 +1359,11 @@ async function bootstrap() {
     }
     if (typeof window.electronAPI?.onBackgroundStatusUpdated === 'function') {
       window.electronAPI.onBackgroundStatusUpdated((bgStatus) => {
-        if (!bgStatus || bgStatus.isChecking) return;
+        if (!bgStatus) return;
+        if (typeof bgStatus.availableUpdateCount === 'number') {
+          syncKnownTrayUpdateCount(bgStatus.availableUpdateCount);
+        }
+        if (bgStatus.isChecking) return;
         if (bgStatus.lastCheckAt && bgStatus.lastCheckAt !== lastBgCheckAt) {
           lastBgCheckAt = bgStatus.lastCheckAt;
           void (async () => {
@@ -1374,6 +1379,8 @@ async function bootstrap() {
             }
             await reloadUI({ preserveScroll: true });
           })();
+        } else {
+          updateNavCounts();
         }
       });
     }

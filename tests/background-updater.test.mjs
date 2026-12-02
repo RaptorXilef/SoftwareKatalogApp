@@ -475,6 +475,108 @@ describe('background-updater & autostart-core: Orchestrierung mit Mocks', () => 
     assert.equal(notifications.length, 1);
   });
 
+  it('zaehlt im Hintergrund-Check exakt die installierten Updates wie im Updates-Tab (ohne nicht installierte Archiv-Web-Updates oder deaktivierte Provider)', async () => {
+    const notifications = [];
+    const statusSnapshots = [];
+
+    const updater = createBackgroundUpdater({
+      getConfigFn: () => ({
+        versionCompareDepth: 3,
+        notifyOnUpdates: true,
+        autoUpdateEnabled: false,
+        notifiedUpdateVersions: {},
+      }),
+      loadCatalogFn: () => [
+        // 1. Nicht im PC installiert, aber neuere Web-Version im Archiv -> darf NICHT als installiertes Update zaehlen
+        {
+          id: 'arch-only-web',
+          name: 'Uninstalled Archive Tool',
+          lastFiles: ['C:\\Archiv\\Tool\\tool_v1.0.0.exe'],
+          webVersion: '2.0.0',
+          isInstalled: false,
+        },
+        // 2. Auf PC bereits aktuell (v2.0.0), nur Archiv-Ordner ist aelter (v1.0.0) -> darf NICHT zaehlen
+        {
+          id: 'arch-pc-current',
+          name: 'Already UpToDate App',
+          wingetId: 'Vendor.CurrentApp',
+          lastFiles: ['C:\\Archiv\\Current\\current_v1.0.0.exe'],
+          webVersion: '2.0.0',
+        },
+        // 3. Auf PC installiert (v1.0.0) mit neuerer Version im Archiv/Web (v2.0.0) -> MUSS zaehlen
+        {
+          id: 'arch-installed-outdated',
+          name: 'Installed Archive App',
+          wingetId: 'Vendor.OutdatedArchiveApp',
+          lastFiles: ['C:\\Archiv\\Outdated\\app_v2.0.0.exe'],
+          webVersion: '2.0.0',
+        },
+      ],
+      scanInstalledFn: async () => ({
+        success: true,
+        programs: [
+          {
+            id: 'winget:vendor.currentapp',
+            name: 'Already UpToDate App',
+            packageManager: 'winget',
+            packageId: 'Vendor.CurrentApp',
+            installedVersion: '2.0.0',
+            availableVersion: '',
+            hasUpdate: false,
+          },
+          {
+            id: 'winget:vendor.outdatedarchiveapp',
+            name: 'Installed Archive App',
+            packageManager: 'winget',
+            packageId: 'Vendor.OutdatedArchiveApp',
+            installedVersion: '1.0.0',
+            availableVersion: '2.0.0',
+            hasUpdate: true,
+          },
+          {
+            id: 'winget:7zip.7zip',
+            name: '7-Zip',
+            packageManager: 'winget',
+            packageId: '7zip.7zip',
+            installedVersion: '24.08',
+            availableVersion: '24.09',
+            hasUpdate: true,
+          },
+          // Deaktivierter Provider -> darf NICHT zaehlen
+          {
+            id: 'scoop:disabled-tool',
+            name: 'Disabled Provider Tool',
+            packageManager: 'scoop',
+            packageId: 'disabled-tool',
+            installedVersion: '1.0.0',
+            availableVersion: '1.1.0',
+            hasUpdate: true,
+          },
+        ],
+      }),
+      listProvidersFn: () => [
+        { id: 'winget', enabled: true, availability: { available: true } },
+        { id: 'scoop', enabled: false, availability: { available: true } },
+      ],
+      checkWebVersionsFn: async () => ({ success: true, count: 0 }),
+      loadIgnoredFn: () => ({ entries: [] }),
+      getAccessPolicyFn: () => ({ accessPolicy: null, isAdmin: false }),
+      isProcessElevatedFn: async () => false,
+      sendNotificationFn: (payload) => notifications.push(payload),
+      onStatusChange: (st) => statusSnapshots.push(st),
+    });
+
+    const res = await updater.runCheck({ manual: true });
+    assert.equal(res.success, true);
+    assert.equal(res.updateCount, 2);
+    assert.equal(updater.getStatus().availableUpdateCount, 2);
+    assert.equal(statusSnapshots.at(-1)?.availableUpdateCount, 2);
+    assert.equal(notifications.length, 1);
+    assert.doesNotMatch(notifications[0].body, /Uninstalled Archive Tool/);
+    assert.doesNotMatch(notifications[0].body, /Already UpToDate App/);
+    assert.doesNotMatch(notifications[0].body, /Disabled Provider Tool/);
+  });
+
   it('verwaltet Normal- und Admin-Autostart sauber ohne echte System-Seiteneffekte', async () => {
     let loginItemEnabled = false;
     let loginItemArgs = [];

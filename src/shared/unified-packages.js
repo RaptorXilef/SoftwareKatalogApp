@@ -779,6 +779,7 @@ export function computeTabCounts(
     accessPolicy = null,
     isAdmin = false,
     updateScope = DEFAULT_UPDATE_SCOPE,
+    isProviderUsableFn = null,
   } = {}
 ) {
   let updates = 0;
@@ -790,7 +791,12 @@ export function computeTabCounts(
 
     const st = getPackageStatus(item, { versionCompareDepth, ignoredUpdates });
     const viewDecision = evaluatePackagePolicy(item, 'view', accessPolicy, isAdmin);
+    const updateProviderAllowed =
+      typeof isProviderUsableFn !== 'function' ||
+      item.inArchive ||
+      !(item.origin === 'pc' && item.packageManager && !isProviderUsableFn(item.packageManager));
     if (
+      updateProviderAllowed &&
       matchesUpdateScope(item, st, updateScope) &&
       evaluatePackagePolicy(item, 'update', accessPolicy, isAdmin).visible
     ) {

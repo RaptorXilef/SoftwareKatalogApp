@@ -6,6 +6,8 @@ import { loadCatalogWithLiveStatus } from './catalog-service.js';
 import { getConfig, saveConfig } from './config.js';
 import { isProcessElevated } from './elevated-helper.js';
 import { loadIgnoredUpdates } from './ignore-service.js';
+import { saveInstalledSnapshot } from './installed-snapshot.js';
+import { listProvidersInfo } from './providers/registry.js';
 import { resolveAppIconPath } from './tray-service.js';
 import { enqueueUpdates, getQueueState, waitForQueueIdle } from './update-queue.js';
 import { checkAllWebVersions } from './web-updater.js';
@@ -15,9 +17,16 @@ const defaultBackgroundUpdater = createBackgroundUpdater({
   getConfigFn: getConfig,
   saveConfigFn: saveConfig,
   loadCatalogFn: loadCatalogWithLiveStatus,
-  scanInstalledFn: () => scanInstalledSoftware({ silent: true }),
+  scanInstalledFn: async () => {
+    const res = await scanInstalledSoftware({ silent: true });
+    if (res?.success && Array.isArray(res.programs)) {
+      saveInstalledSnapshot(res.programs, res.scannedAt);
+    }
+    return res;
+  },
   checkWebVersionsFn: () => checkAllWebVersions({ silent: true }),
   loadIgnoredFn: loadIgnoredUpdates,
+  listProvidersFn: () => listProvidersInfo().providers,
   getAccessPolicyFn: getAccessPolicy,
   isProcessElevatedFn: () => isProcessElevated(),
   enqueueUpdatesFn: enqueueUpdates,

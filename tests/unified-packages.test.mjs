@@ -221,6 +221,37 @@ describe('getPackageStatus & computeTabCounts', () => {
 
     const countsWithHidden = computeTabCounts(packages, { visibleHiddenCats: ['Secret'], bundlesCount: 0 });
     assert.deepEqual(countsWithHidden, { updates: 3, installed: 3, archive: 3, bundles: 0 });
+
+    const countsWithDisabledProvider = computeTabCounts(
+      [
+        {
+          id: 'pc-winget',
+          inArchive: false,
+          isInstalled: true,
+          origin: 'pc',
+          pcSource: 'registry',
+          packageManager: 'winget',
+          installedVersion: '1.0',
+          webVersion: '2.0',
+          hasWingetUpgrade: true,
+        },
+        {
+          id: 'pc-scoop',
+          inArchive: false,
+          isInstalled: true,
+          origin: 'pc',
+          pcSource: 'registry',
+          packageManager: 'scoop',
+          installedVersion: '1.0',
+          webVersion: '2.0',
+          hasProviderUpgrade: true,
+        },
+      ],
+      {
+        isProviderUsableFn: (pm) => pm === 'winget',
+      }
+    );
+    assert.equal(countsWithDisabledProvider.updates, 1);
   });
 });
 

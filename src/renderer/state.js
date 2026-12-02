@@ -296,6 +296,7 @@ export function getTabCounts() {
       accessPolicy: getAccessPolicy(),
       isAdmin: isAdminAuthenticated(),
       updateScope: state.updateScope,
+      isProviderUsableFn: isProviderUsable,
     }),
     dev: Array.isArray(state.devProjects) ? state.devProjects.length : 0,
   };

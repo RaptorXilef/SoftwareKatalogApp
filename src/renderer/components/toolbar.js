@@ -116,6 +116,20 @@ export function renderAdminSessionButton() {
 
 let lastSyncedTrayUpdateCount = null;
 
+/**
+ * Merkt sich den zuletzt vom Main-Prozess an das Tray gemeldeten Update-Zaehler,
+ * damit bei einer Abweichung sofort wieder der aktuelle Renderer-Stand synchronisiert wird.
+ * @param {unknown} count
+ */
+export function syncKnownTrayUpdateCount(count) {
+  if (count === null || count === undefined) {
+    lastSyncedTrayUpdateCount = null;
+    return;
+  }
+  const num = Number(count);
+  lastSyncedTrayUpdateCount = Number.isFinite(num) ? Math.max(0, Math.trunc(num)) : null;
+}
+
 export function updateNavCounts() {
   const counts = getTabCounts();
   const updatesEl = document.getElementById('navCountUpdates');
