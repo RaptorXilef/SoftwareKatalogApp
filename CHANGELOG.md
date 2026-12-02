@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.37.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.36.0...v1.37.0) (2026-12-02)
+
+### 🚀 Features
+
+* **core:** harden file storage, subprocesses, binary integrity, logging, and golden-file tests ([7664331](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/766433136d303a73627cb8e046bfa24479f00433))
+
+### 🐛 Bug Fixes
+
+* **perf:** eliminate UI freezes during PC scan and full update checks ([28d166a](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/28d166ae675378542ce99dea0203f16a07cfc2e6))
+
 ## [1.36.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.35.0...v1.36.0) (2026-12-02)
 
 ### 🚀 Features
