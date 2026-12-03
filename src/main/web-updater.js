@@ -1166,6 +1166,7 @@ export async function fetchSoftwareMetadata({
       if (!res.success || !res.package) return { success: false, error: res.error || 'Winget-Paket nicht gefunden.' };
 
       const p = res.package;
+      /** @type {Record<string, string>} */
       const links = {};
       if (p.homepage) links.Homepage = p.homepage;
       if (p.releaseNotesUrl) links.Changelog = p.releaseNotesUrl;
@@ -1197,6 +1198,7 @@ export async function fetchSoftwareMetadata({
       }
 
       const p = res.package;
+      /** @type {Record<string, string>} */
       const links = {};
       if (p.homepage) links.Homepage = p.homepage;
       if (p.repositoryUrl && p.repositoryUrl !== p.homepage) links.Repository = p.repositoryUrl;
@@ -1226,6 +1228,7 @@ export async function fetchSoftwareMetadata({
       if (!res.ok) return { success: false, error: `GitHub API Fehler (${res.status})` };
 
       const data = await res.json();
+      /** @type {Record<string, string>} */
       const links = { GitHub: data.html_url };
       if (data.homepage) links.Homepage = data.homepage;
 
@@ -1251,6 +1254,9 @@ export async function fetchSoftwareMetadata({
       const metaDesc = html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i)?.[1];
       const desc = (ogDesc || metaDesc || '').trim();
 
+      /** @type {Record<string, string>} */
+      const links = { Webseite: new URL(url).origin };
+
       return {
         success: true,
         sourceLabel: 'Webseite (Meta-Tags)',
@@ -1258,7 +1264,7 @@ export async function fetchSoftwareMetadata({
           name: '',
           description: desc,
           tags: [],
-          links: { Webseite: new URL(url).origin },
+          links,
           version: '',
         },
       };

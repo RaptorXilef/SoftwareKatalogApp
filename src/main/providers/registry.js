@@ -343,6 +343,7 @@ export async function searchAcrossProviders(query, { providerIds = null, limit =
     })
   );
 
+  /** @type {Record<string, { providerId: string, providerName: string, success: boolean, results: import('../../shared/ipc-contract.ts').ProviderSearchResult[], hint?: string, error?: string | null }>} */
   const byProvider = {};
   const combined = [];
 
@@ -409,6 +410,7 @@ export async function listUpgradesAcrossProviders({ providerIds = null, signal =
   );
 
   const upgrades = [];
+  /** @type {Record<string, { providerId: string, success: boolean, upgrades: unknown[], error: string | null }>} */
   const byProvider = {};
   for (let i = 0; i < targets.length; i++) {
     const target = targets[i];

@@ -442,7 +442,17 @@ export interface ProviderShowResult extends DynamicResponse {
 
 export interface ProviderSearchResponse extends DynamicResponse {
   results?: ProviderSearchResult[];
-  byProvider?: Record<string, { success?: boolean; error?: string; hint?: string; results?: ProviderSearchResult[] }>;
+  byProvider?: Record<
+    string,
+    {
+      providerId?: string;
+      providerName?: string;
+      success?: boolean;
+      error?: string | null;
+      hint?: string;
+      results?: ProviderSearchResult[];
+    }
+  >;
 }
 
 export interface ProviderSourcesResponse extends DynamicResponse {
