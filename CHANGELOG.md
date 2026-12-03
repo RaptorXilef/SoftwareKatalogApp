@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.38.1](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.38.0...v1.38.1) (2026-12-03)
+
+### ⚙️ Refactoring
+
+* **main:** migrate core main-process services and index entrypoint to strict TypeScript ([371d5de](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/371d5de7c7a81174dc9324039f4866502ada27cd))
+* **main:** migrate providers and web-updater to strict TypeScript and split windows-tools into 4 modules ([a424cf2](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/a424cf2adc7c5fb667f4d06e28a24c83c0abf7e1))
+
 ## [1.38.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.37.0...v1.38.0) (2026-12-03)
 
 ### 🚀 Features
