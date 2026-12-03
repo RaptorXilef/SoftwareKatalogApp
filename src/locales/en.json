@@ -1577,6 +1577,8 @@
       "autoExtensionsLabel": "Setup file extensions (priority left to right)",
       "nestedDepthLabel": "Maximum nesting depth",
       "scanNestedLabel": "Also search deeper subfolders after finding a _metadata folder",
+      "autoEnrichMetaLabel": "Automatically save verified sources & aliases to _metadata/meta.json in the Archive",
+      "autoEnrichMetaHint": "Atomically writes verified package IDs, detected product names, and aliases to the Archive without overwriting manual fields so all PCs recognize programs immediately. Uncertain suggestions always stay local. Read-only Archives automatically fall back to the local PC cache.",
       "downloadsTitle": "Downloads, File Naming & Archive Storage Mode",
       "saveModeLabel": "Archive storage mode on first install/update",
       "saveModeAsk": "Ask (Default)",

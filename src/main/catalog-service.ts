@@ -5,12 +5,20 @@ import { dialog } from 'electron';
 import { buildPersistentIconIndexKeys, createIconCacheIndex, type IconCacheIndex } from '../shared/icon-cache-store.ts';
 import type { CatalogItem, InstalledApp, ProviderBinding, RejectedProviderBinding } from '../shared/ipc-contract.ts';
 import {
+  type MetaEnrichmentInput,
+  type MetaEnrichmentSource,
+  mergeEnrichedMetaJson,
+  normalizeDetectedName,
+  normalizeMatchAliases,
+} from '../shared/meta-enrichment-logic.ts';
+import {
   deriveManualBindingsFromItem,
   isBindingRejected,
   mergeProviderBindings,
   normalizeProviderBinding,
   normalizeRejectedBindings,
   type ProviderBindingLike,
+  type RejectedBindingLike,
 } from '../shared/multi-provider-logic.ts';
 import { normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
 import {
@@ -20,8 +28,15 @@ import {
   validateMetaJson,
   wrapCatalogEnvelope,
 } from '../shared/schema-validator.ts';
+import {
+  overlayLocalEnrichmentOnCatalogItem,
+  persistArchiveMetaEnrichmentAsync,
+  readLocalEnrichmentCacheAsync,
+  readLocalEnrichmentCacheSync,
+} from './archive-enrichment-store.ts';
 import { invalidateArchiveIcon, lookupCachedArchiveIcon, queueArchiveIconWarm } from './archive-icon-cache.ts';
-import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig } from './config.ts';
+import { getConfig, getIconCacheDir, getUserDataFolder, isInsideTargetDir, saveConfig } from './config.ts';
+import { appLog } from './logger.ts';
 import {
   readJsonWithBackupAsync,
   readJsonWithBackupSync,
@@ -35,6 +50,11 @@ export interface UpdateProviderBindingsOptions {
   rejectedBindings?: readonly unknown[] | null;
   pinnedProvider?: string | null | undefined;
   webVersion?: string | undefined;
+  source?: MetaEnrichmentSource;
+  detectedName?: string | null;
+  matchAliases?: readonly (string | null | undefined)[] | null;
+  exactMsiMatch?: boolean;
+  writeToArchive?: boolean;
 }
 
 export type UpdateProviderBindingsResult = {
@@ -226,13 +246,19 @@ function enrichCatalogItemBase(
  */
 export async function loadCatalogWithLiveStatusAsync(): Promise<CatalogItem[]> {
   const { appFolder, installedVersions } = getConfig();
+  const userDataFolder = getUserDataFolder();
 
   try {
-    const data = await readCatalogItemsAsync();
+    const [data, localCache] = await Promise.all([
+      readCatalogItemsAsync(),
+      readLocalEnrichmentCacheAsync(userDataFolder),
+    ]);
     if (data.length === 0) return [];
     const iconIndex = createIconCacheIndex({ cacheDir: getIconCacheDir() });
 
-    return await mapWithConcurrency(data, 16, async (item) => {
+    return await mapWithConcurrency(data, 16, async (rawItem) => {
+      const itemId = typeof rawItem.id === 'string' ? rawItem.id : '';
+      const item = itemId ? overlayLocalEnrichmentOnCatalogItem(rawItem, localCache.entries[itemId]) : rawItem;
       const enriched = enrichCatalogItemBase(item, { appFolder, installedVersions, iconIndex });
       const allPaths = [...(item.autoPaths || []), ...(item.installPaths || [])];
       for (const p of allPaths) {
@@ -252,13 +278,17 @@ export async function loadCatalogWithLiveStatusAsync(): Promise<CatalogItem[]> {
 
 export function loadCatalogWithLiveStatus(): CatalogItem[] {
   const { appFolder, installedVersions } = getConfig();
+  const userDataFolder = getUserDataFolder();
 
   try {
     const data = readCatalogItemsSync();
     if (data.length === 0) return [];
+    const localCache = readLocalEnrichmentCacheSync(userDataFolder);
     const iconIndex = createIconCacheIndex({ cacheDir: getIconCacheDir() });
 
-    return data.map((item) => {
+    return data.map((rawItem) => {
+      const itemId = typeof rawItem.id === 'string' ? rawItem.id : '';
+      const item = itemId ? overlayLocalEnrichmentOnCatalogItem(rawItem, localCache.entries[itemId]) : rawItem;
       const enriched = enrichCatalogItemBase(item, { appFolder, installedVersions, iconIndex });
       const allPaths = [...(item.autoPaths || []), ...(item.installPaths || [])];
       for (const p of allPaths) {
@@ -323,76 +353,149 @@ export function persistWebVersion(itemId: string, webVersion: string | null): bo
   return true;
 }
 
+function applyEnrichedMetaToCatalogItem(item: CatalogItem, meta: Record<string, unknown>): void {
+  if (typeof meta.detectedName === 'string' && meta.detectedName.trim()) {
+    item.detectedName = meta.detectedName.trim();
+  }
+  if (Array.isArray(meta.matchAliases)) {
+    item.matchAliases = normalizeMatchAliases(meta.matchAliases, []);
+  }
+  if (Array.isArray(meta.providerBindings)) {
+    item.providerBindings = meta.providerBindings as ProviderBinding[];
+  }
+  if (Array.isArray(meta.rejectedBindings)) {
+    item.rejectedBindings = meta.rejectedBindings as RejectedProviderBinding[];
+  }
+  if (Object.hasOwn(meta, 'pinnedProvider')) {
+    item.pinnedProvider = typeof meta.pinnedProvider === 'string' && meta.pinnedProvider ? meta.pinnedProvider : null;
+  }
+  if (typeof meta.packageManager === 'string' && meta.packageManager) {
+    item.packageManager = meta.packageManager;
+  }
+  if (typeof meta.packageId === 'string' && meta.packageId) {
+    item.packageId = meta.packageId;
+  }
+  if (typeof meta.wingetId === 'string' && meta.wingetId) {
+    item.wingetId = meta.wingetId;
+  }
+  if (typeof meta.webSourceType === 'string' && meta.webSourceType) {
+    item.webSourceType = meta.webSourceType;
+  }
+}
+
 /**
- * Aktualisiert `providerBindings`, `rejectedBindings`, `pinnedProvider` und optional `webVersion`
- * eines Archiv-Eintrags atomar in `catalog.json` und `_metadata/meta.json`.
+ * Aktualisiert `providerBindings`, `rejectedBindings`, `pinnedProvider`, `detectedName`, `matchAliases`
+ * und optional `webVersion` eines Archiv-Eintrags vollstaendig asynchron, atomar und read-only-resilient.
+ *
+ * - Unsichere Vorschlaege (`suggested`) und Treffer unterhalb der Archiv-Schwelle bleiben strikt im lokalen PC-Cache.
+ * - Bei deaktiviertem `autoEnrichArchiveMeta` oder schreibgeschuetztem/offline Archiv faellt der Schreibvorgang
+ *   nahtlos auf `%APPDATA%\SoftwareKatalog` zurueck.
  */
-export function updateItemProviderBindings(
+export async function updateItemProviderBindings(
   itemId: string,
   {
     incomingBindings = [],
     rejectedBindings = null,
     pinnedProvider = undefined,
     webVersion = undefined,
+    source = 'auto-resolver',
+    detectedName = null,
+    matchAliases = null,
+    exactMsiMatch = false,
+    writeToArchive = undefined,
   }: UpdateProviderBindingsOptions = {}
-): UpdateProviderBindingsResult {
-  const { appFolder } = getConfig();
-  const catData = readCatalogItemsSync();
+): Promise<UpdateProviderBindingsResult> {
+  const { appFolder, autoEnrichArchiveMeta } = getConfig();
+  const userDataFolder = getUserDataFolder();
+  const catData = await readCatalogItemsAsync();
   if (catData.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
   const item = catData.find((i) => i.id === itemId);
   if (!item) return { success: false, error: 'Archiv-Eintrag nicht gefunden.' };
 
-  const nextRejected =
-    rejectedBindings !== null
-      ? normalizeRejectedBindings(rejectedBindings)
-      : normalizeRejectedBindings(item.rejectedBindings);
-  const existingBase = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
-    rejectedBindings: nextRejected,
-  });
-  const nextBindings = mergeProviderBindings(existingBase, incomingBindings, {
-    rejectedBindings: nextRejected,
+  const shouldWriteToArchive =
+    writeToArchive !== undefined ? Boolean(writeToArchive) : source === 'detail-modal' ? true : autoEnrichArchiveMeta;
+
+  const enrichment: MetaEnrichmentInput = {
+    source,
+    ...(detectedName ? { detectedName } : {}),
+    ...(Array.isArray(matchAliases) && matchAliases.length > 0 ? { matchAliases } : {}),
+    providerBindings: incomingBindings,
+    ...(rejectedBindings !== null ? { rejectedBindings: rejectedBindings as RejectedBindingLike[] } : {}),
+    ...(pinnedProvider !== undefined ? { pinnedProvider } : {}),
+    ...(exactMsiMatch ? { exactMsiMatch: true } : {}),
+  };
+
+  const absItemDir = item.path ? path.resolve(appFolder, item.path) : '';
+  const persistRes = await persistArchiveMetaEnrichmentAsync({
+    absItemDir,
+    itemId,
+    enrichment,
+    writeToArchive: shouldWriteToArchive,
+    userDataFolder,
+    logger: appLog,
   });
 
-  item.providerBindings = nextBindings;
-  item.rejectedBindings = nextRejected;
-  if (pinnedProvider !== undefined) {
-    item.pinnedProvider = pinnedProvider ? normalizeProviderId(pinnedProvider) : null;
+  const mergedForCatalog = mergeEnrichedMetaJson(item, enrichment);
+  let catalogChanged = mergedForCatalog.changed;
+  if (mergedForCatalog.changed) {
+    applyEnrichedMetaToCatalogItem(item, mergedForCatalog.meta);
   }
   if (typeof webVersion === 'string' && webVersion.trim()) {
-    item.webVersion = webVersion.trim();
+    const cleanWebVer = webVersion.trim();
+    if (item.webVersion !== cleanWebVer) {
+      item.webVersion = cleanWebVer;
+      catalogChanged = true;
+    }
+    if (shouldWriteToArchive && item.path) {
+      await writeMetaJsonFieldsAsync(appFolder, item.path, { webVersion: cleanWebVer });
+    }
   }
 
-  writeMetaJsonFields(appFolder, item.path, {
-    providerBindings: item.providerBindings,
-    rejectedBindings: item.rejectedBindings,
-    ...(pinnedProvider !== undefined ? { pinnedProvider: item.pinnedProvider } : {}),
-    ...(typeof webVersion === 'string' && webVersion.trim() ? { webVersion: item.webVersion } : {}),
-  });
-  writeCatalogAtomic(catData);
+  if (catalogChanged) {
+    try {
+      await writeCatalogAtomicAsync(catData);
+    } catch (e: unknown) {
+      appLog.warn('meta-enrichment', `catalog.json konnte nach Binding-Update nicht geschrieben werden`, {
+        meta: { itemId, error: getErrorMessage(e, String(e)) },
+      });
+    }
+  }
+
+  const localCache = await readLocalEnrichmentCacheAsync(userDataFolder);
+  const effectiveItem = overlayLocalEnrichmentOnCatalogItem(item, localCache.entries[itemId]);
+
+  void persistRes;
   return {
     success: true,
-    providerBindings: item.providerBindings,
-    rejectedBindings: item.rejectedBindings,
-    pinnedProvider: item.pinnedProvider || null,
+    providerBindings: effectiveItem.providerBindings || [],
+    rejectedBindings: effectiveItem.rejectedBindings || [],
+    pinnedProvider: effectiveItem.pinnedProvider || null,
   };
 }
 
 /**
- * Pinnt (oder loest) den bevorzugten Update-Provider fuer ein Archiv-Programm.
+ * Pinnt (oder loest) den bevorzugten Update-Provider fuer ein Archiv-Programm (asynchron & read-only-resilient).
  */
-export function setItemPinnedProvider(itemId: string, providerId: string | null): UpdateProviderBindingsResult {
+export async function setItemPinnedProvider(
+  itemId: string,
+  providerId: string | null
+): Promise<UpdateProviderBindingsResult> {
   const cleanPin = providerId ? normalizeProviderId(providerId) : null;
-  return updateItemProviderBindings(itemId, { pinnedProvider: cleanPin });
+  return updateItemProviderBindings(itemId, {
+    pinnedProvider: cleanPin,
+    source: 'detail-modal',
+    writeToArchive: true,
+  });
 }
 
 /**
  * Bestaetigt einen vorgeschlagenen oder automatischen Provider-Treffer (1-Klick-Aktion -> origin: 'manual').
  */
-export function confirmItemProviderBinding(
+export async function confirmItemProviderBinding(
   itemId: string,
   providerId: string,
   packageId: string
-): UpdateProviderBindingsResult {
+): Promise<UpdateProviderBindingsResult> {
   const cleanPm = normalizeProviderId(providerId);
   const cleanPid = String(packageId || '').trim();
   if (!cleanPm || !cleanPid) {
@@ -400,15 +503,20 @@ export function confirmItemProviderBinding(
   }
 
   const { appFolder } = getConfig();
-  const catData = readCatalogItemsSync();
+  const userDataFolder = getUserDataFolder();
+  const [catData, localCache] = await Promise.all([
+    readCatalogItemsAsync(),
+    readLocalEnrichmentCacheAsync(userDataFolder),
+  ]);
   if (catData.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
   const item = catData.find((i) => i.id === itemId);
   if (!item) return { success: false, error: 'Archiv-Eintrag nicht gefunden.' };
 
-  const nextRejected = normalizeRejectedBindings(item.rejectedBindings).filter(
+  const overlaid = overlayLocalEnrichmentOnCatalogItem(item, localCache.entries[itemId]);
+  const nextRejected = normalizeRejectedBindings(overlaid.rejectedBindings).filter(
     (r) => !(r.provider === cleanPm && r.packageId.toLowerCase() === cleanPid.toLowerCase())
   );
-  const existing = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
+  const existing = mergeProviderBindings(deriveManualBindingsFromItem(overlaid), overlaid.providerBindings || [], {
     rejectedBindings: nextRejected,
   });
   const prevMatch = existing.find(
@@ -423,44 +531,57 @@ export function confirmItemProviderBinding(
     origin: 'manual',
     checkedAt: prevMatch?.checkedAt || Date.now(),
   });
-  const nextBindings = mergeProviderBindings(existing, confirmed ? [confirmed] : [], {
+
+  const enrichment: MetaEnrichmentInput = {
+    source: 'detail-modal',
+    providerBindings: confirmed ? [confirmed] : [],
     rejectedBindings: nextRejected,
+    replaceRejectedBindings: true,
+    legacyFallback: {
+      packageManager: cleanPm,
+      packageId: cleanPid,
+    },
+  };
+
+  const absItemDir = item.path ? path.resolve(appFolder, item.path) : '';
+  await persistArchiveMetaEnrichmentAsync({
+    absItemDir,
+    itemId,
+    enrichment,
+    writeToArchive: true,
+    userDataFolder,
+    logger: appLog,
   });
 
-  item.providerBindings = nextBindings;
-  item.rejectedBindings = nextRejected;
-  // Legacy-Felder synchron halten, falls noch kein manuelles Hauptmapping existierte
-  if (!item.packageId && !item.wingetId) {
-    item.packageManager = cleanPm;
-    item.packageId = cleanPid;
-    if (cleanPm === 'winget') {
-      item.wingetId = cleanPid;
-      item.webSourceType = 'winget';
-    } else if (!item.webSourceType || item.webSourceType === 'none') {
-      item.webSourceType = 'provider';
+  const mergedForCatalog = mergeEnrichedMetaJson(item, enrichment);
+  if (mergedForCatalog.changed) {
+    applyEnrichedMetaToCatalogItem(item, mergedForCatalog.meta);
+    try {
+      await writeCatalogAtomicAsync(catData);
+    } catch (e: unknown) {
+      appLog.warn('meta-enrichment', 'catalog.json konnte nach Bestaetigung nicht geschrieben werden', {
+        meta: { itemId, error: getErrorMessage(e, String(e)) },
+      });
     }
   }
 
-  writeMetaJsonFields(appFolder, item.path, {
-    providerBindings: item.providerBindings,
-    rejectedBindings: item.rejectedBindings,
-    packageManager: item.packageManager || '',
-    packageId: item.packageId || '',
-    wingetId: item.wingetId || '',
-    webSourceType: item.webSourceType || 'none',
-  });
-  writeCatalogAtomic(catData);
-  return { success: true, providerBindings: item.providerBindings, rejectedBindings: item.rejectedBindings };
+  const freshCache = await readLocalEnrichmentCacheAsync(userDataFolder);
+  const effectiveItem = overlayLocalEnrichmentOnCatalogItem(item, freshCache.entries[itemId]);
+  return {
+    success: true,
+    providerBindings: effectiveItem.providerBindings || [],
+    rejectedBindings: effectiveItem.rejectedBindings || [],
+  };
 }
 
 /**
  * Lehnt einen Provider-Vorschlag dauerhaft ab (`rejectedBindings`), sodass der Auto-Resolver ihn nicht mehr vorschlaegt.
  */
-export function rejectItemProviderBinding(
+export async function rejectItemProviderBinding(
   itemId: string,
   providerId: string,
   packageId: string
-): UpdateProviderBindingsResult {
+): Promise<UpdateProviderBindingsResult> {
   const cleanPm = normalizeProviderId(providerId);
   const cleanPid = String(packageId || '').trim();
   if (!cleanPm || !cleanPid) {
@@ -468,16 +589,21 @@ export function rejectItemProviderBinding(
   }
 
   const { appFolder } = getConfig();
-  const catData = readCatalogItemsSync();
+  const userDataFolder = getUserDataFolder();
+  const [catData, localCache] = await Promise.all([
+    readCatalogItemsAsync(),
+    readLocalEnrichmentCacheAsync(userDataFolder),
+  ]);
   if (catData.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
   const item = catData.find((i) => i.id === itemId);
   if (!item) return { success: false, error: 'Archiv-Eintrag nicht gefunden.' };
 
+  const overlaid = overlayLocalEnrichmentOnCatalogItem(item, localCache.entries[itemId]);
   const nextRejected = normalizeRejectedBindings([
-    ...(Array.isArray(item.rejectedBindings) ? item.rejectedBindings : []),
+    ...(Array.isArray(overlaid.rejectedBindings) ? overlaid.rejectedBindings : []),
     { provider: cleanPm, packageId: cleanPid, rejectedAt: Date.now() },
   ]);
-  const nextBindings = (Array.isArray(item.providerBindings) ? item.providerBindings : []).filter(
+  const remainingBindings = (Array.isArray(overlaid.providerBindings) ? overlaid.providerBindings : []).filter(
     (b) =>
       !(
         normalizeProviderId(b?.provider) === cleanPm &&
@@ -487,20 +613,46 @@ export function rejectItemProviderBinding(
         b?.origin !== 'manual'
       )
   );
+  const shouldClearPin =
+    normalizeProviderId(overlaid.pinnedProvider) === cleanPm &&
+    !remainingBindings.some((b) => normalizeProviderId(b.provider) === cleanPm);
 
-  item.providerBindings = nextBindings;
-  item.rejectedBindings = nextRejected;
-  if (normalizeProviderId(item.pinnedProvider) === cleanPm && !nextBindings.some((b) => b.provider === cleanPm)) {
-    item.pinnedProvider = null;
+  const enrichment: MetaEnrichmentInput = {
+    source: 'detail-modal',
+    rejectedBindings: nextRejected,
+    replaceRejectedBindings: true,
+    ...(shouldClearPin ? { pinnedProvider: null } : {}),
+  };
+
+  const absItemDir = item.path ? path.resolve(appFolder, item.path) : '';
+  await persistArchiveMetaEnrichmentAsync({
+    absItemDir,
+    itemId,
+    enrichment,
+    writeToArchive: true,
+    userDataFolder,
+    logger: appLog,
+  });
+
+  const mergedForCatalog = mergeEnrichedMetaJson(item, enrichment);
+  if (mergedForCatalog.changed) {
+    applyEnrichedMetaToCatalogItem(item, mergedForCatalog.meta);
+    try {
+      await writeCatalogAtomicAsync(catData);
+    } catch (e: unknown) {
+      appLog.warn('meta-enrichment', 'catalog.json konnte nach Ablehnung nicht geschrieben werden', {
+        meta: { itemId, error: getErrorMessage(e, String(e)) },
+      });
+    }
   }
 
-  writeMetaJsonFields(appFolder, item.path, {
-    providerBindings: item.providerBindings,
-    rejectedBindings: item.rejectedBindings,
-    pinnedProvider: item.pinnedProvider || null,
-  });
-  writeCatalogAtomic(catData);
-  return { success: true, providerBindings: item.providerBindings, rejectedBindings: item.rejectedBindings };
+  const freshCache = await readLocalEnrichmentCacheAsync(userDataFolder);
+  const effectiveItem = overlayLocalEnrichmentOnCatalogItem(item, freshCache.entries[itemId]);
+  return {
+    success: true,
+    providerBindings: effectiveItem.providerBindings || [],
+    rejectedBindings: effectiveItem.rejectedBindings || [],
+  };
 }
 
 async function writeMetaJsonFieldsAsync(
@@ -520,19 +672,23 @@ async function writeMetaJsonFieldsAsync(
     const meta = { ...(readRes.data || {}), ...patch, schemaVersion: SCHEMA_VERSIONS.meta };
     await writeJsonAtomicAsync(metaPath, meta);
   } catch (e: unknown) {
-    console.warn(`Konnte meta.json unter ${metaPath} nicht aktualisieren:`, e);
+    appLog.warn('meta-enrichment', `Konnte meta.json unter ${metaPath} nicht aktualisieren`, {
+      meta: { error: getErrorMessage(e, String(e)) },
+    });
   }
 }
 
 /**
  * Nicht-blockierende, asynchrone Variante von Stufe C (Cross-Learning):
- * Schreibt geaenderte `_metadata/meta.json`-Dateien (auch auf SMB/NAS) und `catalog.json`
- * ueber `writeJsonAtomicAsync`, sodass der Main-Event-Loop waehrend PC-Scans niemals einfriert.
+ * Schreibt sicher verifizierte Bindings, `detectedName` und `matchAliases`
+ * ueber `persistArchiveMetaEnrichmentAsync` (mit No-Op-Erkennung und Read-Only-/Offline-Fallback
+ * auf `%APPDATA%\SoftwareKatalog`), sodass der Main-Event-Loop niemals blockiert.
  */
 export async function crossLearnArchiveBindingsAsync(
   installedPrograms: readonly InstalledApp[] = []
 ): Promise<{ learnedCount: number }> {
-  const { appFolder } = getConfig();
+  const { appFolder, autoEnrichArchiveMeta } = getConfig();
+  const userDataFolder = getUserDataFolder();
   if (!Array.isArray(installedPrograms) || installedPrograms.length === 0) {
     return { learnedCount: 0 };
   }
@@ -549,7 +705,7 @@ export async function crossLearnArchiveBindingsAsync(
     }
   }
   let learnedCount = 0;
-  const pendingMetaWrites: Array<{ itemPath: string; patch: Record<string, unknown> }> = [];
+  const pendingEnrichments: Array<{ itemId: string; absItemDir: string; enrichment: MetaEnrichmentInput }> = [];
   const now = Date.now();
 
   for (const prog of installedPrograms) {
@@ -606,29 +762,39 @@ export async function crossLearnArchiveBindingsAsync(
       if (normalized) verifiable.push(normalized);
     }
 
-    if (verifiable.length === 0) continue;
+    const detectedName = normalizeDetectedName(prog.name);
+    if (verifiable.length === 0 && !detectedName) continue;
 
-    const nextBindings = mergeProviderBindings(prevBindings, verifiable, { rejectedBindings: rejected });
+    const enrichment: MetaEnrichmentInput = {
+      source: 'cross-learn',
+      ...(detectedName ? { detectedName, matchAliases: [detectedName] } : {}),
+      providerBindings: verifiable,
+    };
 
-    if (JSON.stringify(prevBindings) !== JSON.stringify(nextBindings)) {
-      item.providerBindings = nextBindings;
-      item.rejectedBindings = rejected;
-      if (item.path) {
-        pendingMetaWrites.push({
-          itemPath: item.path,
-          patch: {
-            providerBindings: nextBindings,
-            rejectedBindings: rejected,
-          },
-        });
-      }
-      learnedCount++;
+    const merged = mergeEnrichedMetaJson(item, enrichment);
+    if (!merged.changed) continue;
+
+    applyEnrichedMetaToCatalogItem(item, merged.meta);
+    if (item.path) {
+      pendingEnrichments.push({
+        itemId: archiveId,
+        absItemDir: path.resolve(appFolder, item.path),
+        enrichment,
+      });
     }
+    learnedCount++;
   }
 
-  if (pendingMetaWrites.length > 0) {
-    await mapWithConcurrency(pendingMetaWrites, 4, async ({ itemPath, patch }) => {
-      await writeMetaJsonFieldsAsync(appFolder, itemPath, patch);
+  if (pendingEnrichments.length > 0) {
+    await mapWithConcurrency(pendingEnrichments, 4, async ({ itemId, absItemDir, enrichment }) => {
+      await persistArchiveMetaEnrichmentAsync({
+        absItemDir,
+        itemId,
+        enrichment,
+        writeToArchive: autoEnrichArchiveMeta,
+        userDataFolder,
+        logger: appLog,
+      });
     });
   }
 
@@ -636,7 +802,9 @@ export async function crossLearnArchiveBindingsAsync(
     try {
       await writeCatalogAtomicAsync(catData);
     } catch (e: unknown) {
-      console.warn('Cross-Learning konnte catalog.json nicht schreiben:', getErrorMessage(e, String(e)));
+      appLog.warn('meta-enrichment', 'Cross-Learning konnte catalog.json nicht schreiben', {
+        meta: { error: getErrorMessage(e, String(e)) },
+      });
     }
   }
   return { learnedCount };
@@ -650,11 +818,41 @@ export async function saveMetaJson(targetPath: string, data: unknown): Promise<S
     }
 
     const metaDir = path.join(resolvedTarget, '_metadata');
-    if (!fs.existsSync(metaDir)) fs.mkdirSync(metaDir, { recursive: true });
+    await fsp.mkdir(metaDir, { recursive: true });
 
     const metaFile = path.join(metaDir, 'meta.json');
-    const validated = validateMetaJson(data, path.basename(resolvedTarget));
-    writeJsonAtomicSync(metaFile, { ...validated.data, schemaVersion: SCHEMA_VERSIONS.meta });
+    const incomingObj =
+      data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
+    let mergedInput: Record<string, unknown> = { ...incomingObj };
+
+    // Bestehende Anreicherungsfelder bewahren, falls sie im Edit-Formular nicht explizit uebergeben wurden
+    if ((await fileExistsAsync(metaFile)) || (await fileExistsAsync(`${metaFile}.bak`))) {
+      const existingRes = await readJsonWithBackupAsync<Record<string, unknown>>(metaFile, {
+        fallback: {},
+        validator: (parsed) => validateMetaJson(parsed, path.basename(resolvedTarget)),
+      });
+      if (existingRes.data && typeof existingRes.data === 'object' && !Array.isArray(existingRes.data)) {
+        const preservedKeys = [
+          'detectedName',
+          'matchAliases',
+          'providerBindings',
+          'rejectedBindings',
+          'pinnedProvider',
+          'fileHashes',
+          'customScraper',
+        ];
+        const preserved: Record<string, unknown> = {};
+        for (const key of preservedKeys) {
+          if (!Object.hasOwn(incomingObj, key) && existingRes.data[key] !== undefined) {
+            preserved[key] = existingRes.data[key];
+          }
+        }
+        mergedInput = { ...preserved, ...incomingObj };
+      }
+    }
+
+    const validated = validateMetaJson(mergedInput, path.basename(resolvedTarget));
+    await writeJsonAtomicAsync(metaFile, { ...validated.data, schemaVersion: SCHEMA_VERSIONS.meta });
 
     // Einzelordner-Rescan haelt catalog.json (inkl. scanMtime) sofort synchron
     const res = await scanSingleFolder(resolvedTarget);

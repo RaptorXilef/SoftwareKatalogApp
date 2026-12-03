@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJsonWithBackupAsync, writeJsonAtomicAsync } from '../main/safe-json-store.ts';
+import { normalizeDetectedName, normalizeMatchAliases } from '../shared/meta-enrichment-logic.ts';
 import {
   buildSoftwareMergeKeys,
   getArchiveRootLabel,
@@ -75,6 +76,8 @@ interface ScannerFileSourceEntry {
 type ScannerCatalogEntry = MultiRootCatalogEntryInput & {
   id: string;
   name: string;
+  detectedName?: string;
+  matchAliases: string[];
   path: string;
   primaryPath: string;
   archiveRootIndex: number;
@@ -316,6 +319,8 @@ async function parseSoftwareMetadata(
   existingItem: MultiRootCatalogEntryInput | null = null
 ): Promise<ScannerCatalogEntry> {
   let customName = '';
+  let detectedName = '';
+  let matchAliases: string[] = [];
   let description = '';
   let iconPath: string | null = null;
   const screenshots: string[] = [];
@@ -395,6 +400,12 @@ async function parseSoftwareMetadata(
         const data: Record<string, unknown> = isRecord(metaRes.data) ? metaRes.data : {};
 
         if (typeof data.name === 'string' && data.name) customName = data.name;
+        if (typeof data.detectedName === 'string' && data.detectedName) {
+          detectedName = normalizeDetectedName(data.detectedName);
+        }
+        if (Array.isArray(data.matchAliases)) {
+          matchAliases = normalizeMatchAliases(data.matchAliases, []);
+        }
         if (data.description) {
           description = Array.isArray(data.description)
             ? data.description.map((d) => String(d ?? '')).join('<br>')
@@ -439,7 +450,13 @@ async function parseSoftwareMetadata(
               : null;
         }
         if (Array.isArray(data.providerBindings)) {
-          metaProviderBindings = data.providerBindings.filter((entry): entry is ProviderBindingLike => isRecord(entry));
+          metaProviderBindings = data.providerBindings.filter(
+            (entry): entry is ProviderBindingLike =>
+              isRecord(entry) &&
+              String(entry.origin || '')
+                .trim()
+                .toLowerCase() !== 'suggested'
+          );
         }
         if (Array.isArray(data.rejectedBindings)) {
           rejectedBindings = normalizeRejectedBindings(
@@ -590,8 +607,17 @@ async function parseSoftwareMetadata(
     wingetId,
     webVersion,
   });
+  const existingNonSuggested = (
+    Array.isArray(existingItem?.providerBindings) ? existingItem.providerBindings : []
+  ).filter(
+    (entry) =>
+      isRecord(entry) &&
+      String(entry.origin || '')
+        .trim()
+        .toLowerCase() !== 'suggested'
+  );
   const mergedProviderBindings = mergeProviderBindings(
-    mergeProviderBindings(existingItem?.providerBindings || [], metaProviderBindings, {
+    mergeProviderBindings(existingNonSuggested, metaProviderBindings, {
       rejectedBindings: mergedRejectedBindings,
     }),
     legacyManualBindings,
@@ -628,6 +654,8 @@ async function parseSoftwareMetadata(
   return {
     id: Buffer.from(relSoftwarePath).toString('base64url'),
     name: customName || path.basename(softwareDir),
+    ...(detectedName ? { detectedName } : {}),
+    matchAliases,
     path: relSoftwarePath,
     primaryPath: relSoftwarePath,
     archiveRootIndex: effectiveRoot.index,

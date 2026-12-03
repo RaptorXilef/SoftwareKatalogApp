@@ -3,7 +3,7 @@ import {
   type ResolveArchiveProvidersOptions,
   type ResolveArchiveProvidersResult,
 } from './auto-resolver-core.ts';
-import { loadCatalogWithLiveStatus, updateItemProviderBindings } from './catalog-service.ts';
+import { loadCatalogWithLiveStatusAsync, updateItemProviderBindings } from './catalog-service.ts';
 import { getConfig, getUserDataFolder } from './config.ts';
 import { createJob } from './jobs.ts';
 import { getCachedProviderAvailability, getEnabledProviders, getProvider } from './providers/registry.ts';
@@ -11,7 +11,7 @@ import { getCachedProviderAvailability, getEnabledProviders, getProvider } from 
 const defaultResolver = createArchiveAutoResolver({
   getConfigFn: getConfig,
   getUserDataFolderFn: getUserDataFolder,
-  loadCatalogFn: loadCatalogWithLiveStatus,
+  loadCatalogFn: loadCatalogWithLiveStatusAsync,
   updateBindingsFn: updateItemProviderBindings,
   createJobFn: createJob,
   getEnabledProvidersFn: getEnabledProviders,

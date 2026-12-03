@@ -103,6 +103,7 @@ export interface ResolvedAppConfig extends BackgroundSettings {
   filenamePattern: string;
   keepOriginalNameIfVersioned: boolean;
   archiveSaveMode: ArchiveSaveMode;
+  autoEnrichArchiveMeta: boolean;
   enabledProviders: string[];
   providerPriority: string[];
   multiProviderStrategy: MultiProviderStrategy;
@@ -171,6 +172,7 @@ const DEFAULT_CONFIG = {
   keepOriginalNameIfVersioned: true,
   // Paketquellen & Archiv-Verknuepfung
   archiveSaveMode: 'ask' as ArchiveSaveMode,
+  autoEnrichArchiveMeta: true,
   enabledProviders: [...DEFAULT_ENABLED_PROVIDERS],
   providerPriority: [...DEFAULT_PROVIDER_PRIORITY.filter((id) => DEFAULT_ENABLED_PROVIDERS.includes(id))],
   multiProviderStrategy: DEFAULT_MULTI_PROVIDER_STRATEGY,
@@ -694,6 +696,7 @@ export function getConfig(): ResolvedAppConfig {
   const rawSaveMode = config.archiveSaveMode;
   const archiveSaveMode: ArchiveSaveMode =
     rawSaveMode === 'ask' || rawSaveMode === 'auto-id' || rawSaveMode === 'none' ? rawSaveMode : 'ask';
+  const autoEnrichArchiveMeta = config.autoEnrichArchiveMeta !== false;
   const showDevTab = config.showDevTab !== false;
   const startTab = normalizeStartTab(config.startTab, { showDevTab });
   const catalogViewMode = normalizeCatalogViewMode(config.catalogViewMode);
@@ -743,6 +746,7 @@ export function getConfig(): ResolvedAppConfig {
     archivePaths,
     targetPath,
     archiveSaveMode,
+    autoEnrichArchiveMeta,
     showDevTab,
     startTab,
     catalogViewMode,
@@ -778,6 +782,7 @@ function prepareConfigWritePayload(newSettings: Record<string, unknown> = {}): P
   merged.catalogViewMode = normalizeCatalogViewMode(merged.catalogViewMode);
   merged.defaultSortModes = normalizeDefaultSortModes(merged.defaultSortModes);
   merged.scanOnStartup = merged.scanOnStartup !== false;
+  merged.autoEnrichArchiveMeta = merged.autoEnrichArchiveMeta !== false;
 
   const enabledProviders =
     newSettings?.enabledProviders !== undefined

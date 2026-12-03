@@ -155,7 +155,12 @@ export async function scanLocalVersions({
         targets.push({
           id: itemId,
           path: existingExe,
-          names: [item.name || '', ...(item.searchNames || [])].filter(Boolean),
+          names: [
+            item.name || '',
+            item.detectedName || '',
+            ...(item.matchAliases || []),
+            ...(item.searchNames || []),
+          ].filter(Boolean),
         });
       }
     }
@@ -378,7 +383,10 @@ export async function autoDetectAllMissingPaths(
     const itemPath = String(item.path || '');
     job.update((idx / targets.length) * 100, `Prüfe ${itemName} (${idx + 1}/${targets.length})...`);
 
-    const res = await autoDetectPath([itemName, ...(item.searchNames || [])].filter(Boolean), job.signal);
+    const res = await autoDetectPath(
+      [itemName, item.detectedName || '', ...(item.matchAliases || []), ...(item.searchNames || [])].filter(Boolean),
+      job.signal
+    );
     if (res.success && res.path && itemPath) {
       if (!item.icon) {
         await extractExeIcon(res.path, itemPath);

@@ -56,6 +56,7 @@ export interface RawSettingsInput {
   keepOriginalNameIfVersioned?: unknown;
   filenamePattern?: unknown;
   archiveSaveMode?: unknown;
+  autoEnrichArchiveMeta?: unknown;
   enabledProviders?: unknown;
   providerPriority?: unknown;
   multiProviderStrategy?: unknown;
@@ -93,6 +94,7 @@ export interface SettingsDraft extends BackgroundSettings {
   keepOriginalNameIfVersioned: boolean;
   filenamePattern: string;
   archiveSaveMode: ArchiveSaveMode;
+  autoEnrichArchiveMeta: boolean;
   enabledProviders: string[];
   providerPriority: string[];
   multiProviderStrategy: MultiProviderStrategy;
@@ -111,6 +113,7 @@ export interface SettingsSavePayload {
   strictOriginLock: boolean;
   providerSettings: ProviderSettings;
   archiveSaveMode: ArchiveSaveMode;
+  autoEnrichArchiveMeta: boolean;
   archivePaths: string[];
   targetPath: string;
   scanNested: boolean;
@@ -334,6 +337,7 @@ export function createSettingsDraft(rawSettings: RawSettingsInput | null | undef
     keepOriginalNameIfVersioned: src.keepOriginalNameIfVersioned !== false,
     filenamePattern: rawPattern || DEFAULT_FILENAME_PATTERN,
     archiveSaveMode: normalizeArchiveSaveMode(src.archiveSaveMode),
+    autoEnrichArchiveMeta: src.autoEnrichArchiveMeta !== false,
     enabledProviders,
     providerPriority,
     multiProviderStrategy,
@@ -439,6 +443,7 @@ export function hasSettingsDraftChanges(
   if (initial.keepOriginalNameIfVersioned !== current.keepOriginalNameIfVersioned) return true;
   if (initial.filenamePattern !== current.filenamePattern) return true;
   if (initial.archiveSaveMode !== current.archiveSaveMode) return true;
+  if (initial.autoEnrichArchiveMeta !== current.autoEnrichArchiveMeta) return true;
   if (initial.multiProviderStrategy !== current.multiProviderStrategy) return true;
   if (initial.strictOriginLock !== current.strictOriginLock) return true;
   if (initial.vcpkgRoot !== current.vcpkgRoot) return true;
@@ -492,6 +497,7 @@ export function buildSettingsSavePlan(
     strictOriginLock: current.strictOriginLock,
     providerSettings,
     archiveSaveMode: current.archiveSaveMode,
+    autoEnrichArchiveMeta: current.autoEnrichArchiveMeta,
     archivePaths: current.archivePaths,
     targetPath: current.archivePaths[0] || '../software',
     scanNested: current.scanNested,

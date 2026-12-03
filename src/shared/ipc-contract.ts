@@ -48,6 +48,8 @@ export interface RejectedProviderBinding {
 export interface CatalogItem {
   id?: string;
   name?: string;
+  detectedName?: string;
+  matchAliases?: string[];
   path?: string;
   primaryPath?: string;
   icon?: string | null;
@@ -163,6 +165,7 @@ export interface AppConfig {
   newBadgeDays?: number;
   defaultSortModes?: Partial<DefaultSortModes>;
   archiveSaveMode?: string;
+  autoEnrichArchiveMeta?: boolean;
   lastKnownAppUpdate?: LastKnownAppUpdateInfo | null;
   updateInterval?: number;
   lastUpdateCheck?: number;

@@ -120,6 +120,8 @@ type CachedMetadataSource =
 interface ArchiveCatalogItemInput {
   id?: string | null;
   name?: string | null;
+  detectedName?: string | null;
+  matchAliases?: readonly (string | null | undefined)[] | null;
   path?: string | null;
   icon?: string | null;
   packageManager?: string | null;
@@ -812,6 +814,8 @@ function findMatchingRegistryIndex(
   }
   if (archiveItem) {
     addNameCandidate(archiveItem.name);
+    addNameCandidate(archiveItem.detectedName);
+    for (const a of archiveItem.matchAliases || []) addNameCandidate(a);
     for (const s of archiveItem.searchNames || []) addNameCandidate(s);
   }
 
@@ -939,13 +943,21 @@ function buildArchiveLookup(
       item.binaryFingerprint?.productName && !isGenericInstallerLabel(item.binaryFingerprint.productName)
         ? item.binaryFingerprint.productName
         : '';
-    const candidates = [item.name, fpName, ...(item.searchNames || [])].filter(
-      (c): c is string => Boolean(c) && !isGenericInstallerLabel(c)
-    );
+    const candidates = [
+      item.name,
+      item.detectedName,
+      ...(item.matchAliases || []),
+      fpName,
+      ...(item.searchNames || []),
+    ].filter((c): c is string => Boolean(c) && !isGenericInstallerLabel(c));
     for (const c of candidates) {
       const norm = normalizeText(c);
       if (norm && !byName.has(norm)) {
         byName.set(norm, item);
+      }
+      const strippedNorm = normalizeText(stripVersionSuffix(c));
+      if (strippedNorm && !byName.has(strippedNorm)) {
+        byName.set(strippedNorm, item);
       }
     }
   }

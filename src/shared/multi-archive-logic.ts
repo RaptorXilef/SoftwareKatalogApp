@@ -86,6 +86,8 @@ interface ArchiveAlternatePathInput {
 export interface MultiRootCatalogEntryInput {
   id?: string;
   name?: string;
+  detectedName?: string | null;
+  matchAliases?: string[];
   path?: string;
   primaryPath?: string;
   archiveRootIndex?: number;
@@ -188,6 +190,7 @@ export interface MultiRootFileLabelSource {
 }
 
 type StringFallbackField =
+  | 'detectedName'
   | 'description'
   | 'icon'
   | 'packageManager'
@@ -206,7 +209,14 @@ type StringFallbackField =
   | 'dlSuffix'
   | 'webVersion';
 
-type ArrayMergeField = 'subCategories' | 'formats' | 'os' | 'searchNames' | 'installPaths' | 'autoPaths';
+type ArrayMergeField =
+  | 'subCategories'
+  | 'formats'
+  | 'os'
+  | 'searchNames'
+  | 'matchAliases'
+  | 'installPaths'
+  | 'autoPaths';
 
 interface WorkingMultiRootCatalogEntry extends Omit<MergedMultiRootCatalogEntry, 'hasMultipleArchiveRoots'> {
   hasMultipleArchiveRoots?: boolean;
@@ -519,6 +529,8 @@ function extractCachedSlicesFromExisting(
           lastFileSources: altFileSources,
           hasPinnedLast: Boolean(alt.hasPinnedLast),
           searchNames: entry.searchNames || [],
+          ...(entry.detectedName ? { detectedName: entry.detectedName } : {}),
+          matchAliases: entry.matchAliases || [],
           installPaths: entry.installPaths || [],
           autoPaths: entry.autoPaths || [],
           softwareType: entry.softwareType || 'default',
@@ -547,6 +559,7 @@ function extractCachedSlicesFromExisting(
 }
 
 const STRING_FALLBACK_FIELDS: readonly StringFallbackField[] = [
+  'detectedName',
   'description',
   'icon',
   'packageManager',
@@ -571,6 +584,7 @@ const ARRAY_MERGE_FIELDS: readonly ArrayMergeField[] = [
   'formats',
   'os',
   'searchNames',
+  'matchAliases',
   'installPaths',
   'autoPaths',
 ];

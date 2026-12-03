@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CatalogItem, ProviderBinding } from '../shared/ipc-contract.ts';
+import { AUTO_ENRICH_MIN_CONFIDENCE, normalizeDetectedName } from '../shared/meta-enrichment-logic.ts';
 import {
   deriveManualBindingsFromItem,
   isBindingRejected,
@@ -62,11 +63,20 @@ export type ResolveArchiveProvidersResult = {
   error?: string;
 };
 
+interface AutoResolverBindingUpdatePayload {
+  incomingBindings: ProviderBinding[];
+  source: 'auto-resolver';
+  detectedName?: string;
+  matchAliases?: string[];
+  exactMsiMatch?: boolean;
+  writeToArchive?: boolean;
+}
+
 export interface CreateArchiveAutoResolverDeps {
   getConfigFn?: () => Record<string, unknown>;
   getUserDataFolderFn?: () => string;
-  loadCatalogFn?: () => CatalogItem[];
-  updateBindingsFn?: (itemId: string, opts: { incomingBindings: ProviderBinding[] }) => unknown;
+  loadCatalogFn?: () => CatalogItem[] | Promise<CatalogItem[]>;
+  updateBindingsFn?: (itemId: string, opts: AutoResolverBindingUpdatePayload) => unknown | Promise<unknown>;
   createJobFn?: (opts: CreateJobOptions) => JobHandle | null;
   getEnabledProvidersFn?: () => AutoResolverProviderLike[];
   getProviderFn?: (id: string) => AutoResolverProviderLike | null;
@@ -84,6 +94,8 @@ interface BestProviderHit {
   score: number;
   origin: 'auto' | 'suggested';
   binding: ProviderBinding | null;
+  candidateName: string;
+  exactMsiMatch: boolean;
 }
 
 function getErrorMessage(err: unknown, fallback = 'Unbekannter Fehler'): string {
@@ -102,10 +114,13 @@ function getBinaryFingerprint(item: CatalogItem): BinaryFingerprintLike | null {
 
 function buildSearchQueriesForItem(item: CatalogItem): string[] {
   const fp = getBinaryFingerprint(item);
+  const matchAliases = Array.isArray(item.matchAliases)
+    ? item.matchAliases.filter((s): s is string => typeof s === 'string')
+    : [];
   const searchNames = Array.isArray(item.searchNames)
     ? item.searchNames.filter((s): s is string => typeof s === 'string')
     : [];
-  const rawList = [fp?.productName, item?.name, ...searchNames];
+  const rawList = [fp?.productName, item?.detectedName, item?.name, ...matchAliases, ...searchNames];
   const seen = new Set<string>();
   const queries: string[] = [];
   for (const raw of rawList) {
@@ -124,7 +139,8 @@ function buildCacheSignature(item: CatalogItem, providerIds: readonly string[]):
   const fpKey = fp
     ? `${fp.fileName || ''}|${fp.productName || ''}|${fp.companyName || ''}|${fp.productCode || ''}`
     : '';
-  return `${item.id || ''}::${normalizeProductNameForMatch(item.name)}::${fpKey}::${providerIds.join(',')}`;
+  const detectedKey = normalizeProductNameForMatch(item.detectedName || '');
+  return `${item.id || ''}::${normalizeProductNameForMatch(item.name)}::${detectedKey}::${fpKey}::${providerIds.join(',')}`;
 }
 
 function hasManualMappingOrCustomUrl(item: CatalogItem): boolean {
@@ -247,7 +263,8 @@ export function createArchiveAutoResolver(deps: CreateArchiveAutoResolverDeps = 
         return { success: true, checked: 0, autoMatched: 0, suggested: 0, skippedCached: 0 };
       }
 
-      const catalog = loadCatalogFn() || [];
+      const catalog = (await loadCatalogFn()) || [];
+      const allowArchiveEnrich = cfg.autoEnrichArchiveMeta !== false;
       const targetIdSet = Array.isArray(itemIds) && itemIds.length > 0 ? new Set(itemIds) : null;
       const targets = catalog.filter((item) => {
         if (!item?.id) return false;
@@ -300,6 +317,8 @@ export function createArchiveAutoResolver(deps: CreateArchiveAutoResolverDeps = 
             bestByProvider.set(providerId, {
               score: scored.score,
               origin: scored.origin,
+              candidateName: normalizeDetectedName(cand.name),
+              exactMsiMatch: scored.reasons.includes('msi-code-match'),
               binding: normalizeProviderBinding({
                 provider: providerId,
                 packageId: pid,
@@ -368,15 +387,39 @@ export function createArchiveAutoResolver(deps: CreateArchiveAutoResolverDeps = 
         if (effectiveSignal?.aborted) return;
 
         const incoming: ProviderBinding[] = [];
+        const verifiedAliases: string[] = [];
+        let bestVerifiedName = '';
+        let bestVerifiedScore = 0;
+        let hasExactMsiMatch = false;
         for (const hit of bestByProvider.values()) {
           if (!hit.binding) continue;
           incoming.push(hit.binding);
-          if (hit.origin === 'auto') autoMatched++;
-          else if (hit.origin === 'suggested') suggested++;
+          if (hit.origin === 'auto') {
+            autoMatched++;
+            if (hit.score >= AUTO_ENRICH_MIN_CONFIDENCE || hit.exactMsiMatch) {
+              if (hit.exactMsiMatch) hasExactMsiMatch = true;
+              if (hit.candidateName) {
+                verifiedAliases.push(hit.candidateName);
+                if (hit.score > bestVerifiedScore) {
+                  bestVerifiedScore = hit.score;
+                  bestVerifiedName = hit.candidateName;
+                }
+              }
+            }
+          } else if (hit.origin === 'suggested') {
+            suggested++;
+          }
         }
 
         if (incoming.length > 0 && item.id) {
-          updateBindingsFn(item.id, { incomingBindings: incoming });
+          await updateBindingsFn(item.id, {
+            incomingBindings: incoming,
+            source: 'auto-resolver',
+            ...(bestVerifiedName ? { detectedName: bestVerifiedName } : {}),
+            ...(verifiedAliases.length > 0 ? { matchAliases: verifiedAliases } : {}),
+            ...(hasExactMsiMatch ? { exactMsiMatch: true } : {}),
+            writeToArchive: allowArchiveEnrich,
+          });
         }
 
         cache[cacheKey] = {

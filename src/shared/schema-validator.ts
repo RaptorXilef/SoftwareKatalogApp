@@ -181,6 +181,7 @@ export function validateConfigJson(
     'startMinimized',
     'autoUpdateEnabled',
     'autoUpdatePaused',
+    'autoEnrichArchiveMeta',
   ];
   for (const field of boolFields) {
     if (raw[field] !== undefined && typeof raw[field] !== 'boolean') {
@@ -330,8 +331,10 @@ export function validateMetaJson(raw: unknown, fallbackName = ''): ValidationRes
         os: [],
         installPaths: [],
         autoPaths: [],
+        matchAliases: [],
         providerBindings: [],
         rejectedBindings: [],
+        pinnedProvider: null,
         fileHashes: {},
       },
       warnings,
@@ -344,6 +347,35 @@ export function validateMetaJson(raw: unknown, fallbackName = ''): ValidationRes
   const out: Record<string, unknown> = { ...raw, schemaVersion: versionInfo.schemaVersion };
 
   out.name = asString(raw.name, fallbackName || '').trim() || fallbackName || '';
+  if (raw.detectedName !== undefined) {
+    if (typeof raw.detectedName !== 'string') {
+      warnings.push('meta.json: field "detectedName" must be a string, reset to ""');
+      out.detectedName = '';
+    } else {
+      out.detectedName = raw.detectedName.trim();
+    }
+  }
+  if (raw.matchAliases !== undefined && !Array.isArray(raw.matchAliases)) {
+    warnings.push('meta.json: field "matchAliases" must be an array, reset to []');
+    out.matchAliases = [];
+  } else if (Array.isArray(raw.matchAliases)) {
+    const seen = new Set<string>();
+    const cleanAliases: string[] = [];
+    for (const entry of asStringArray(raw.matchAliases)) {
+      const trimmed = entry.trim();
+      const key = trimmed.toLowerCase();
+      if (!trimmed || seen.has(key)) continue;
+      seen.add(key);
+      cleanAliases.push(trimmed);
+    }
+    out.matchAliases = cleanAliases;
+  }
+  if (raw.pinnedProvider !== undefined && raw.pinnedProvider !== null && typeof raw.pinnedProvider !== 'string') {
+    warnings.push('meta.json: field "pinnedProvider" must be a string or null, reset to null');
+    out.pinnedProvider = null;
+  } else if (typeof raw.pinnedProvider === 'string') {
+    out.pinnedProvider = raw.pinnedProvider.trim() || null;
+  }
   if (raw.tags !== undefined && !Array.isArray(raw.tags)) {
     warnings.push('meta.json: field "tags" must be an array, reset to []');
     out.tags = [];
@@ -434,6 +466,14 @@ function sanitizeCatalogItem(rawItem: unknown, idx: number, warnings: string[]):
     autoPaths: Array.isArray(rawItem.autoPaths) ? asStringArray(rawItem.autoPaths) : [],
     lastFiles: Array.isArray(rawItem.lastFiles) ? asStringArray(rawItem.lastFiles) : [],
     screenshots: Array.isArray(rawItem.screenshots) ? asStringArray(rawItem.screenshots) : [],
+    ...(typeof rawItem.detectedName === 'string' && rawItem.detectedName.trim()
+      ? { detectedName: rawItem.detectedName.trim() }
+      : {}),
+    matchAliases: Array.isArray(rawItem.matchAliases) ? asStringArray(rawItem.matchAliases) : [],
+    pinnedProvider:
+      typeof rawItem.pinnedProvider === 'string' && rawItem.pinnedProvider.trim()
+        ? rawItem.pinnedProvider.trim()
+        : null,
     providerBindings: Array.isArray(rawItem.providerBindings) ? rawItem.providerBindings : [],
     rejectedBindings: Array.isArray(rawItem.rejectedBindings) ? rawItem.rejectedBindings : [],
     keepAllVersions: asBoolean(rawItem.keepAllVersions, false),

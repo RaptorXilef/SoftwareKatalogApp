@@ -186,6 +186,8 @@ export interface BinaryFingerprint {
 
 export interface ArchiveCandidateTarget {
   name?: string | null;
+  detectedName?: string | null;
+  matchAliases?: readonly (string | null | undefined)[] | null;
   publisher?: string | null;
   searchNames?: readonly (string | null | undefined)[] | null;
   binaryFingerprint?: BinaryFingerprint | null;
@@ -1389,6 +1391,7 @@ export function scoreArchiveCandidateMatch(
 
   const archPrimaryName =
     (fp?.productName && !isGenericInstallerLabel(fp.productName) ? fp.productName : '') ||
+    (archiveItem.detectedName && !isGenericInstallerLabel(archiveItem.detectedName) ? archiveItem.detectedName : '') ||
     (archiveItem.name && !isGenericInstallerLabel(archiveItem.name) ? archiveItem.name : '');
   const candName = candidate.name || candidate.packageId || '';
 
@@ -1422,7 +1425,14 @@ export function scoreArchiveCandidateMatch(
 
   // Normalisierte Namens-Kandidaten des Archiv-Eintrags (ohne generische Setup-/Installer-Platzhalter)
   const archiveNames = new Set(
-    [fp?.productName, fp?.fileDescription, archiveItem.name, ...(archiveItem.searchNames || [])]
+    [
+      fp?.productName,
+      fp?.fileDescription,
+      archiveItem.detectedName,
+      archiveItem.name,
+      ...(archiveItem.matchAliases || []),
+      ...(archiveItem.searchNames || []),
+    ]
       .filter((n) => n && !isGenericInstallerLabel(n))
       .map((n) => normalizeProductNameForMatch(n))
       .filter((n) => n.length >= 2 && !isGenericInstallerLabel(n))

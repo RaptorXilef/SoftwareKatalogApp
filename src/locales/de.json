@@ -1577,6 +1577,8 @@
       "autoExtensionsLabel": "Setup-Dateiendungen (Priorität von links nach rechts)",
       "nestedDepthLabel": "Maximale Verschachtelungstiefe",
       "scanNestedLabel": "Nach Fund eines _metadata-Ordners auch tiefere Unterordner durchsuchen",
+      "autoEnrichMetaLabel": "Verifizierte Quellen & Aliase automatisch in _metadata/meta.json im Archiv speichern",
+      "autoEnrichMetaHint": "Schreibt sicher erkannte Paket-IDs, erkannte Produktnamen und Aliase atomar und ohne Überschreiben manueller Angaben ins Archiv, damit alle PCs Programme sofort wiedererkennen. Unsichere Vorschläge bleiben immer lokal. Bei schreibgeschützten Archiven erfolgt automatisch ein lokaler Cache-Fallback.",
       "downloadsTitle": "Downloads, Dateibenennung & Archiv-Speichermodus",
       "saveModeLabel": "Archiv-Speichermodus bei Erstinstallation/Update",
       "saveModeAsk": "Nachfragen (Standard)",

@@ -1668,6 +1668,11 @@ export async function renderSettingsModal(initialTab = 'general') {
               <input type="checkbox" id="cfgScanNested" ${draftSettings.scanNested ? 'checked' : ''}>
               <span>${escapeHTML(t('settings.archive.scanNestedLabel'))}</span>
             </label>
+            <label class="check-row">
+              <input type="checkbox" id="cfgAutoEnrichArchiveMeta" ${draftSettings.autoEnrichArchiveMeta ? 'checked' : ''}>
+              <span>${escapeHTML(t('settings.archive.autoEnrichMetaLabel'))}</span>
+            </label>
+            <p class="panel-hint">${escapeHTML(t('settings.archive.autoEnrichMetaHint'))}</p>
             <hr class="settings-divider">
             <div class="form-field">
               <span>👁️ ${escapeHTML(t('settings.general.hiddenCatsLabel'))}</span>
@@ -1928,6 +1933,7 @@ export async function renderSettingsModal(initialTab = 'general') {
       keepOriginalNameIfVersioned: Boolean(getInputEl(modal, '#cfgKeepOriginal')?.checked),
       filenamePattern: getInputEl(modal, '#cfgFilenamePattern')?.value.trim() || draftSettings.filenamePattern,
       archiveSaveMode: getSelectEl(modal, '#cfgArchiveSaveMode')?.value || draftSettings.archiveSaveMode,
+      autoEnrichArchiveMeta: getInputEl(modal, '#cfgAutoEnrichArchiveMeta')?.checked !== false,
       enabledProviders: draftSettings.enabledProviders,
       providerPriority: draftSettings.providerPriority,
       multiProviderStrategy:
