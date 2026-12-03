@@ -11,10 +11,10 @@ import {
 } from '../../shared/bundles-logic.ts';
 import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.ts';
 import { getCachedIconForPackage, queueItemsForIconResolution } from '../components/cards.js';
-import { showToast } from '../components/toast.js';
-import { isProviderUsable, state } from '../state.js';
-import { getI18nLocale, getLocalizedProviderBadge, getLocalizedProviderName, t } from '../utils/i18n.js';
-import { escapeHTML, toMediaUrl } from '../utils/sanitize.js';
+import { showToast } from '../components/toast.ts';
+import { isProviderUsable, state } from '../state.ts';
+import { getI18nLocale, getLocalizedProviderBadge, getLocalizedProviderName, t } from '../utils/i18n.ts';
+import { escapeHTML, toMediaUrl } from '../utils/sanitize.ts';
 import { closeModal, resetModalContent, triggerCatalogReload } from './index.js';
 
 let activeEditorToken = 0;

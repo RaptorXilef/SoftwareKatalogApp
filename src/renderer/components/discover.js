@@ -1,17 +1,17 @@
 import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.ts';
 import { openNestedDialog, pickArchiveTargetFolder } from '../modals/archive-target-modal.js';
-import { evaluateItemPolicy, isProviderUsable, state } from '../state.js';
-import { closestButton, closestEl, qsInput } from '../utils/dom.js';
+import { evaluateItemPolicy, isProviderUsable, state } from '../state.ts';
+import { closestButton, closestEl, qsInput } from '../utils/dom.ts';
 import {
   getLocalizedPolicyError,
   getLocalizedProviderBadge,
   getLocalizedProviderDescription,
   getLocalizedProviderName,
   t,
-} from '../utils/i18n.js';
-import { escapeHTML, toMediaUrl } from '../utils/sanitize.js';
+} from '../utils/i18n.ts';
+import { escapeHTML, toMediaUrl } from '../utils/sanitize.ts';
 import { getCachedIconForPackage, queueItemsForIconResolution } from './cards.js';
-import { showToast } from './toast.js';
+import { showToast } from './toast.ts';
 
 let searchRequestSeq = 0;
 

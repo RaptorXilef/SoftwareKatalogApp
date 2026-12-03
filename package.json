@@ -29,8 +29,8 @@
     "prepare": "husky",
     "chk:biome": "biome check .",
     "fix:biome": "biome check --write .",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.strict.json",
-    "typecheck:strict": "tsc -p tsconfig.strict.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.strict.json && tsc -p tsconfig.renderer.json",
+    "typecheck:strict": "tsc -p tsconfig.strict.json && tsc -p tsconfig.renderer.json",
     "chk:unused": "knip",
     "uebersicht": "repomix --include \"src/**,tests/**\" --style markdown -o projekt-uebersicht.md",
     "release": "release-it"

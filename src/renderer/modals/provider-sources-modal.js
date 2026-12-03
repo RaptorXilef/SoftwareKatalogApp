@@ -1,6 +1,6 @@
-import { showToast } from '../components/toast.js';
-import { getLocalizedProviderName, getLocalizedSourceTemplateDescription, t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+import { showToast } from '../components/toast.ts';
+import { getLocalizedProviderName, getLocalizedSourceTemplateDescription, t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 
 function getDialogElements() {
   const overlay = document.getElementById('dialogOverlay');

@@ -23,9 +23,9 @@ import {
   isItemVisibleForTab,
   isProviderUsable,
   state,
-} from '../state.js';
-import { getI18nLocale, getLocalizedProviderBadge, t } from '../utils/i18n.js';
-import { escapeHTML, toMediaUrl } from '../utils/sanitize.js';
+} from '../state.ts';
+import { getI18nLocale, getLocalizedProviderBadge, t } from '../utils/i18n.ts';
+import { escapeHTML, toMediaUrl } from '../utils/sanitize.ts';
 import { updateNavCounts } from './toolbar.js';
 
 function getStatusMeta(status) {

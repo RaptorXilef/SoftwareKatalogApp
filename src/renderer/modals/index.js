@@ -1,5 +1,5 @@
-import { state } from '../state.js';
-import { t } from '../utils/i18n.js';
+import { state } from '../state.ts';
+import { t } from '../utils/i18n.ts';
 import { savePackageToArchive } from './archive-target-modal.js';
 import { renderBundleEditorModal } from './bundle-editor-modal.js';
 import { renderBundleRunnerModal } from './bundle-runner-modal.js';

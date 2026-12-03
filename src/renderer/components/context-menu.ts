@@ -1,16 +1,40 @@
-import { t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+import { t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 
-/** @type {HTMLDivElement | null} */
-let menuEl = null;
-/** @type {Array<{ type?: string, id?: string, label?: string, hint?: string, disabled?: boolean, title?: string, danger?: boolean, onSelect?: () => void }>} */
-let currentItems = [];
-/** @type {HTMLElement | null} */
-let lastFocusedEl = null;
-/** @type {(() => void) | null} */
-let cleanupListeners = null;
+interface ContextMenuSeparator {
+  type: 'separator';
+}
 
-function ensureMenuElement() {
+interface ContextMenuActionItem {
+  type?: 'item';
+  id?: string;
+  label?: string;
+  hint?: string;
+  disabled?: boolean;
+  title?: string;
+  danger?: boolean;
+  onSelect?: () => void | Promise<void>;
+}
+
+type ContextMenuItem = ContextMenuSeparator | ContextMenuActionItem;
+
+export interface CloseContextMenuOptions {
+  restoreFocus?: boolean;
+}
+
+export interface OpenContextMenuOptions {
+  x: number;
+  y: number;
+  items?: readonly ContextMenuItem[];
+  ariaLabel?: string;
+}
+
+let menuEl: HTMLDivElement | null = null;
+let currentItems: readonly ContextMenuItem[] = [];
+let lastFocusedEl: HTMLElement | null = null;
+let cleanupListeners: (() => void) | null = null;
+
+function ensureMenuElement(): HTMLDivElement {
   if (menuEl && document.body.contains(menuEl)) {
     return menuEl;
   }
@@ -24,15 +48,15 @@ function ensureMenuElement() {
   return el;
 }
 
-function getEnabledMenuButtons(root) {
-  return /** @type {HTMLButtonElement[]} */ ([...root.querySelectorAll('[role="menuitem"]:not(:disabled)')]);
+function getEnabledMenuButtons(root: ParentNode): HTMLButtonElement[] {
+  return [...root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
 }
 
-function isContextMenuOpen() {
+function isContextMenuOpen(): boolean {
   return Boolean(menuEl && !menuEl.hidden);
 }
 
-export function closeContextMenu({ restoreFocus = false } = {}) {
+export function closeContextMenu({ restoreFocus = false }: CloseContextMenuOptions = {}): void {
   if (cleanupListeners) {
     cleanupListeners();
     cleanupListeners = null;
@@ -54,9 +78,13 @@ export function closeContextMenu({ restoreFocus = false } = {}) {
 
 /**
  * Oeffnet ein tastaturbedienbares In-App-Kontextmenue an (x, y) innerhalb des Viewports.
- * @param {{ x: number, y: number, items: Array<Record<string, any>>, ariaLabel?: string }} options
  */
-export function openContextMenu({ x, y, items = [], ariaLabel = t('contextMenu.defaultAria') }) {
+export function openContextMenu({
+  x,
+  y,
+  items = [],
+  ariaLabel = t('contextMenu.defaultAria'),
+}: OpenContextMenuOptions): void {
   closeContextMenu({ restoreFocus: false });
   if (!Array.isArray(items) || items.length === 0) return;
 
@@ -118,25 +146,25 @@ export function openContextMenu({ x, y, items = [], ariaLabel = t('contextMenu.d
     enabledButtons[0].focus();
   }
 
-  root.onclick = (e) => {
+  root.onclick = (e: MouseEvent): void => {
     if (!(e.target instanceof Element)) return;
     const btn = e.target.closest('[data-menu-idx]');
     if (!(btn instanceof HTMLButtonElement) || btn.disabled) return;
     const idx = Number(btn.dataset.menuIdx);
     const chosen = currentItems[idx];
     closeContextMenu({ restoreFocus: false });
-    if (chosen && typeof chosen.onSelect === 'function') {
+    if (chosen && chosen.type !== 'separator' && typeof chosen.onSelect === 'function') {
       void chosen.onSelect();
     }
   };
 
-  const onMouseDown = (e) => {
+  const onMouseDown = (e: MouseEvent): void => {
     if (!(e.target instanceof Node) || !root.contains(e.target)) {
       closeContextMenu({ restoreFocus: false });
     }
   };
 
-  const onKeyDown = (e) => {
+  const onKeyDown = (e: KeyboardEvent): void => {
     if (!isContextMenuOpen()) return;
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -152,7 +180,8 @@ export function openContextMenu({ x, y, items = [], ariaLabel = t('contextMenu.d
     const buttons = getEnabledMenuButtons(root);
     if (buttons.length === 0) return;
 
-    const currentIdx = buttons.indexOf(/** @type {HTMLButtonElement} */ (document.activeElement));
+    const currentIdx =
+      document.activeElement instanceof HTMLButtonElement ? buttons.indexOf(document.activeElement) : -1;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       const next = currentIdx === -1 ? 0 : (currentIdx + 1) % buttons.length;
@@ -170,7 +199,7 @@ export function openContextMenu({ x, y, items = [], ariaLabel = t('contextMenu.d
     }
   };
 
-  const onViewportChange = () => {
+  const onViewportChange = (): void => {
     closeContextMenu({ restoreFocus: false });
   };
 
@@ -180,7 +209,7 @@ export function openContextMenu({ x, y, items = [], ariaLabel = t('contextMenu.d
   window.addEventListener('blur', onViewportChange);
   window.addEventListener('scroll', onViewportChange, true);
 
-  cleanupListeners = () => {
+  cleanupListeners = (): void => {
     document.removeEventListener('mousedown', onMouseDown, true);
     document.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener('resize', onViewportChange);

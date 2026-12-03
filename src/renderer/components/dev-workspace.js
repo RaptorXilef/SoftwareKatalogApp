@@ -19,10 +19,10 @@ import {
 } from '../../shared/dev-ui-logic.ts';
 import { openDevAuditModal, openDevBundleEditorModal, openDevBundleRunnerModal } from '../modals/index.js';
 import { ensureAdminAuthenticated } from '../modals/login-modal.js';
-import { getSelectedDevProject, refreshDevBundles, setDevScanResult, state } from '../state.js';
-import { t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
-import { showToast } from './toast.js';
+import { getSelectedDevProject, refreshDevBundles, setDevScanResult, state } from '../state.ts';
+import { t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
+import { showToast } from './toast.ts';
 
 let discoverSearchSeq = 0;
 let suppressNextGraphClick = false;

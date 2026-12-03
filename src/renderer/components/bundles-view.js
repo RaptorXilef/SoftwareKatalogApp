@@ -1,7 +1,7 @@
 import { evaluateBundleStatus } from '../../shared/bundles-logic.ts';
-import { getUsableProviders, getVisibleBundleItems, getVisibleBundles, state } from '../state.js';
-import { getLocalizedProviderBadge, t } from '../utils/i18n.js';
-import { escapeHTML, toMediaUrl } from '../utils/sanitize.js';
+import { getUsableProviders, getVisibleBundleItems, getVisibleBundles, state } from '../state.ts';
+import { getLocalizedProviderBadge, t } from '../utils/i18n.ts';
+import { escapeHTML, toMediaUrl } from '../utils/sanitize.ts';
 import { queueItemsForIconResolution } from './cards.js';
 
 let viewHandlers = {};
@@ -77,9 +77,9 @@ function renderBundleCardHtml(bundle) {
       };
       previewIconItems.push(iconTarget);
       const iconPath =
-        iconTarget.icon ||
+        entry.matchedPackage?.icon ||
         state.pcIconCache.get(iconTarget.id) ||
-        (iconTarget.pcApp?.id ? state.pcIconCache.get(iconTarget.pcApp.id) : null) ||
+        (entry.matchedPackage?.pcApp?.id ? state.pcIconCache.get(entry.matchedPackage.pcApp.id) : null) ||
         null;
       const itemIconHtml = iconPath
         ? `<img class="bundle-item-icon" src="${escapeHTML(toMediaUrl(iconPath))}" loading="lazy" decoding="async" alt="">`

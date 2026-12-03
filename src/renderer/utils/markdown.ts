@@ -1,6 +1,6 @@
-import { escapeHTML, sanitizeChangelogHtml } from './sanitize.js';
+import { escapeHTML, sanitizeChangelogHtml } from './sanitize.ts';
 
-function formatInline(escapedLine) {
+function formatInline(escapedLine: string): string {
   return escapedLine
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>')
@@ -11,13 +11,13 @@ function formatInline(escapedLine) {
 /**
  * Wandelt typisches GitHub-/Winget-Markdown sicher in bereinigtes HTML um.
  */
-export function renderMarkdownSafe(markdown) {
+export function renderMarkdownSafe(markdown: unknown): string {
   if (!markdown) return '';
   const lines = String(markdown).replace(/\r\n/g, '\n').split('\n');
-  const out = [];
+  const out: string[] = [];
   let inList = false;
 
-  const closeList = () => {
+  const closeList = (): void => {
     if (inList) {
       out.push('</ul>');
       inList = false;

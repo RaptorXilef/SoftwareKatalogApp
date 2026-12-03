@@ -1,7 +1,7 @@
 import { summarizeUpdateExecutionOptions } from '../../shared/catalog-filter-logic.ts';
-import { evaluateItemPolicy } from '../state.js';
-import { t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+import { evaluateItemPolicy } from '../state.ts';
+import { t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 import { openNestedDialog } from './archive-target-modal.js';
 
 /**

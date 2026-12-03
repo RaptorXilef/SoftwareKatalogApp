@@ -1,9 +1,9 @@
 import { clampKeepVersions, DEFAULT_KEEP_VERSIONS, formatBytes } from '../../shared/archive-cleaner-logic.ts';
-import { showToast } from '../components/toast.js';
-import { state } from '../state.js';
-import { closestButton, qsaInputs, qsInput } from '../utils/dom.js';
-import { getI18nLocale, t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+import { showToast } from '../components/toast.ts';
+import { state } from '../state.ts';
+import { closestButton, qsaInputs, qsInput } from '../utils/dom.ts';
+import { getI18nLocale, t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 import { openNestedDialog } from './archive-target-modal.js';
 import { closeModal, resetModalContent, triggerCatalogReload } from './index.js';
 

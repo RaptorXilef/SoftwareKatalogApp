@@ -6,11 +6,11 @@ import { buildRemotePackageItem, canDownloadOnline } from '../../shared/unified-
 import { compareVersions, extractVersion } from '../../shared/version.ts';
 import { getCachedIconForPackage, queueItemsForIconResolution } from '../components/cards.js';
 import { openLightbox } from '../components/lightbox.js';
-import { showToast } from '../components/toast.js';
-import { evaluateItemPolicy, getBaseName, getItemById, getItemStatus, isItemNew, state } from '../state.js';
-import { getI18nLocale, getLocalizedPolicyError, getLocalizedProviderBadge, t } from '../utils/i18n.js';
-import { renderMarkdownSafe } from '../utils/markdown.js';
-import { escapeHTML, sanitizeRichHtml, toMediaUrl } from '../utils/sanitize.js';
+import { showToast } from '../components/toast.ts';
+import { evaluateItemPolicy, getBaseName, getItemById, getItemStatus, isItemNew, state } from '../state.ts';
+import { getI18nLocale, getLocalizedPolicyError, getLocalizedProviderBadge, t } from '../utils/i18n.ts';
+import { renderMarkdownSafe } from '../utils/markdown.ts';
+import { escapeHTML, sanitizeRichHtml, toMediaUrl } from '../utils/sanitize.ts';
 import { executeArchiveLink, resolveArchiveSaveTarget, savePackageToArchive } from './archive-target-modal.js';
 import { closeModal, openEditModal, resetModalContent, triggerCatalogReload } from './index.js';
 import { ensureAdminAuthenticated } from './login-modal.js';

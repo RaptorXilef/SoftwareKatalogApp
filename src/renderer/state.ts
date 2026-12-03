@@ -1,8 +1,38 @@
-import { normalizeCatalogFilterMode } from '../shared/catalog-filter-logic.ts';
-import { createDefaultAccessPolicy, evaluatePackagePolicy, normalizeAccessPolicy } from '../shared/policy-logic.ts';
-import { filterUsableProviders, isProviderUsableInUi } from '../shared/provider-lifecycle-logic.ts';
+import type { Bundle, BundleItem } from '../shared/bundles-logic.ts';
+import { type CatalogFilterMode, normalizeCatalogFilterMode } from '../shared/catalog-filter-logic.ts';
+import type { DevBundle } from '../shared/dev-bundles-logic.ts';
+import type { IgnoreEntry } from '../shared/ignore-logic.ts';
+import type {
+  AppConfig,
+  AuthPolicyPathSource,
+  AuthStatus,
+  CatalogItem,
+  DevProjectListEntry,
+  DevScanDependencyEntry,
+  DevScanResult,
+  InstalledApp,
+  InstalledScanProgress,
+  MainTabId,
+  ProviderInfo,
+  ProviderSearchResult,
+} from '../shared/ipc-contract.ts';
+import {
+  type AccessPolicy,
+  createDefaultAccessPolicy,
+  evaluatePackagePolicy,
+  normalizeAccessPolicy,
+  type PolicyAction,
+  type PolicyEvaluationResult,
+  type PolicyPackageSubject,
+} from '../shared/policy-logic.ts';
+import {
+  type FilterUsableProvidersOptions,
+  filterUsableProviders,
+  isProviderUsableInUi,
+} from '../shared/provider-lifecycle-logic.ts';
 import {
   buildUnifiedPackages,
+  type CatalogViewMode,
   computeTabCounts,
   DEFAULT_UPDATE_SCOPE,
   getBaseName,
@@ -10,15 +40,276 @@ import {
   normalizeCatalogViewMode,
   normalizeDefaultSortModes,
   normalizeUpdateScope,
+  type PackageStatus,
+  type PackageStatusInput,
+  type TabCounts,
+  type UnifiedPackage,
+  type UpdateScope,
 } from '../shared/unified-packages.ts';
-import { t } from './utils/i18n.js';
+import { t } from './utils/i18n.ts';
 
 export { getBaseName };
 
-let providersInitialized = false;
-const knownUsableSearchProviders = new Set();
+type CatalogTabId = 'updates' | 'installed' | 'archive';
+type OriginFilterTabId = 'updates' | 'installed';
 
-export const state = {
+interface OriginFilters {
+  updates: string;
+  installed: string;
+}
+
+interface SortModesByTab {
+  updates: string;
+  installed: string;
+  archive: string;
+}
+
+interface CatalogFilterModes {
+  updates: CatalogFilterMode;
+  installed: CatalogFilterMode;
+  archive: CatalogFilterMode;
+}
+
+interface CatalogActiveTags {
+  updates: string | null;
+  installed: string | null;
+  archive: string | null;
+}
+
+interface DiscoverProviderResultBucket {
+  providerId?: string;
+  providerName?: string;
+  success?: boolean;
+  error?: string | null;
+  hint?: string;
+  results?: ProviderSearchResult[];
+}
+
+interface ScanFailedProvider {
+  id: string;
+  name?: string;
+  error?: string;
+}
+
+interface AvailableAppUpdate {
+  latestVersion: string;
+  currentVersion: string;
+  releaseUrl: string;
+  updateAssetUrl: string | null;
+  installKind: string;
+  isPortable: boolean;
+}
+
+interface DevGraphTransform {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+interface DevWorkspaceState {
+  activeSubTab: string;
+  managerFilter: string;
+  updatesQuery: string;
+  selectedUpdateKeys: Set<string>;
+  selectedUpdateTierByKey: Record<string, string>;
+  installedScopeFilter: string;
+  installedQuery: string;
+  depsDirectFilter: string;
+  depsQuery: string;
+  depsRenderLimit: number;
+  depsViewMode: string;
+  depsTreeExpanded: Set<string>;
+  depsTreeExpandAll: boolean;
+  depsHighlightPkg: string;
+  depsGraphFocusKey: string;
+  depsGraphSelectedId: string;
+  depsGraphTransform: DevGraphTransform;
+  bundlesShowAllManagers: boolean;
+  bundlesQuery: string;
+  discoverManager: string;
+  discoverQuery: string;
+  discoverIsDev: boolean;
+  discoverResults: Record<string, unknown>[];
+  discoverLoading: boolean;
+  discoverHasSearched: boolean;
+  discoverError: string;
+}
+
+interface DevProjectScanState extends DevScanResult {
+  updates: unknown[];
+  hasCheckedUpdates: boolean;
+  managers?: string[];
+  dependencies?: DevScanDependencyEntry[];
+  warnings?: string[];
+}
+
+interface RendererAdminSessionState {
+  mode: string;
+  isProcessElevated: boolean;
+  isSessionActive: boolean;
+  canUseAdmin: boolean;
+  workerPid: number | null;
+  startedAt: number | null;
+  supported: boolean;
+}
+
+export interface RendererAuthStatusState {
+  enabled: boolean;
+  isAuthenticated: boolean;
+  username: string;
+  authenticatedUser: string;
+  sessionTimeoutMinutes: number;
+  lastActivityAt: number | null;
+  policyPath: string;
+  configuredPolicyPath: string;
+  defaultPolicyPath: string;
+  pathSource: AuthPolicyPathSource;
+  isHklmLocked: boolean;
+  hklmPolicyPath: string;
+  isReadOnlyPolicy: boolean;
+  policyExists: boolean;
+  integrityValid: boolean;
+  integrityWarning: string;
+  integrityChecksum: string;
+  platformSupportedForHklm: boolean;
+  accessPolicy: AccessPolicy;
+}
+
+export interface RendererTabCounts extends TabCounts {
+  dev: number;
+}
+
+export interface BundlePolicyEntryInput {
+  source?: string | null;
+  refId?: string | null;
+  packageId?: string | null;
+  key?: string | null;
+  name?: string | null;
+  installMode?: string | null;
+  adwareProtected?: boolean | null;
+  matchedPackage?: UnifiedPackage | null;
+}
+
+export interface BundlePolicyPackage {
+  id: string;
+  archiveItemId: string | null;
+  inArchive: boolean;
+  source: string;
+  packageManager: string;
+  packageId: string;
+  wingetId: string;
+  name: string;
+  installMode: string;
+  adwareProtected: boolean;
+}
+
+export interface SetDevScanResultOptions {
+  checkedUpdates?: boolean;
+}
+
+export interface RefreshProvidersOptions {
+  checkAvailability?: boolean;
+}
+
+export interface RendererState {
+  appVersion: string;
+  catalog: CatalogItem[];
+  installedApps: InstalledApp[];
+  packages: UnifiedPackage[];
+  bundles: Bundle[];
+  ignoredUpdates: IgnoreEntry[];
+  providers: ProviderInfo[];
+  settings: AppConfig;
+  favorites: string[];
+  availableHiddenCats: string[];
+  activeTab: MainTabId;
+  updateScope: UpdateScope;
+  originFilters: OriginFilters;
+  sortModes: SortModesByTab;
+  filterModes: CatalogFilterModes;
+  activeTags: CatalogActiveTags;
+  searchQuery: string;
+  bundleSearchQuery: string;
+  bundleProviderFilter: string;
+  discoverQuery: string;
+  discoverSelectedProviders: string[];
+  discoverResults: ProviderSearchResult[];
+  discoverByProvider: Record<string, DiscoverProviderResultBucket>;
+  discoverHasSearched: boolean;
+  discoverLoading: boolean;
+  isCheckingProviders: boolean;
+  isScanningInstalled: boolean;
+  hasScannedInstalled: boolean;
+  installedScanProgress: InstalledScanProgress | null;
+  lastScanFailedProviders: ScanFailedProvider[];
+  pcIconCache: Map<string, string | null>;
+  pcIconTried: Set<string>;
+  currentModalId: string | null;
+  currentModalKind: string | null;
+  isEditModalOpen: boolean;
+  hasCheckedAppUpdate: boolean;
+  availableAppUpdateVersion: string | null;
+  availableAppUpdate: AvailableAppUpdate | null;
+  dismissedAppUpdateVersion: string | null;
+  selectedUpdateIds: Set<string>;
+  selectedInstalledIds: Set<string>;
+  selectedArchiveIds: Set<string>;
+  isBatchActionRunning: boolean;
+  isBundleInstallRunning: boolean;
+  bundlesIpcUnavailable: boolean;
+  devProjects: DevProjectListEntry[];
+  devProjectsIpcUnavailable: boolean;
+  devBundles: DevBundle[];
+  devBundlesIpcUnavailable: boolean;
+  isDevBundleInstallRunning: boolean;
+  devSelectedProjectId: string | null;
+  devProjectSearchQuery: string;
+  devScanByProjectId: Record<string, DevProjectScanState>;
+  devScanningProjectIds: Set<string>;
+  devScanningAll: boolean;
+  devBusyActionKeys: Set<string>;
+  devWorkspace: DevWorkspaceState;
+  adminSession: RendererAdminSessionState;
+  adminSessionBusy: boolean;
+  authStatus: RendererAuthStatusState;
+}
+
+let providersInitialized = false;
+const knownUsableSearchProviders = new Set<string>();
+
+function createInitialDevWorkspace(): DevWorkspaceState {
+  return {
+    activeSubTab: 'updates',
+    managerFilter: 'all',
+    updatesQuery: '',
+    selectedUpdateKeys: new Set<string>(),
+    selectedUpdateTierByKey: {},
+    installedScopeFilter: 'all',
+    installedQuery: '',
+    depsDirectFilter: 'all',
+    depsQuery: '',
+    depsRenderLimit: 150,
+    depsViewMode: 'list',
+    depsTreeExpanded: new Set<string>(),
+    depsTreeExpandAll: false,
+    depsHighlightPkg: '',
+    depsGraphFocusKey: '',
+    depsGraphSelectedId: '',
+    depsGraphTransform: { x: 0, y: 0, scale: 1 },
+    bundlesShowAllManagers: false,
+    bundlesQuery: '',
+    discoverManager: '',
+    discoverQuery: '',
+    discoverIsDev: false,
+    discoverResults: [],
+    discoverLoading: false,
+    discoverHasSearched: false,
+    discoverError: '',
+  };
+}
+
+export const state: RendererState = {
+  appVersion: '',
   catalog: [],
   installedApps: [],
   packages: [],
@@ -63,8 +354,8 @@ export const state = {
   hasScannedInstalled: false,
   installedScanProgress: null,
   lastScanFailedProviders: [],
-  pcIconCache: new Map(),
-  pcIconTried: new Set(),
+  pcIconCache: new Map<string, string | null>(),
+  pcIconTried: new Set<string>(),
   currentModalId: null,
   currentModalKind: null,
   isEditModalOpen: false,
@@ -72,9 +363,9 @@ export const state = {
   availableAppUpdateVersion: null,
   availableAppUpdate: null,
   dismissedAppUpdateVersion: null,
-  selectedUpdateIds: new Set(),
-  selectedInstalledIds: new Set(),
-  selectedArchiveIds: new Set(),
+  selectedUpdateIds: new Set<string>(),
+  selectedInstalledIds: new Set<string>(),
+  selectedArchiveIds: new Set<string>(),
   isBatchActionRunning: false,
   isBundleInstallRunning: false,
   bundlesIpcUnavailable: false,
@@ -86,37 +377,10 @@ export const state = {
   devSelectedProjectId: null,
   devProjectSearchQuery: '',
   devScanByProjectId: {},
-  devScanningProjectIds: new Set(),
+  devScanningProjectIds: new Set<string>(),
   devScanningAll: false,
-  devBusyActionKeys: new Set(),
-  devWorkspace: {
-    activeSubTab: 'updates',
-    managerFilter: 'all',
-    updatesQuery: '',
-    selectedUpdateKeys: new Set(),
-    selectedUpdateTierByKey: {},
-    installedScopeFilter: 'all',
-    installedQuery: '',
-    depsDirectFilter: 'all',
-    depsQuery: '',
-    depsRenderLimit: 150,
-    depsViewMode: 'list',
-    depsTreeExpanded: new Set(),
-    depsTreeExpandAll: false,
-    depsHighlightPkg: '',
-    depsGraphFocusKey: '',
-    depsGraphSelectedId: '',
-    depsGraphTransform: { x: 0, y: 0, scale: 1 },
-    bundlesShowAllManagers: false,
-    bundlesQuery: '',
-    discoverManager: '',
-    discoverQuery: '',
-    discoverIsDev: false,
-    discoverResults: [],
-    discoverLoading: false,
-    discoverHasSearched: false,
-    discoverError: '',
-  },
+  devBusyActionKeys: new Set<string>(),
+  devWorkspace: createInitialDevWorkspace(),
   adminSession: {
     mode: 'off',
     isProcessElevated: false,
@@ -150,7 +414,23 @@ export const state = {
   },
 };
 
-function rebuildUnifiedPackages() {
+function isCatalogTab(tab: string): tab is CatalogTabId {
+  return tab === 'updates' || tab === 'installed' || tab === 'archive';
+}
+
+function isOriginFilterTab(tab: string): tab is OriginFilterTabId {
+  return tab === 'updates' || tab === 'installed';
+}
+
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message?: unknown }).message || '');
+  }
+  return String(err || '');
+}
+
+function rebuildUnifiedPackages(): void {
   state.packages = buildUnifiedPackages({
     catalogItems: state.catalog,
     installedApps: state.installedApps,
@@ -163,26 +443,28 @@ function rebuildUnifiedPackages() {
   });
 }
 
-export function getItemById(id) {
+export function getItemById(id: string | null | undefined): UnifiedPackage | CatalogItem | null {
+  if (!id) return null;
   return state.packages.find((i) => i.id === id) || state.catalog.find((i) => i.id === id) || null;
 }
 
-export function getCatalogItemById(id) {
+export function getCatalogItemById(id: string | null | undefined): CatalogItem | null {
+  if (!id) return null;
   return state.catalog.find((i) => i.id === id) || null;
 }
 
 /**
- * Ermittelt Status & Versionen für Karte und Detailansicht.
- * Priorität: webupdate (Lila) > update / Archiv-Update (Orange) > newer / PC neuer (Blau) > installed (Grün) > none
+ * Ermittelt Status & Versionen fuer Karte und Detailansicht.
+ * Prioritaet: webupdate (Lila) > update / Archiv-Update (Orange) > newer / PC neuer (Blau) > installed (Gruen) > none
  */
-export function getItemStatus(item) {
-  return getPackageStatus(item, {
+export function getItemStatus(item: PackageStatusInput | null | undefined): PackageStatus<IgnoreEntry> {
+  return getPackageStatus(item || {}, {
     versionCompareDepth: state.settings.versionCompareDepth ?? 3,
     ignoredUpdates: state.ignoredUpdates,
   });
 }
 
-export function isProviderUsable(providerId) {
+export function isProviderUsable(providerId: string | null | undefined): boolean {
   if (!providerId) return true;
   if (!Array.isArray(state.providers) || state.providers.length === 0) return true;
   const cleanId = String(providerId).trim().toLowerCase();
@@ -191,11 +473,14 @@ export function isProviderUsable(providerId) {
   return isProviderUsableInUi(provider);
 }
 
-export function getUsableProviders({ capability = null, excludeIds = [] } = {}) {
+export function getUsableProviders({
+  capability = null,
+  excludeIds = [],
+}: FilterUsableProvidersOptions = {}): ProviderInfo[] {
   return filterUsableProviders(state.providers, { capability, excludeIds });
 }
 
-function getVisibleTabPackages() {
+function getVisibleTabPackages(): UnifiedPackage[] {
   return state.packages.filter((item) => {
     if (item.inArchive) return true;
     if (item.origin === 'pc' && item.pcSource !== 'registry' && item.packageManager) {
@@ -205,30 +490,35 @@ function getVisibleTabPackages() {
   });
 }
 
-function isAdminAuthenticated() {
+function isAdminAuthenticated(): boolean {
   return Boolean(state.authStatus?.enabled && state.authStatus?.isAuthenticated);
 }
 
-function getAccessPolicy() {
+function getAccessPolicy(): AccessPolicy {
   return state.authStatus?.accessPolicy || createDefaultAccessPolicy();
 }
 
-/**
- * @param {Record<string, any> | null | undefined} item
- * @param {'update' | 'install' | 'view'} [action]
- */
-export function evaluateItemPolicy(item, action = 'view') {
+export function evaluateItemPolicy(
+  item: PolicyPackageSubject | null | undefined,
+  action: PolicyAction = 'view'
+): PolicyEvaluationResult {
   return evaluatePackagePolicy(item, action, getAccessPolicy(), isAdminAuthenticated(), { t });
 }
 
-export function isItemVisibleForTab(item, tab = state.activeTab) {
+export function isItemVisibleForTab(
+  item: PolicyPackageSubject | null | undefined,
+  tab: string = state.activeTab
+): boolean {
   if (!item) return false;
   if (tab === 'updates') return evaluateItemPolicy(item, 'update').visible;
   if (tab === 'discover') return evaluateItemPolicy(item, 'install').visible;
   return evaluateItemPolicy(item, 'view').visible;
 }
 
-export function buildBundleItemPolicyPkg(entry, matchedPkg = null) {
+export function buildBundleItemPolicyPkg(
+  entry: BundlePolicyEntryInput | null | undefined,
+  matchedPkg: UnifiedPackage | null = null
+): BundlePolicyPackage {
   const src = String(entry?.source || 'archive')
     .trim()
     .toLowerCase();
@@ -247,7 +537,7 @@ export function buildBundleItemPolicyPkg(entry, matchedPkg = null) {
   };
 }
 
-function findMatchedPackageForBundlePolicy(entry) {
+function findMatchedPackageForBundlePolicy(entry: BundlePolicyEntryInput | null | undefined): UnifiedPackage | null {
   const refId = String(entry?.refId || '').trim();
   const pkgIdLower = String(entry?.packageId || '')
     .trim()
@@ -287,7 +577,7 @@ function findMatchedPackageForBundlePolicy(entry) {
   );
 }
 
-export function getVisibleBundleItems(bundle) {
+export function getVisibleBundleItems(bundle: Pick<Bundle, 'items'> | null | undefined): BundleItem[] {
   const rawItems = Array.isArray(bundle?.items) ? bundle.items : [];
   return rawItems.filter((entry) => {
     const matched = findMatchedPackageForBundlePolicy(entry);
@@ -295,7 +585,7 @@ export function getVisibleBundleItems(bundle) {
   });
 }
 
-export function getVisibleBundles() {
+export function getVisibleBundles(): Bundle[] {
   return (state.bundles || []).filter((b) => {
     const items = Array.isArray(b?.items) ? b.items : [];
     if (items.length === 0) return true;
@@ -303,7 +593,7 @@ export function getVisibleBundles() {
   });
 }
 
-export function getTabCounts() {
+export function getTabCounts(): RendererTabCounts {
   return {
     ...computeTabCounts(getVisibleTabPackages(), {
       visibleHiddenCats: state.settings.visibleHiddenCats || [],
@@ -319,28 +609,26 @@ export function getTabCounts() {
   };
 }
 
-export function getUpdateScope() {
+export function getUpdateScope(): UpdateScope {
   return normalizeUpdateScope(state.updateScope);
 }
 
-export function setUpdateScope(scope) {
+export function setUpdateScope(scope: unknown): void {
   state.updateScope = normalizeUpdateScope(scope);
 }
 
-export function isDevTabEnabled() {
+export function isDevTabEnabled(): boolean {
   return state.settings.showDevTab !== false;
 }
 
-export function getCatalogViewMode() {
+export function getCatalogViewMode(): CatalogViewMode {
   return normalizeCatalogViewMode(state.settings?.catalogViewMode);
 }
 
 /**
  * Schaltet den Ansichtsmodus ('cards' | 'table') um und speichert ihn dauerhaft.
- * @param {unknown} mode
- * @returns {Promise<'cards' | 'table'>}
  */
-export async function setCatalogViewMode(mode) {
+export async function setCatalogViewMode(mode: unknown): Promise<CatalogViewMode> {
   const cleanMode = normalizeCatalogViewMode(mode);
   state.settings = {
     ...(state.settings || {}),
@@ -360,21 +648,19 @@ export async function setCatalogViewMode(mode) {
 
 /**
  * Liefert das Auswahl-Set fuer den jeweiligen Katalog-Tab ('updates' | 'installed' | 'archive').
- * @param {string} [tab]
- * @returns {Set<string>}
  */
-export function getSelectedIdsForTab(tab = state.activeTab) {
+export function getSelectedIdsForTab(tab: string = state.activeTab): Set<string> {
   if (tab === 'installed') return state.selectedInstalledIds;
   if (tab === 'archive') return state.selectedArchiveIds;
   return state.selectedUpdateIds;
 }
 
-export function getSelectedDevProject() {
+export function getSelectedDevProject(): DevProjectListEntry | null {
   if (!state.devSelectedProjectId) return null;
   return state.devProjects.find((p) => p.id === state.devSelectedProjectId) || null;
 }
 
-export function getTotalDevPendingUpdates() {
+export function getTotalDevPendingUpdates(): number {
   let total = 0;
   for (const proj of state.devProjects || []) {
     const scan = state.devScanByProjectId?.[proj.id];
@@ -385,12 +671,20 @@ export function getTotalDevPendingUpdates() {
   return total;
 }
 
-export function setDevScanResult(projectId, scanRes, { checkedUpdates = true } = {}) {
+export function setDevScanResult(
+  projectId: string | null | undefined,
+  scanRes: DevScanResult | null | undefined,
+  { checkedUpdates = true }: SetDevScanResultOptions = {}
+): void {
   const cleanId = String(projectId || '').trim();
   if (!cleanId || !scanRes || typeof scanRes !== 'object') return;
   const prev = state.devScanByProjectId[cleanId];
   const preservedUpdates =
-    !checkedUpdates && Array.isArray(prev?.updates) && prev.hasCheckedUpdates ? prev.updates : scanRes.updates || [];
+    !checkedUpdates && Array.isArray(prev?.updates) && prev.hasCheckedUpdates
+      ? prev.updates
+      : Array.isArray(scanRes.updates)
+        ? scanRes.updates
+        : [];
 
   state.devScanByProjectId[cleanId] = {
     ...scanRes,
@@ -401,95 +695,72 @@ export function setDevScanResult(projectId, scanRes, { checkedUpdates = true } =
   if (scanRes.project && typeof scanRes.project === 'object') {
     const idx = state.devProjects.findIndex((p) => p.id === cleanId);
     if (idx !== -1) {
-      state.devProjects[idx] = { ...state.devProjects[idx], ...scanRes.project };
+      state.devProjects[idx] = { ...state.devProjects[idx], ...(scanRes.project as Partial<DevProjectListEntry>) };
     }
   }
 }
 
-export function resetDevWorkspaceForProject(projectId) {
+export function resetDevWorkspaceForProject(projectId: string | null | undefined): void {
   state.devSelectedProjectId = projectId || null;
-  state.devWorkspace = {
-    activeSubTab: 'updates',
-    managerFilter: 'all',
-    updatesQuery: '',
-    selectedUpdateKeys: new Set(),
-    selectedUpdateTierByKey: {},
-    installedScopeFilter: 'all',
-    installedQuery: '',
-    depsDirectFilter: 'all',
-    depsQuery: '',
-    depsRenderLimit: 150,
-    depsViewMode: 'list',
-    depsTreeExpanded: new Set(),
-    depsTreeExpandAll: false,
-    depsHighlightPkg: '',
-    depsGraphFocusKey: '',
-    depsGraphSelectedId: '',
-    depsGraphTransform: { x: 0, y: 0, scale: 1 },
-    bundlesShowAllManagers: false,
-    bundlesQuery: '',
-    discoverManager: '',
-    discoverQuery: '',
-    discoverIsDev: false,
-    discoverResults: [],
-    discoverLoading: false,
-    discoverHasSearched: false,
-    discoverError: '',
-  };
+  state.devWorkspace = createInitialDevWorkspace();
 }
 
-export function getActiveSortMode() {
-  return state.sortModes[state.activeTab] || 'az';
+export function getActiveSortMode(): string {
+  return isCatalogTab(state.activeTab) ? state.sortModes[state.activeTab] || 'az' : 'az';
 }
 
-export function setActiveSortMode(mode) {
-  if (state.activeTab in state.sortModes) {
+export function setActiveSortMode(mode: string): void {
+  if (isCatalogTab(state.activeTab)) {
     state.sortModes[state.activeTab] = mode;
   }
 }
 
-export function applyDefaultSortModesFromSettings(settings) {
+export function applyDefaultSortModesFromSettings(settings: AppConfig | null | undefined): void {
   state.sortModes = normalizeDefaultSortModes(settings?.defaultSortModes);
 }
 
-export function getActiveOriginFilter() {
-  return state.originFilters[state.activeTab] || 'all';
+export function getActiveOriginFilter(): string {
+  return isOriginFilterTab(state.activeTab) ? state.originFilters[state.activeTab] || 'all' : 'all';
 }
 
-export function setActiveOriginFilter(filter) {
-  if (state.activeTab in state.originFilters) {
+export function setActiveOriginFilter(filter: string): void {
+  if (isOriginFilterTab(state.activeTab)) {
     state.originFilters[state.activeTab] = filter;
   }
 }
 
-export function getActiveFilterMode(tab = state.activeTab) {
-  return normalizeCatalogFilterMode(tab, state.filterModes[tab] || 'all');
+export function getActiveFilterMode(tab: string = state.activeTab): CatalogFilterMode {
+  const current = isCatalogTab(tab) ? state.filterModes[tab] : 'all';
+  return normalizeCatalogFilterMode(tab, current || 'all');
 }
 
-export function setActiveFilterMode(mode, tab = state.activeTab) {
-  if (tab in state.filterModes) {
+export function setActiveFilterMode(mode: unknown, tab: string = state.activeTab): void {
+  if (isCatalogTab(tab)) {
     state.filterModes[tab] = normalizeCatalogFilterMode(tab, mode);
   }
 }
 
-export function getActiveTag(tab = state.activeTab) {
-  return state.activeTags[tab] || null;
+export function getActiveTag(tab: string = state.activeTab): string | null {
+  return isCatalogTab(tab) ? state.activeTags[tab] || null : null;
 }
 
-export function setActiveTag(tag, tab = state.activeTab) {
-  if (tab in state.activeTags) {
+export function setActiveTag(tag: string | null | undefined, tab: string = state.activeTab): void {
+  if (isCatalogTab(tab)) {
     state.activeTags[tab] = tag || null;
   }
 }
 
-export function isItemNew(item) {
+export function isItemNew(
+  item: { updatedAt?: number | string | null; addedAt?: number | string | null } | null | undefined
+): boolean {
   const days = state.settings.newBadgeDays ?? 14;
-  if (days <= 0) return false;
-  const ts = item.updatedAt || item.addedAt || 0;
+  if (days <= 0 || !item) return false;
+  const rawTs = item.updatedAt || item.addedAt || 0;
+  const ts = typeof rawTs === 'number' ? rawTs : Number(rawTs) || 0;
   return ts > 0 && Date.now() - ts < days * 24 * 60 * 60 * 1000;
 }
 
-export async function refreshCatalogData() {
+export async function refreshCatalogData(): Promise<void> {
   const [catalogData, settingsData] = await Promise.all([
     window.electronAPI.loadCatalog(),
     window.electronAPI.getSettings(),
@@ -499,23 +770,23 @@ export async function refreshCatalogData() {
   state.favorites = Array.isArray(state.settings.favorites) ? [...state.settings.favorites] : [];
 
   state.catalog = (catalogData || []).map((item) => {
-    const tags = [];
+    const tags: string[] = [];
     if (item.mainCategory) tags.push(item.mainCategory);
     if (item.subCategories?.length) tags.push(...item.subCategories);
     return { ...item, tags };
   });
 
-  state.availableHiddenCats = [...new Set(state.catalog.map((i) => i.hiddenCategory).filter(Boolean))];
+  state.availableHiddenCats = [
+    ...new Set(state.catalog.map((i) => i.hiddenCategory).filter((cat): cat is string => Boolean(cat))),
+  ];
   rebuildUnifiedPackages();
 }
 
-export async function refreshProviders({ checkAvailability = false } = {}) {
-  let res;
-  if (checkAvailability && typeof window.electronAPI?.checkAllProvidersAvailability === 'function') {
-    res = await window.electronAPI.checkAllProvidersAvailability();
-  } else {
-    res = await window.electronAPI.listProviders();
-  }
+export async function refreshProviders({ checkAvailability = false }: RefreshProvidersOptions = {}): Promise<void> {
+  const res =
+    checkAvailability && typeof window.electronAPI?.checkAllProvidersAvailability === 'function'
+      ? await window.electronAPI.checkAllProvidersAvailability()
+      : await window.electronAPI.listProviders();
 
   state.providers = Array.isArray(res?.providers) ? res.providers : [];
   const searchableUsable = filterUsableProviders(state.providers, { capability: 'search' }).map((p) => p.id);
@@ -547,7 +818,7 @@ export async function refreshProviders({ checkAvailability = false } = {}) {
     });
   }
   if (state.discoverByProvider && typeof state.discoverByProvider === 'object') {
-    const nextByProvider = {};
+    const nextByProvider: Record<string, DiscoverProviderResultBucket> = {};
     for (const [id, entry] of Object.entries(state.discoverByProvider)) {
       if (usableSet.has(id.toLowerCase())) {
         nextByProvider[id] = entry;
@@ -557,15 +828,15 @@ export async function refreshProviders({ checkAvailability = false } = {}) {
   }
 }
 
-export function setInstalledApps(programs) {
-  state.installedApps = Array.isArray(programs) ? programs : [];
+export function setInstalledApps(programs: readonly InstalledApp[] | null | undefined): void {
+  state.installedApps = Array.isArray(programs) ? [...programs] : [];
   state.hasScannedInstalled = true;
   state.isScanningInstalled = false;
   state.pcIconTried.clear();
   rebuildUnifiedPackages();
 }
 
-export async function toggleFavorite(id) {
+export async function toggleFavorite(id: string): Promise<void> {
   const idx = state.favorites.indexOf(id);
   if (idx > -1) state.favorites.splice(idx, 1);
   else state.favorites.push(id);
@@ -577,24 +848,53 @@ export async function toggleFavorite(id) {
   }
 }
 
-export function applyAuthStatus(status) {
+export function applyAuthStatus(
+  status: AuthStatus | Partial<RendererAuthStatusState> | null | undefined
+): RendererAuthStatusState {
   if (!status || typeof status !== 'object') return state.authStatus;
+  const nextPathSource: AuthPolicyPathSource =
+    status.pathSource === 'hklm' || status.pathSource === 'config' || status.pathSource === 'default'
+      ? status.pathSource
+      : state.authStatus.pathSource;
   state.authStatus = {
     ...state.authStatus,
-    ...status,
     enabled: Boolean(status.enabled),
     isAuthenticated: Boolean(status.isAuthenticated),
+    username: typeof status.username === 'string' ? status.username : state.authStatus.username,
+    authenticatedUser:
+      typeof status.authenticatedUser === 'string' ? status.authenticatedUser : state.authStatus.authenticatedUser,
+    sessionTimeoutMinutes:
+      typeof status.sessionTimeoutMinutes === 'number'
+        ? status.sessionTimeoutMinutes
+        : state.authStatus.sessionTimeoutMinutes,
+    lastActivityAt:
+      typeof status.lastActivityAt === 'number' || status.lastActivityAt === null
+        ? status.lastActivityAt
+        : state.authStatus.lastActivityAt,
+    policyPath: typeof status.policyPath === 'string' ? status.policyPath : state.authStatus.policyPath,
+    configuredPolicyPath:
+      typeof status.configuredPolicyPath === 'string'
+        ? status.configuredPolicyPath
+        : state.authStatus.configuredPolicyPath,
+    defaultPolicyPath:
+      typeof status.defaultPolicyPath === 'string' ? status.defaultPolicyPath : state.authStatus.defaultPolicyPath,
+    pathSource: nextPathSource,
     isHklmLocked: Boolean(status.isHklmLocked),
+    hklmPolicyPath: typeof status.hklmPolicyPath === 'string' ? status.hklmPolicyPath : state.authStatus.hklmPolicyPath,
     isReadOnlyPolicy: Boolean(status.isReadOnlyPolicy),
     policyExists: Boolean(status.policyExists),
     integrityValid: status.integrityValid !== false,
+    integrityWarning:
+      typeof status.integrityWarning === 'string' ? status.integrityWarning : state.authStatus.integrityWarning,
+    integrityChecksum:
+      typeof status.integrityChecksum === 'string' ? status.integrityChecksum : state.authStatus.integrityChecksum,
     platformSupportedForHklm: status.platformSupportedForHklm !== false,
     accessPolicy: normalizeAccessPolicy(status.accessPolicy),
   };
   return state.authStatus;
 }
 
-export async function refreshAuthStatus() {
+export async function refreshAuthStatus(): Promise<RendererAuthStatusState> {
   if (typeof window.electronAPI?.getAuthStatus !== 'function') {
     return state.authStatus;
   }
@@ -606,11 +906,11 @@ export async function refreshAuthStatus() {
   }
 }
 
-export async function refreshBundles() {
+export async function refreshBundles(): Promise<void> {
   if (typeof window.electronAPI?.loadBundles !== 'function') {
     state.bundlesIpcUnavailable = true;
     state.bundles = [];
-    console.warn('Bündel-API nicht verfügbar - bitte Electron-App bzw. Dev-Server einmal neu starten.');
+    console.warn('Buendel-API nicht verfuegbar - bitte Electron-App bzw. Dev-Server einmal neu starten.');
     return;
   }
 
@@ -619,22 +919,22 @@ export async function refreshBundles() {
       const res = await window.electronAPI.loadBundles();
       state.bundlesIpcUnavailable = false;
       if (res?.success === false && res.error) {
-        console.error('Fehler beim Laden der Bündel:', res.error);
+        console.error('Fehler beim Laden der Buendel:', res.error);
       }
       state.bundles = Array.isArray(res?.bundles) ? res.bundles : [];
       return;
-    } catch (err) {
-      const msg = String(err?.message || err || '');
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err);
       if (/No handler registered/i.test(msg)) {
         if (attempt === 0) {
           await new Promise((resolve) => setTimeout(resolve, 250));
           continue;
         }
         state.bundlesIpcUnavailable = true;
-        console.warn('Bündel-IPC-Handler noch nicht geladen - bitte Electron-App / npm run dev einmal neu starten.');
+        console.warn('Buendel-IPC-Handler noch nicht geladen - bitte Electron-App / npm run dev einmal neu starten.');
       } else {
         state.bundlesIpcUnavailable = false;
-        console.error('Fehler beim Laden der Bündel:', err);
+        console.error('Fehler beim Laden der Buendel:', err);
       }
       state.bundles = [];
       return;
@@ -642,7 +942,7 @@ export async function refreshBundles() {
   }
 }
 
-export async function refreshIgnoredUpdates() {
+export async function refreshIgnoredUpdates(): Promise<void> {
   if (typeof window.electronAPI?.loadIgnoredUpdates !== 'function') {
     state.ignoredUpdates = [];
     return;
@@ -653,13 +953,13 @@ export async function refreshIgnoredUpdates() {
       console.error('Fehler beim Laden der Ignorierliste:', res.error);
     }
     state.ignoredUpdates = Array.isArray(res?.entries) ? res.entries : [];
-  } catch (err) {
+  } catch (err: unknown) {
     console.error('Fehler beim Laden der Ignorierliste:', err);
     state.ignoredUpdates = [];
   }
 }
 
-export async function refreshDevProjects() {
+export async function refreshDevProjects(): Promise<void> {
   if (typeof window.electronAPI?.listDevProjects !== 'function') {
     state.devProjectsIpcUnavailable = true;
     state.devProjects = [];
@@ -684,8 +984,8 @@ export async function refreshDevProjects() {
         state.devSelectedProjectId = null;
       }
       return;
-    } catch (err) {
-      const msg = String(err?.message || err || '');
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err);
       if (/No handler registered/i.test(msg)) {
         if (attempt === 0) {
           await new Promise((resolve) => setTimeout(resolve, 250));
@@ -702,7 +1002,7 @@ export async function refreshDevProjects() {
   }
 }
 
-export async function refreshDevBundles() {
+export async function refreshDevBundles(): Promise<void> {
   if (typeof window.electronAPI?.loadDevBundles !== 'function') {
     state.devBundlesIpcUnavailable = true;
     state.devBundles = [];
@@ -714,12 +1014,12 @@ export async function refreshDevBundles() {
       const res = await window.electronAPI.loadDevBundles();
       state.devBundlesIpcUnavailable = false;
       if (res?.success === false && res.error) {
-        console.error('Fehler beim Laden der Dev-Bündel:', res.error);
+        console.error('Fehler beim Laden der Dev-Buendel:', res.error);
       }
       state.devBundles = Array.isArray(res?.bundles) ? res.bundles : [];
       return;
-    } catch (err) {
-      const msg = String(err?.message || err || '');
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err);
       if (/No handler registered/i.test(msg)) {
         if (attempt === 0) {
           await new Promise((resolve) => setTimeout(resolve, 250));
@@ -728,7 +1028,7 @@ export async function refreshDevBundles() {
         state.devBundlesIpcUnavailable = true;
       } else {
         state.devBundlesIpcUnavailable = false;
-        console.error('Fehler beim Laden der Dev-Bündel:', err);
+        console.error('Fehler beim Laden der Dev-Buendel:', err);
       }
       state.devBundles = [];
       return;

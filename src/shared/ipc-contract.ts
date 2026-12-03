@@ -14,7 +14,7 @@ import type { MultiProviderStrategy } from './provider-lifecycle-logic.ts';
 import type { CheckWebVersionsOptions, ScanLocalVersionsOptions, ScanMode } from './scan-orchestrator-logic.ts';
 import type { ScanProgressState } from './scan-progress-logic.ts';
 import type { SettingsSavePayload } from './settings-draft-logic.ts';
-import type { CatalogViewMode } from './unified-packages.ts';
+import type { CatalogViewMode, DefaultSortModes } from './unified-packages.ts';
 import type {
   CancelAllQueueResult,
   CancelQueueItemResult,
@@ -53,8 +53,13 @@ export interface CatalogItem {
   description?: string;
   mainCategory?: string;
   subCategories?: string[];
+  hiddenCategory?: string;
   tags?: string[];
+  formats?: string[];
   os?: string[];
+  softwareType?: string;
+  publisher?: string;
+  links?: Array<{ label: string; url: string }>;
   searchNames?: string[];
   installPaths?: string[];
   autoPaths?: string[];
@@ -71,10 +76,16 @@ export interface CatalogItem {
   rejectedBindings?: RejectedProviderBinding[];
   fileHashes?: Record<string, string>;
   keepAllVersions?: boolean;
+  installMode?: string;
+  innoInfFile?: string;
+  innoInfExists?: boolean;
+  adwareProtected?: boolean;
   isInstalled?: boolean;
   validInstallPath?: string | null;
   installedVersion?: string | null;
   archiveOffline?: boolean;
+  addedAt?: number;
+  updatedAt?: number;
   [key: string]: unknown;
 }
 
@@ -122,19 +133,37 @@ export interface ProviderInfo {
   [key: string]: unknown;
 }
 
+export interface LastKnownAppUpdateInfo {
+  latestVersion: string;
+  releaseUrl: string;
+  updateAssetUrl: string | null;
+  installKind: string;
+  isPortable: boolean;
+  checkedAt?: number;
+}
+
 export interface AppConfig {
   schemaVersion?: number;
   appFolder?: string;
   dataDir?: string;
   statePath?: string;
   archivePaths?: string[];
+  absArchivePaths?: string[];
   targetPath?: string;
+  absTargetPath?: string;
   jsonPath?: string;
   language?: string;
   theme?: string;
   catalogViewMode?: CatalogViewMode;
   startTab?: string;
   showDevTab?: boolean;
+  visibleHiddenCats?: string[];
+  newBadgeDays?: number;
+  defaultSortModes?: Partial<DefaultSortModes>;
+  archiveSaveMode?: string;
+  lastKnownAppUpdate?: LastKnownAppUpdateInfo | null;
+  updateInterval?: number;
+  lastUpdateCheck?: number;
   enabledProviders?: string[];
   providerPriority?: string[];
   multiProviderStrategy?: MultiProviderStrategy;
@@ -267,6 +296,7 @@ export interface InstalledSnapshotResult extends IpcResultBase {
 }
 
 export interface BatchDownloadResult extends IpcResultBase {
+  completed?: number;
   downloaded?: number;
   failed?: number;
   skipped?: number;
@@ -288,19 +318,63 @@ export interface AdminSessionStatus {
   [key: string]: unknown;
 }
 
+export type AuthPolicyPathSource = 'hklm' | 'config' | 'default';
+
 export interface AuthStatus {
   enabled?: boolean;
   isAdmin?: boolean;
   authenticated?: boolean;
+  isAuthenticated?: boolean;
+  username?: string;
+  authenticatedUser?: string;
+  sessionTimeoutMinutes?: number;
+  lastActivityAt?: number | null;
+  policyPath?: string;
+  configuredPolicyPath?: string;
+  defaultPolicyPath?: string;
+  pathSource?: AuthPolicyPathSource;
+  isHklmLocked?: boolean;
+  hklmPolicyPath?: string;
+  isReadOnlyPolicy?: boolean;
+  policyExists?: boolean;
+  integrityValid?: boolean;
+  integrityWarning?: string;
+  integrityChecksum?: string;
+  platformSupportedForHklm?: boolean;
   accessPolicy?: AccessPolicy | Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface DevProjectListEntry extends DevProjectRecord {
+  isAvailable?: boolean;
+}
+
+export interface DevScanDependencyEntry {
+  manager?: string;
+  name?: string;
+  version?: string;
+  isDirect?: boolean;
+  isDev?: boolean;
+  requiredBy?: string[];
   [key: string]: unknown;
 }
 
 export interface DevScanResult extends IpcResultBase {
   unavailable?: boolean;
-  project?: DevProjectRecord | (Partial<DevProjectRecord> & Record<string, unknown>) | null;
+  project?: DevProjectListEntry | (Partial<DevProjectListEntry> & Record<string, unknown>) | null;
   installed?: unknown[];
   updates?: unknown[];
+  dependencies?: DevScanDependencyEntry[];
+}
+
+export interface AppUpdateCheckResult extends DynamicResponse {
+  updateAvailable?: boolean;
+  latestVersion?: string;
+  currentVersion?: string;
+  releaseUrl?: string;
+  updateAssetUrl?: string | null;
+  installKind?: string;
+  isPortable?: boolean;
 }
 
 export interface EnqueueUpdatesResult extends IpcResultBase {
@@ -340,9 +414,17 @@ export interface ExecuteInstallerPayload {
   allowSilent?: boolean;
   silentArgs?: string;
   innoInfFile?: string;
-  targetVersion?: string;
+  targetVersion?: string | null;
   useJob?: boolean;
   [key: string]: unknown;
+}
+
+export interface ExecuteInstallerResult extends IpcResultBase {
+  verified?: boolean;
+  newVersion?: string | null;
+  status?: string;
+  adwareProtected?: boolean;
+  effectiveSilent?: boolean;
 }
 
 export interface DetectInstallerPayload {
@@ -587,7 +669,7 @@ export interface IpcInvokeMap {
   'get-installed-apps': { args: []; return: unknown[] };
   'detect-installer': { args: [payload?: DetectInstallerPayload]; return: DetectInstallerResult };
   'record-inno-inf': { args: [payload: DynamicPayload]; return: IpcResultBase & { infFile?: string } };
-  'execute-installer': { args: [payload: ExecuteInstallerPayload]; return: IpcResultBase };
+  'execute-installer': { args: [payload: ExecuteInstallerPayload]; return: ExecuteInstallerResult };
   'copy-files-to-pc': { args: [sourceFiles: string[]]; return: IpcActionResult<{ dest: string }> };
 
   // Paket-Provider, MSI, NVM & Archiv-Verknuepfung (23)
@@ -669,7 +751,7 @@ export interface IpcInvokeMap {
   };
 
   // DEV-Projekte & DEV-Buendel (20)
-  'dev-projects-list': { args: []; return: IpcResultBase & { projects?: DevProjectRecord[] } };
+  'dev-projects-list': { args: []; return: IpcResultBase & { projects?: DevProjectListEntry[] } };
   'dev-projects-add': { args: [payload?: DynamicPayload]; return: DevProjectMutationResult };
   'dev-projects-update': { args: [projectId: string, patch?: DynamicPayload]; return: DevProjectMutationResult };
   'dev-projects-remove': { args: [projectId: string]; return: IpcResultBase };
@@ -772,7 +854,7 @@ export interface IpcInvokeMap {
   'open-logs-folder': { args: []; return: IpcResultBase & { dir?: string } };
 
   // App Self-Update & Admin-Sitzung (5)
-  'check-app-update': { args: []; return: DynamicResponse };
+  'check-app-update': { args: []; return: AppUpdateCheckResult };
   'install-app-update': { args: [url: string, installKindOrIsPortable?: unknown]; return: IpcResultBase };
   'admin-session-status': { args: []; return: AdminSessionStatus };
   'admin-session-start': { args: []; return: DynamicResponse & { status?: AdminSessionStatus } };

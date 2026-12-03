@@ -13,12 +13,12 @@ import {
   renderUpdatesBatchBar,
   syncTableSelectAllCheckbox,
 } from './components/cards.js';
-import { closeContextMenu, openContextMenu } from './components/context-menu.js';
+import { closeContextMenu, openContextMenu } from './components/context-menu.ts';
 import { handleDevFolderDrop, initDevView, renderDevView } from './components/dev-projects-view.js';
 import { initDiscoverView, renderDiscoverView } from './components/discover.js';
 import { initJobsBar, rerenderJobsBar } from './components/jobs-bar.js';
 import { closeLightbox, initLightbox, isLightboxOpen, nextLightbox, prevLightbox } from './components/lightbox.js';
-import { showToast } from './components/toast.js';
+import { showToast } from './components/toast.ts';
 import {
   initToolbar,
   renderAdminSessionButton,
@@ -64,9 +64,9 @@ import {
   setInstalledApps,
   state,
   toggleFavorite,
-} from './state.js';
-import { applyTranslationsToDom, getI18nLocale, initRendererI18n, onI18nChange, t } from './utils/i18n.js';
-import { escapeHTML } from './utils/sanitize.js';
+} from './state.ts';
+import { applyTranslationsToDom, getI18nLocale, initRendererI18n, onI18nChange, t } from './utils/i18n.ts';
+import { escapeHTML } from './utils/sanitize.ts';
 
 let hasCheckedProviderAvailability = false;
 let checkAllUpdatesInFlight = false;
@@ -1434,7 +1434,7 @@ async function bootstrap() {
       if (res?.success) {
         showToast(t('toasts.archiveUpdated'), { type: 'success' });
       } else if (res?.error && !res.canceled) {
-        const msg = res.error === 'LOCKED' ? t('toasts.archiveScanLocked') : res.error;
+        const msg = res.error === 'LOCKED' ? t('toasts.archiveScanLocked') : String(res.error);
         showToast(msg, { type: 'error', duration: 6000 });
       }
     },

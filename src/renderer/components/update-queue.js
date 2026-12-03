@@ -1,6 +1,6 @@
-import { state } from '../state.js';
-import { t } from '../utils/i18n.js';
-import { escapeHTML, toMediaUrl } from '../utils/sanitize.js';
+import { state } from '../state.ts';
+import { t } from '../utils/i18n.ts';
+import { escapeHTML, toMediaUrl } from '../utils/sanitize.ts';
 
 let queueState = {
   queue: [],

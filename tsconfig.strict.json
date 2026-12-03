@@ -1,6 +1,8 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "lib": ["ESNext"],
+    "types": ["node"],
     "allowJs": true,
     "checkJs": false,
     "strict": true,
@@ -10,6 +12,6 @@
     "useUnknownInCatchVariables": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts"],
-  "exclude": ["node_modules", "out", "dist", "data"]
+  "include": ["src/shared/**/*.ts", "src/main/**/*.ts", "src/preload/**/*.ts", "tests/**/*.ts"],
+  "exclude": ["node_modules", "out", "dist", "data", "src/renderer"]
 }

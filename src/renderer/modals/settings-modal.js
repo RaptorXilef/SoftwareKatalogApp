@@ -29,9 +29,9 @@ import {
   toggleDraftProvider,
 } from '../../shared/settings-draft-logic.ts';
 import { buildArchiveFilename } from '../../shared/version.ts';
-import { showToast } from '../components/toast.js';
+import { showToast } from '../components/toast.ts';
 import { renderAdminSessionButton, renderAuthHeaderControls } from '../components/toolbar.js';
-import { applyAuthStatus, state } from '../state.js';
+import { applyAuthStatus, state } from '../state.ts';
 import {
   applyI18nState,
   getAvailableLocales,
@@ -42,8 +42,8 @@ import {
   getLocalizedProviderName,
   getLocalizedProviderUninstallWarning,
   t,
-} from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+} from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 import { openNestedDialog } from './archive-target-modal.js';
 import { closeModal, resetModalContent, triggerCatalogReload } from './index.js';
 import { openProviderSourcesModal } from './provider-sources-modal.js';
@@ -3082,7 +3082,6 @@ export async function renderSettingsModal(initialTab = 'general') {
       if (res?.success) {
         state.pcIconCache?.clear?.();
         state.pcIconTried?.clear?.();
-        state.pcIconPending?.clear?.();
         const countEl = modal.querySelector('#iconCacheCount');
         if (countEl) countEl.textContent = t('settings.providers.iconCacheClearedText');
         showToast(t('settings.providers.iconCacheClearedToast'), { type: 'success' });

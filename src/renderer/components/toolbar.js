@@ -21,10 +21,10 @@ import {
   setCatalogViewMode,
   setUpdateScope,
   state,
-} from '../state.js';
-import { closestEl, qsa, qsInput, qsSelect } from '../utils/dom.js';
-import { getI18nLocale, t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+} from '../state.ts';
+import { closestEl, qsa, qsInput, qsSelect } from '../utils/dom.ts';
+import { getI18nLocale, t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 
 function getOriginFilterOptionsForTab(tab) {
   if (tab === 'updates') {

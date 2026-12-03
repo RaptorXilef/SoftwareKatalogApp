@@ -221,12 +221,17 @@ function isReadonlyArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
 }
 
+function getDefaultPlatform(): string {
+  const proc = (globalThis as { process?: { platform?: string } }).process;
+  return typeof proc?.platform === 'string' ? proc.platform : 'win32';
+}
+
 /**
  * Normalisiert einen Pfad fuer Vergleiche (Separatoren, Trim, Windows-Case).
  */
 export function normalizePathKey(
   rawPath: string | null | undefined,
-  { platform = typeof process !== 'undefined' ? process.platform : 'win32' }: PathNormalizationOptions = {}
+  { platform = getDefaultPlatform() }: PathNormalizationOptions = {}
 ): string {
   let cleaned = String(rawPath || '').trim();
   if (!cleaned) return '';
@@ -333,7 +338,7 @@ export function isNormalizedPathInsideDir(
   const normBase = normalizePathKey(baseDir, opts);
   if (!normTarget || !normBase) return false;
 
-  const isWin = (opts.platform || (typeof process !== 'undefined' ? process.platform : 'win32')) === 'win32';
+  const isWin = (opts.platform || getDefaultPlatform()) === 'win32';
   const sep = isWin ? '\\' : '/';
   const targetWithSep = normTarget.endsWith(sep) ? normTarget : `${normTarget}${sep}`;
   const baseWithSep = normBase.endsWith(sep) ? normBase : `${normBase}${sep}`;

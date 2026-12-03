@@ -1,6 +1,6 @@
-import { closestButton, closestEl } from '../utils/dom.js';
-import { t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+import { closestButton, closestEl } from '../utils/dom.ts';
+import { t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 
 let onJobActionCallback = null;
 let lastJobs = [];

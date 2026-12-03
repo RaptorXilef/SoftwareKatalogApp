@@ -4,21 +4,57 @@ import {
   getConfiguredLanguage,
   getI18nLocale,
   hasI18nKey,
+  type I18nSnapshot,
+  type I18nStateUpdate,
   onI18nChange,
   setI18nState,
   t,
 } from '../../shared/i18n.ts';
-import { getProviderBadgeInfo, PROVIDER_DISPLAY_META } from '../../shared/unified-packages.ts';
+import type { I18nState } from '../../shared/ipc-contract.ts';
+import {
+  getProviderBadgeInfo,
+  type KnownProviderDisplayId,
+  PROVIDER_DISPLAY_META,
+  type ProviderBadgeInfo,
+  type ProviderDescriptorLike,
+} from '../../shared/unified-packages.ts';
 
 export { getAvailableLocales, getConfiguredLanguage, getI18nLocale, onI18nChange, t };
 
+export interface ProviderLocalizationSubject extends ProviderDescriptorLike {
+  description?: string | null;
+  uninstallWarning?: string | null;
+}
+
+export interface SourceTemplateLike {
+  name?: string | null;
+  url?: string | null;
+  description?: string | null;
+}
+
+export interface PolicyErrorLike {
+  reason?: string | null;
+  error?: string | null;
+}
+
+export interface InitRendererI18nOptions {
+  onLanguageUpdated?: (snapshot: I18nSnapshot) => void;
+}
+
+function getKnownProviderLabel(id: string): string {
+  if (Object.hasOwn(PROVIDER_DISPLAY_META, id)) {
+    return PROVIDER_DISPLAY_META[id as KnownProviderDisplayId].label;
+  }
+  return id;
+}
+
 /**
  * Returns the localized display name for a provider ID or provider object.
- * @param {string | { id?: string, name?: string } | null | undefined} providerOrId
- * @param {Array<Record<string, any>>} [providersList]
- * @returns {string}
  */
-export function getLocalizedProviderName(providerOrId, providersList = []) {
+export function getLocalizedProviderName(
+  providerOrId: string | ProviderDescriptorLike | null | undefined,
+  providersList: readonly (ProviderDescriptorLike | null | undefined)[] = []
+): string {
   const id =
     typeof providerOrId === 'string'
       ? providerOrId.trim().toLowerCase()
@@ -35,16 +71,16 @@ export function getLocalizedProviderName(providerOrId, providersList = []) {
     ? providersList.find((p) => String(p?.id || '').toLowerCase() === id)
     : null;
   if (found?.name) return String(found.name);
-  return PROVIDER_DISPLAY_META[id]?.label || id;
+  return getKnownProviderLabel(id);
 }
 
 /**
  * Returns provider badge info with localized Archive label.
- * @param {unknown} providerId
- * @param {Array<Record<string, any>>} [providersList]
- * @returns {{ id: string, label: string, badgeClass: string } | null}
  */
-export function getLocalizedProviderBadge(providerId, providersList = []) {
+export function getLocalizedProviderBadge(
+  providerId: unknown,
+  providersList: readonly (ProviderDescriptorLike | null | undefined)[] = []
+): ProviderBadgeInfo | null {
   const info = getProviderBadgeInfo(providerId, providersList);
   if (!info) return null;
   if (info.id === 'archive') {
@@ -55,10 +91,8 @@ export function getLocalizedProviderBadge(providerId, providersList = []) {
 
 /**
  * Returns the localized provider description if available.
- * @param {Record<string, any> | null | undefined} provider
- * @returns {string}
  */
-export function getLocalizedProviderDescription(provider) {
+export function getLocalizedProviderDescription(provider: ProviderLocalizationSubject | null | undefined): string {
   const id = String(provider?.id || '')
     .trim()
     .toLowerCase();
@@ -71,10 +105,8 @@ export function getLocalizedProviderDescription(provider) {
 
 /**
  * Returns the localized provider uninstall warning if available.
- * @param {Record<string, any> | null | undefined} provider
- * @returns {string}
  */
-export function getLocalizedProviderUninstallWarning(provider) {
+export function getLocalizedProviderUninstallWarning(provider: ProviderLocalizationSubject | null | undefined): string {
   if (!provider?.uninstallWarning) return '';
   const id = String(provider?.id || '')
     .trim()
@@ -88,11 +120,11 @@ export function getLocalizedProviderUninstallWarning(provider) {
 
 /**
  * Returns the localized description for a provider source quick template.
- * @param {string} providerId
- * @param {{ name?: string, url?: string, description?: string } | null | undefined} template
- * @returns {string}
  */
-export function getLocalizedSourceTemplateDescription(providerId, template) {
+export function getLocalizedSourceTemplateDescription(
+  providerId: string | null | undefined,
+  template: SourceTemplateLike | null | undefined
+): string {
   const cleanPm = String(providerId || '')
     .trim()
     .toLowerCase();
@@ -106,11 +138,11 @@ export function getLocalizedSourceTemplateDescription(providerId, template) {
 
 /**
  * Maps a policy evaluation result to a localized error message.
- * @param {{ reason?: string, error?: string } | null | undefined} policyEval
- * @param {string} [fallbackKey]
- * @returns {string}
  */
-export function getLocalizedPolicyError(policyEval, fallbackKey = 'policy.blockedDefault') {
+export function getLocalizedPolicyError(
+  policyEval: PolicyErrorLike | null | undefined,
+  fallbackKey = 'policy.blockedDefault'
+): string {
   const reason = policyEval?.reason;
   if (reason === 'not-in-whitelist') return t('policy.errorNotInWhitelist');
   if (reason === 'in-blacklist') return t('policy.errorInBlacklist');
@@ -120,9 +152,8 @@ export function getLocalizedPolicyError(policyEval, fallbackKey = 'policy.blocke
 
 /**
  * Applies translations to all `[data-i18n*]` elements under `root` and updates `<html lang>` / `<title>`.
- * @param {ParentNode} [root]
  */
-export function applyTranslationsToDom(root = document) {
+export function applyTranslationsToDom(root: ParentNode = document): void {
   if (!root || typeof root.querySelectorAll !== 'function') return;
 
   if (root === document && document.documentElement) {
@@ -166,12 +197,15 @@ export function applyTranslationsToDom(root = document) {
 
 /**
  * Updates renderer i18n state from a main-process snapshot and refreshes static DOM translations.
- * @param {Record<string, any> | null | undefined} payload
  */
-export function applyI18nState(payload) {
+export function applyI18nState(payload: (I18nState | I18nStateUpdate) | null | undefined): I18nSnapshot | null {
   if (!payload || typeof payload !== 'object') return null;
+  const activeLocale =
+    payload.activeLocale ||
+    ('locale' in payload && typeof payload.locale === 'string' ? payload.locale : '') ||
+    DEFAULT_LOCALE;
   const snapshot = setI18nState({
-    activeLocale: payload.activeLocale || payload.locale || DEFAULT_LOCALE,
+    activeLocale,
     configuredLanguage: payload.configuredLanguage || payload.activeLocale || DEFAULT_LOCALE,
     messages: payload.messages || {},
     fallbackMessages: payload.fallbackMessages || {},
@@ -184,9 +218,8 @@ export function applyI18nState(payload) {
 
 /**
  * Loads initial i18n state from main process and subscribes to live language changes.
- * @param {{ onLanguageUpdated?: (snapshot: Record<string, any>) => void }} [options]
  */
-export async function initRendererI18n({ onLanguageUpdated } = {}) {
+export async function initRendererI18n({ onLanguageUpdated }: InitRendererI18nOptions = {}): Promise<() => void> {
   if (typeof window.electronAPI?.getI18nState === 'function') {
     try {
       const initial = await window.electronAPI.getI18nState();

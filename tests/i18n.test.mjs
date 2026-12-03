@@ -63,7 +63,7 @@ function collectJsFiles(dir) {
     if (entry.isDirectory()) {
       if (entry.name === 'locales') continue;
       out.push(...collectJsFiles(full));
-    } else if (entry.isFile() && /\.(?:js|mjs)$/i.test(entry.name)) {
+    } else if (entry.isFile() && /\.(?:js|mjs|ts)$/i.test(entry.name) && !entry.name.endsWith('.d.ts')) {
       out.push(full);
     }
   }

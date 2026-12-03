@@ -14,9 +14,9 @@ import {
   resetDevWorkspaceForProject,
   setDevScanResult,
   state,
-} from '../state.js';
-import { getI18nLocale, t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+} from '../state.ts';
+import { getI18nLocale, t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 import {
   handleDevWorkspaceChange,
   handleDevWorkspaceClick,
@@ -25,7 +25,7 @@ import {
   renderDevWorkspace,
   setupDevWorkspaceGraphInteractions,
 } from './dev-workspace.js';
-import { showToast } from './toast.js';
+import { showToast } from './toast.ts';
 import { updateNavCounts } from './toolbar.js';
 
 let initialized = false;

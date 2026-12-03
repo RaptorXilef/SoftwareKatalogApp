@@ -1,7 +1,7 @@
-import { showToast } from '../components/toast.js';
-import { state } from '../state.js';
-import { t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+import { showToast } from '../components/toast.ts';
+import { state } from '../state.ts';
+import { t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 import { triggerCatalogReload } from './index.js';
 
 function getDialogElements() {

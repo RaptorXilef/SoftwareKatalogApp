@@ -393,10 +393,15 @@ function normalizeProjectPath(rawPath: unknown): string {
   return normalized.replace(/[\\/]+$/, '');
 }
 
+function getDefaultPlatform(): string {
+  const proc = (globalThis as { process?: { platform?: string } }).process;
+  return typeof proc?.platform === 'string' ? proc.platform : 'win32';
+}
+
 /**
  * Vergleicht zwei Projektpfade plattformgerecht.
  */
-export function isSameProjectPath(pathA: unknown, pathB: unknown, platform: string = process.platform): boolean {
+export function isSameProjectPath(pathA: unknown, pathB: unknown, platform: string = getDefaultPlatform()): boolean {
   const normA = normalizeProjectPath(pathA);
   const normB = normalizeProjectPath(pathB);
   if (!normA || !normB) return false;

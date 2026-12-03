@@ -1,21 +1,20 @@
 import DOMPurify from 'dompurify';
 
-export function escapeHTML(str) {
-  if (typeof str !== 'string') return str ?? '';
-  return str.replace(
-    /[&<>'"]/g,
-    (tag) =>
-      ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        "'": '&#39;',
-        '"': '&quot;',
-      })[tag]
-  );
+const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = Object.freeze({
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  "'": '&#39;',
+  '"': '&quot;',
+});
+
+export function escapeHTML(str: unknown): string {
+  if (str == null) return '';
+  const text = typeof str === 'string' ? str : String(str);
+  return text.replace(/[&<>'"]/g, (tag) => HTML_ESCAPE_MAP[tag] ?? tag);
 }
 
-export function sanitizeRichHtml(html) {
+export function sanitizeRichHtml(html: string | null | undefined): string {
   if (!html) return '';
   return DOMPurify.sanitize(html, {
     ALLOWED_TAGS: ['b', 'strong', 'i', 'em', 'u', 'br', 'p', 'ul', 'ol', 'li', 'a', 'div', 'span'],
@@ -24,12 +23,12 @@ export function sanitizeRichHtml(html) {
   });
 }
 
-export function toMediaUrl(absPath) {
+export function toMediaUrl(absPath: string | null | undefined): string {
   if (!absPath) return '';
   return `catalog-media://local/?path=${encodeURIComponent(absPath)}`;
 }
 
-export function sanitizeChangelogHtml(html) {
+export function sanitizeChangelogHtml(html: string | null | undefined): string {
   if (!html) return '';
   return DOMPurify.sanitize(html, {
     ALLOWED_TAGS: [

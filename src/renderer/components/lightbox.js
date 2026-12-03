@@ -1,5 +1,5 @@
-import { getCatalogItemById } from '../state.js';
-import { toMediaUrl } from '../utils/sanitize.js';
+import { getCatalogItemById } from '../state.ts';
+import { toMediaUrl } from '../utils/sanitize.ts';
 
 let mediaList = [];
 let currentIdx = 0;

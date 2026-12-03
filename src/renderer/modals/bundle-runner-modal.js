@@ -1,11 +1,11 @@
 import { evaluateBundleStatus, planBundleExecution } from '../../shared/bundles-logic.ts';
 import { renderBundlesView } from '../components/bundles-view.js';
 import { getCachedIconForPackage, queueItemsForIconResolution } from '../components/cards.js';
-import { showToast } from '../components/toast.js';
-import { buildBundleItemPolicyPkg, evaluateItemPolicy, state } from '../state.js';
-import { closestEl, closestInput, qsInput } from '../utils/dom.js';
-import { getLocalizedPolicyError, getLocalizedProviderBadge, t } from '../utils/i18n.js';
-import { escapeHTML, toMediaUrl } from '../utils/sanitize.js';
+import { showToast } from '../components/toast.ts';
+import { buildBundleItemPolicyPkg, evaluateItemPolicy, state } from '../state.ts';
+import { closestEl, closestInput, qsInput } from '../utils/dom.ts';
+import { getLocalizedPolicyError, getLocalizedProviderBadge, t } from '../utils/i18n.ts';
+import { escapeHTML, toMediaUrl } from '../utils/sanitize.ts';
 import { askBatchArchiveSaveChoice, pickArchiveTargetFolder } from './archive-target-modal.js';
 import { closeModal, resetModalContent, triggerCatalogReload } from './index.js';
 

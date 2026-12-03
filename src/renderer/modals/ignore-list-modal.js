@@ -1,9 +1,9 @@
 import { filterIgnoredEntries, findMatchingPackageForIgnoreEntry } from '../../shared/ignore-logic.ts';
-import { showToast } from '../components/toast.js';
-import { evaluateItemPolicy, getItemStatus, refreshIgnoredUpdates, state } from '../state.js';
-import { closestButton, qs, qsInput } from '../utils/dom.js';
-import { getI18nLocale, getLocalizedProviderBadge, t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+import { showToast } from '../components/toast.ts';
+import { evaluateItemPolicy, getItemStatus, refreshIgnoredUpdates, state } from '../state.ts';
+import { closestButton, qs, qsInput } from '../utils/dom.ts';
+import { getI18nLocale, getLocalizedProviderBadge, t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 import { openNestedDialog } from './archive-target-modal.js';
 import { closeModal, resetModalContent, triggerCatalogReload, triggerEnqueueUpdates } from './index.js';
 import { askUpdateExecutionModeDialog } from './update-mode-modal.js';

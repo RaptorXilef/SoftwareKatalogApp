@@ -17,6 +17,14 @@ Dein Code wird bei einem Pull Request geprüft und muss fehlerfrei sein.
 - **Prüfen:** Führe `npm run chk:biome` aus, um Linter-Fehler zu sehen.
 - **Automatisch fixen:** Führe `npm run fix:biome` aus. Das Tool formatiert deinen Code automatisch nach unseren Standards und behebt simple Warnungen.
 
+## 🧭 TypeScript & Boy-Scout-Regel
+
+Das Projekt nutzt striktes TypeScript (`.ts` mit `erasableSyntaxOnly: true`, ohne `any`) mit getrennten Konfigurationen für Node/Main/Shared/Preload (`tsconfig.strict.json`) und den DOM-Renderer (`tsconfig.renderer.json`) sowie `checkJs` für Bestands-`.js`-Dateien (`tsconfig.json`):
+
+1. **Neue Dateien** in `src/shared/`, `src/main/`, `src/preload/` und `src/renderer/` immer direkt in striktem `.ts` anlegen (`erasableSyntaxOnly: true`, kein `any`).
+2. **Große Bestands-`.js`-Dateien** im Renderer (z. B. `detail-modal.js`, `settings-modal.js`, `main.js`, `cards.js`, `toolbar.js`) schrittweise nach `.ts` migrieren, sobald sie für ein größeres Feature oder Refactoring ohnehin angefasst werden - oder neue Teil-Logik direkt als eigenes `.ts`-Modul herauslösen.
+3. **Qualitäts-Gate:** Jede Änderung muss `npm run chk:biome`, `npm run typecheck`, `npm run chk:unused`, `npm test` und `npm run build:vite` fehlerfrei bestehen.
+
 ## 📝 Commits (Husky & Conventional Commits)
 
 Wir nutzen zwingend **Conventional Commits**. Husky blockiert automatisch Commits, die nicht diesem Format entsprechen.

@@ -6,11 +6,11 @@ import {
 } from '../../shared/installer-logic.ts';
 import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.ts';
 import { getCachedIconForPackage, queueItemsForIconResolution } from '../components/cards.js';
-import { showToast } from '../components/toast.js';
-import { getBaseName, getCatalogItemById, getItemById, state } from '../state.js';
-import { closestButton, closestEl, qs, qsa, qsButton, qsInput, qsSelect, qsTextarea } from '../utils/dom.js';
-import { getLocalizedProviderName, t } from '../utils/i18n.js';
-import { escapeHTML, sanitizeRichHtml, toMediaUrl } from '../utils/sanitize.js';
+import { showToast } from '../components/toast.ts';
+import { getBaseName, getCatalogItemById, getItemById, state } from '../state.ts';
+import { closestButton, closestEl, qs, qsa, qsButton, qsInput, qsSelect, qsTextarea } from '../utils/dom.ts';
+import { getLocalizedProviderName, t } from '../utils/i18n.ts';
+import { escapeHTML, sanitizeRichHtml, toMediaUrl } from '../utils/sanitize.ts';
 import { openDetailModal, resetModalContent, triggerCatalogReload } from './index.js';
 
 function getInstallModeDescription(mode) {

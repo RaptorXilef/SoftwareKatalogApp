@@ -1,10 +1,10 @@
 import { evaluateDevBundleForProject, getDevManagerEcosystem } from '../../shared/dev-bundles-logic.ts';
 import { getDevManagerMeta } from '../../shared/dev-ui-logic.ts';
-import { showToast } from '../components/toast.js';
-import { setDevScanResult, state } from '../state.js';
-import { closestEl, closestInput } from '../utils/dom.js';
-import { t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+import { showToast } from '../components/toast.ts';
+import { setDevScanResult, state } from '../state.ts';
+import { closestEl, closestInput } from '../utils/dom.ts';
+import { t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 import { closeModal, resetModalContent } from './index.js';
 import { ensureAdminAuthenticated } from './login-modal.js';
 

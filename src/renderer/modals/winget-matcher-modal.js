@@ -1,8 +1,8 @@
-import { showToast } from '../components/toast.js';
-import { state } from '../state.js';
-import { closestEl, closestInput, closestSelect, qsInput } from '../utils/dom.js';
-import { t } from '../utils/i18n.js';
-import { escapeHTML } from '../utils/sanitize.js';
+import { showToast } from '../components/toast.ts';
+import { state } from '../state.ts';
+import { closestEl, closestInput, closestSelect, qsInput } from '../utils/dom.ts';
+import { t } from '../utils/i18n.ts';
+import { escapeHTML } from '../utils/sanitize.ts';
 import { closeModal, resetModalContent, triggerCatalogReload } from './index.js';
 
 let activeMatcherToken = 0;

@@ -239,15 +239,46 @@ export function sanitizeInnoInfFileName(raw: unknown): string {
   return base;
 }
 
+interface NodeBufferInstance extends Uint8Array {
+  toString(encoding?: 'latin1'): string;
+}
+
+interface NodeBufferConstructor {
+  isBuffer(value: unknown): value is NodeBufferInstance;
+  from(arrayBuffer: ArrayBufferLike, byteOffset?: number, length?: number): NodeBufferInstance;
+}
+
+function getNodeBufferConstructor(): NodeBufferConstructor | null {
+  const candidate = (globalThis as { Buffer?: NodeBufferConstructor }).Buffer;
+  return candidate && typeof candidate.from === 'function' ? candidate : null;
+}
+
+function isNodeBuffer(value: unknown): value is NodeBufferInstance {
+  const nodeBuffer = getNodeBufferConstructor();
+  return Boolean(nodeBuffer && typeof nodeBuffer.isBuffer === 'function' && nodeBuffer.isBuffer(value));
+}
+
+function decodeUint8ArrayLatin1(bytes: Uint8Array): string {
+  const nodeBuffer = getNodeBufferConstructor();
+  if (nodeBuffer) {
+    return nodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1');
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
+
 function toSearchableStrings(buffer: unknown): SearchableStrings | null {
   if (!buffer) return null;
   let rawLatin1: string;
   if (typeof buffer === 'string') {
     rawLatin1 = buffer;
-  } else if (Buffer.isBuffer(buffer)) {
+  } else if (isNodeBuffer(buffer)) {
     rawLatin1 = buffer.toString('latin1');
   } else if (buffer instanceof Uint8Array) {
-    rawLatin1 = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).toString('latin1');
+    rawLatin1 = decodeUint8ArrayLatin1(buffer);
   } else {
     return null;
   }
