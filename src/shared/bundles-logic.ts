@@ -141,6 +141,7 @@ export interface BundleArchiveCandidateInput extends SearchableCatalogItem, Pack
   lastFiles?: readonly (string | null | undefined)[] | null;
   webVersion?: string | null;
   isInstalled?: boolean | null;
+  homepage?: string | null;
 }
 
 export interface BundleEditorArchiveCandidatesOptions {
@@ -165,12 +166,14 @@ export interface BundleEditorCandidate {
   version: string;
   isInstalled: boolean;
   inArchive: boolean;
+  homepage?: string | null;
   shortDescription: string;
   editorItem: BundleEditorItemDraft;
 }
 
 export interface BundlePackageInput extends PackageStatusInput, OnlineDownloadSubject {
   publisher?: string | null;
+  homepage?: string | null;
   installMode?: unknown;
   silentArgs?: unknown;
 }
@@ -187,6 +190,7 @@ interface RemoteProviderSearchResult {
   packageId?: string | null;
   name?: string | null;
   version?: string | null;
+  homepage?: string | null;
   shortDescription?: string | null;
 }
 
@@ -329,6 +333,7 @@ interface KnownProviderEntry {
   isInstalled: boolean;
   inArchive: boolean;
   publisher: string;
+  homepage: string;
 }
 
 interface RawSnapshotItem {
@@ -722,6 +727,7 @@ export function getBundleEditorArchiveCandidates(
       version: archiveVer || item.webVersion || '',
       isInstalled: Boolean(item.isInstalled),
       inArchive: true,
+      homepage: String(item.homepage || '').trim(),
       shortDescription: item.mainCategory || '',
       editorItem: {
         source: 'archive',
@@ -765,6 +771,7 @@ export function getKnownProviderPackages(
         isInstalled: Boolean(pkg.isInstalled),
         inArchive: Boolean(pkg.inArchive),
         publisher: String(pkg.publisher || '').trim(),
+        homepage: String(pkg.homepage || '').trim(),
       });
     } else {
       const preferNew = Boolean(pkg.isInstalled) && !existing.isInstalled;
@@ -775,6 +782,7 @@ export function getKnownProviderPackages(
         isInstalled: existing.isInstalled || Boolean(pkg.isInstalled),
         inArchive: existing.inArchive || Boolean(pkg.inArchive),
         publisher: existing.publisher || String(pkg.publisher || '').trim(),
+        homepage: existing.homepage || String(pkg.homepage || '').trim(),
       });
     }
   }
@@ -804,6 +812,7 @@ export function getKnownProviderPackages(
     version: entry.version,
     isInstalled: entry.isInstalled,
     inArchive: entry.inArchive,
+    homepage: entry.homepage,
     shortDescription:
       entry.publisher ||
       (entry.isInstalled
@@ -859,6 +868,7 @@ export function mergeProviderEditorResults({
       version: pkg?.version || known?.version || '',
       isInstalled: Boolean(known?.isInstalled),
       inArchive: Boolean(known?.inArchive),
+      homepage: String(pkg?.homepage || known?.homepage || '').trim(),
       shortDescription: pkg?.shortDescription || known?.shortDescription || '',
       editorItem: {
         source: targetPm,

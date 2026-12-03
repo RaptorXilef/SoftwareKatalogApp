@@ -19,13 +19,17 @@ let prevCompletedCount = 0;
 let wasRunning = false;
 
 function getModeBadgeHtml(item) {
+  const reinstallBadge =
+    item.uninstallFirst || item.uninstallBeforeUpdate
+      ? `<span class="update-queue-mode-badge" title="${escapeHTML(t('queue.badgeUninstallFirstTitle'))}">🔄 ${escapeHTML(t('queue.badgeUninstallFirst'))}</span>`
+      : '';
   if (item.interactiveRequired) {
-    return `<span class="update-queue-mode-badge is-protected" title="${escapeHTML(t('queue.modeProtectedTitle'))}">🛡️ ${escapeHTML(t('queue.modeProtected'))}</span>`;
+    return `${reinstallBadge}<span class="update-queue-mode-badge is-protected" title="${escapeHTML(t('queue.modeProtectedTitle'))}">🛡️ ${escapeHTML(t('queue.modeProtected'))}</span>`;
   }
   if (item.mode === 'silent') {
-    return `<span class="update-queue-mode-badge is-silent">⚡ ${escapeHTML(t('queue.modeSilent'))}</span>`;
+    return `${reinstallBadge}<span class="update-queue-mode-badge is-silent">⚡ ${escapeHTML(t('queue.modeSilent'))}</span>`;
   }
-  return `<span class="update-queue-mode-badge is-interactive">🖱️ ${escapeHTML(t('queue.modeInteractive'))}</span>`;
+  return `${reinstallBadge}<span class="update-queue-mode-badge is-interactive">🖱️ ${escapeHTML(t('queue.modeInteractive'))}</span>`;
 }
 
 function getVersionText(item) {

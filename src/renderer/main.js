@@ -575,8 +575,14 @@ function openUpdateCardContextMenu(event, item) {
   const targetVersion = st.targetUpdateVersion || st.webVersion || st.archiveVersion || '';
   const silentLocked = item.installMode === 'interactive-required';
   const policyEval = evaluateItemPolicy(item, 'update');
+  const installPolicyEval = evaluateItemPolicy(item, 'install');
   const adwareBlocked = policyEval.adwareConflict || silentLocked;
   const uninstallAllowed = canUninstallUpdateItem(item);
+  const reinstallSilentOnly = Boolean(policyEval.silentOnly || installPolicyEval.silentOnly);
+  const reinstallAdwareConflict = Boolean(policyEval.adwareConflict || installPolicyEval.adwareConflict);
+  const reinstallPolicyBlocked = !policyEval.allowed || !installPolicyEval.allowed;
+  const reinstallPolicyError = !policyEval.allowed ? policyEval.error : installPolicyEval.error;
+  const reinstallSilentBlocked = reinstallAdwareConflict || silentLocked || reinstallPolicyBlocked;
   const silentHint = policyEval.adwareConflict
     ? `🚫 ${t('contextMenu.hintAdwareConflict')}`
     : silentLocked
@@ -584,7 +590,15 @@ function openUpdateCardContextMenu(event, item) {
       : policyEval.silentOnly
         ? `🔒 ${t('contextMenu.hintSilentOnly')}`
         : '';
+  const reinstallSilentHint = reinstallAdwareConflict
+    ? `🚫 ${t('contextMenu.hintAdwareConflict')}`
+    : silentLocked
+      ? `🛡️ ${t('contextMenu.hintAdwareProtection')}`
+      : reinstallSilentOnly
+        ? `🔒 ${t('contextMenu.hintSilentOnly')}`
+        : '';
 
+  /** @type {import('./components/context-menu.ts').ContextMenuItem[]} */
   const menuItems = [];
   if (!policyEval.silentOnly) {
     menuItems.push({
@@ -609,37 +623,43 @@ function openUpdateCardContextMenu(event, item) {
 
   if (uninstallAllowed) {
     menuItems.push({ type: 'separator' });
-    if (!policyEval.silentOnly) {
+    if (!reinstallSilentOnly) {
       menuItems.push({
         id: 'uninstall-then-update-interactive',
         label: `🔄 ${t('contextMenu.uninstallThenUpdateInteractive')}`,
-        title: t('contextMenu.titleUninstallThenUpdateInteractive'),
+        disabled: reinstallPolicyBlocked,
+        title: reinstallPolicyBlocked ? reinstallPolicyError : t('contextMenu.titleUninstallThenUpdateInteractive'),
         onSelect: () =>
           enqueueUpdateItems([item], {
             silent: false,
             forceInteractive: true,
-            uninstallBeforeUpdate: true,
+            uninstallFirst: true,
           }),
       });
     }
     menuItems.push({
       id: 'uninstall-then-update-silent',
       label: `⚡ ${t('contextMenu.uninstallThenUpdateSilent')}`,
-      hint: silentHint,
-      disabled: adwareBlocked,
-      title: policyEval.adwareConflict
-        ? policyEval.error
-        : silentLocked
-          ? `🛡️ ${t('contextMenu.titleAdwareProtection')}`
-          : t('contextMenu.titleUninstallThenUpdateSilent'),
-      onSelect: () => enqueueUpdateItems([item], { silent: true, uninstallBeforeUpdate: true }),
+      hint: reinstallSilentHint,
+      disabled: reinstallSilentBlocked,
+      title: reinstallAdwareConflict
+        ? reinstallPolicyError
+        : reinstallPolicyBlocked
+          ? reinstallPolicyError
+          : silentLocked
+            ? `🛡️ ${t('contextMenu.titleAdwareProtection')}`
+            : t('contextMenu.titleUninstallThenUpdateSilent'),
+      onSelect: () => enqueueUpdateItems([item], { silent: true, uninstallFirst: true }),
     });
-    menuItems.push({
-      id: 'uninstall-program',
-      label: `🗑️ ${t('contextMenu.uninstallProgram')}`,
-      danger: true,
-      onSelect: () => confirmAndUninstallUpdateItem(item),
-    });
+    menuItems.push(
+      { type: 'separator' },
+      {
+        id: 'uninstall-program',
+        label: `🗑️ ${t('contextMenu.uninstallProgram')}`,
+        danger: true,
+        onSelect: () => confirmAndUninstallUpdateItem(item),
+      }
+    );
   }
 
   menuItems.push(
@@ -677,9 +697,16 @@ function openUpdateCardContextMenu(event, item) {
 
 async function enqueueUpdateItems(
   targetItems,
-  { silent = false, forceInteractive = false, uninstallBeforeUpdate = false, suppressQueuedToast = false } = {}
+  {
+    silent = false,
+    forceInteractive = false,
+    uninstallFirst = false,
+    uninstallBeforeUpdate = false,
+    suppressQueuedToast = false,
+  } = {}
 ) {
   if (!Array.isArray(targetItems) || targetItems.length === 0) return { success: false, added: 0 };
+  const effectiveUninstallFirst = Boolean(uninstallFirst || uninstallBeforeUpdate);
 
   const saveMode = state.settings.archiveSaveMode || 'ask';
   const supportsArchiveSave = (pm) => {
@@ -743,7 +770,7 @@ async function enqueueUpdateItems(
       installMode: item.installMode || 'interactive',
       uninstallString: item.uninstallString || '',
       quietUninstallString: item.quietUninstallString || '',
-      uninstallBeforeUpdate: Boolean(uninstallBeforeUpdate),
+      uninstallFirst: effectiveUninstallFirst,
       archiveSaveSpec,
       pinnedProvider: item.pinnedProvider || null,
       lockedToOriginProvider: item.activeProviderResolution?.lockedToOriginProvider || null,
@@ -755,7 +782,7 @@ async function enqueueUpdateItems(
   const res = await window.electronAPI.enqueueUpdates(queueItems, {
     silent,
     forceInteractive,
-    uninstallBeforeUpdate: Boolean(uninstallBeforeUpdate),
+    uninstallFirst: effectiveUninstallFirst,
   });
   if (res?.adminPrompt?.canceled) {
     showToast(t('toasts.uacCanceledQueue'), { type: 'info' });
@@ -768,7 +795,14 @@ async function enqueueUpdateItems(
 
     if (res.added > 0) {
       if (!suppressQueuedToast) {
-        showToast(t(silent ? 'toasts.queueEnqueuedSilent' : 'toasts.queueEnqueued', { count: res.added }), {
+        const queuedToastKey = effectiveUninstallFirst
+          ? silent
+            ? 'toasts.queueEnqueuedUninstallFirstSilent'
+            : 'toasts.queueEnqueuedUninstallFirst'
+          : silent
+            ? 'toasts.queueEnqueuedSilent'
+            : 'toasts.queueEnqueued';
+        showToast(t(queuedToastKey, { count: res.added }), {
           type: 'info',
         });
       }

@@ -141,6 +141,7 @@ interface CatalogItemInput {
   keepAllVersions?: boolean;
   interactiveRequired?: boolean;
   adwareProtected?: boolean;
+  addedAt?: number | string | null;
   dateAdded?: number | string | null;
   dateModified?: number | string | null;
   createdAt?: number | string | null;
@@ -256,6 +257,7 @@ export interface UnifiedPackage {
   keepAllVersions?: boolean;
   interactiveRequired?: boolean;
   adwareProtected?: boolean;
+  addedAt?: number | string | null;
   dateAdded?: number | string | null;
   dateModified?: number | string | null;
   createdAt?: number | string | null;

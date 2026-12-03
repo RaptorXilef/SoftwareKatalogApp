@@ -13,10 +13,10 @@ interface ContextMenuActionItem {
   disabled?: boolean;
   title?: string;
   danger?: boolean;
-  onSelect?: () => void | Promise<void>;
+  onSelect?: () => unknown;
 }
 
-type ContextMenuItem = ContextMenuSeparator | ContextMenuActionItem;
+export type ContextMenuItem = ContextMenuSeparator | ContextMenuActionItem;
 
 export interface CloseContextMenuOptions {
   restoreFocus?: boolean;

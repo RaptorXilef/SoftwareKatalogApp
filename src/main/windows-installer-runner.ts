@@ -585,13 +585,20 @@ function parseRegistryUninstallCommand(
   return { filePath: cmd, argsStr: '' };
 }
 
-async function runRegistryUninstall(rawCommand: string, silent = false): Promise<ProviderActionResult> {
+async function runRegistryUninstall(
+  rawCommand: string,
+  silent = false,
+  signal: AbortSignal | null = null
+): Promise<ProviderActionResult> {
   const parsed = parseRegistryUninstallCommand(rawCommand, silent);
   if (!parsed?.filePath) {
     return { success: false, error: 'Ungültiger Deinstallationsbefehl.' };
   }
 
-  const procRes = await runProcessAndGetExitCode(parsed.filePath, parsed.argsStr || '');
+  const procRes = await runProcessAndGetExitCode(parsed.filePath, parsed.argsStr || '', { signal });
+  if (signal?.aborted || procRes.aborted) {
+    return { success: false, canceled: true };
+  }
   if (procRes.error) {
     const msg = procRes.error;
     const wasCanceled = /abgebrochen|canceled|cancelled|1223/i.test(msg);
@@ -717,11 +724,11 @@ export async function uninstallSoftware({
       if (!res.success && !res.canceled && !activeSignal?.aborted && regCommand && effectivePm !== 'msi') {
         method = 'registry-fallback';
         reportProgress(null, `${provider.name} fehlgeschlagen - starte Registry-Deinstaller...`);
-        res = await runRegistryUninstall(regCommand, silent);
+        res = await runRegistryUninstall(regCommand, silent, activeSignal);
       }
     } else {
       reportProgress(null, 'Deinstallationsprogramm läuft - bitte abschließen...');
-      res = await runRegistryUninstall(regCommand, silent);
+      res = await runRegistryUninstall(regCommand, silent, activeSignal);
     }
 
     if (res.canceled || activeSignal?.aborted) {

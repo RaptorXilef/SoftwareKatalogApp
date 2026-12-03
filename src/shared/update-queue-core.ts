@@ -1,4 +1,5 @@
-import { detectAdwareSignals, type InstallMode, normalizeInstallMode } from './installer-logic.ts';
+import { detectAdwareSignals, type InstallMode, normalizeInstallMode, type TranslateFn } from './installer-logic.ts';
+import type { ActiveProviderResolutionSummary, ProviderBindingLike } from './multi-provider-logic.ts';
 
 type UpdateQueueExecutionMode = 'interactive' | 'silent';
 type UpdateQueueItemStatus = 'pending' | 'running' | 'done' | 'failed' | 'canceled';
@@ -10,12 +11,14 @@ interface QueueArchiveSaveSpec {
   [key: string]: unknown;
 }
 
-interface QueueProviderResolution {
-  lockedToOriginProvider?: string | null;
-  [key: string]: unknown;
-}
+type QueueProviderResolution =
+  | ActiveProviderResolutionSummary
+  | {
+      lockedToOriginProvider?: string | null;
+      [key: string]: unknown;
+    };
 
-type QueueProviderBinding = Record<string, unknown>;
+type QueueProviderBinding = ProviderBindingLike;
 
 export interface UpdateQueueItemInput {
   itemId?: string | null;
@@ -32,6 +35,7 @@ export interface UpdateQueueItemInput {
   installMode?: InstallMode | string | null;
   interactiveRequired?: boolean;
   forceSilent?: boolean;
+  uninstallFirst?: boolean;
   uninstallBeforeUpdate?: boolean;
   uninstallString?: string | null;
   quietUninstallString?: string | null;
@@ -61,6 +65,7 @@ export interface UpdateQueueEntry {
   status: UpdateQueueItemStatus;
   detail: string;
   interactiveRequired: boolean;
+  uninstallFirst: boolean;
   uninstallBeforeUpdate: boolean;
   uninstallString: string;
   quietUninstallString: string;
@@ -120,11 +125,13 @@ export interface UpdateQueueManagerOptions {
   onItemFinished?: ((entry: UpdateQueueEntry, state: UpdateQueueState) => void) | null;
   onQueueDrained?: ((summary: UpdateQueueDrainedSummary) => void) | null;
   generateId?: () => string;
+  t?: TranslateFn | null;
 }
 
 export interface EnqueueUpdatesOptions {
   silent?: boolean;
   forceInteractive?: boolean;
+  uninstallFirst?: boolean;
   uninstallBeforeUpdate?: boolean;
 }
 
@@ -162,9 +169,25 @@ export interface UpdateQueueManager {
 
 interface NormalizeQueueItemOptions extends EnqueueUpdatesOptions {
   generateId?: () => string;
+  t?: TranslateFn | null;
 }
 
 const MAX_HISTORY = 30;
+
+function tr(
+  translateFn: TranslateFn | null | undefined,
+  key: string,
+  params: Record<string, unknown>,
+  fallback: string
+): string {
+  if (typeof translateFn === 'function') {
+    const translated = translateFn(key, params);
+    if (typeof translated === 'string' && translated && translated !== key) {
+      return translated;
+    }
+  }
+  return fallback;
+}
 
 function defaultGenerateId(): string {
   return String(globalThis.crypto.randomUUID());
@@ -189,8 +212,10 @@ function normalizeQueueItem(
   {
     silent = false,
     forceInteractive = false,
+    uninstallFirst = false,
     uninstallBeforeUpdate = false,
     generateId = defaultGenerateId,
+    t = null,
   }: NormalizeQueueItemOptions = {}
 ): UpdateQueueEntry {
   const itemId = String(raw?.itemId || raw?.id || '').trim();
@@ -208,7 +233,9 @@ function normalizeQueueItem(
     Boolean(raw?.interactiveRequired) ||
     (installMode !== 'silent' && adwareSignal.flagged);
   const forceSilent = Boolean(raw?.forceSilent);
-  const reinstallClean = Boolean(uninstallBeforeUpdate || raw?.uninstallBeforeUpdate);
+  const reinstallClean = Boolean(
+    uninstallFirst || uninstallBeforeUpdate || raw?.uninstallFirst || raw?.uninstallBeforeUpdate
+  );
 
   let mode: UpdateQueueExecutionMode;
   if (interactiveRequired) {
@@ -221,19 +248,19 @@ function normalizeQueueItem(
     mode = installMode === 'silent' ? 'silent' : 'interactive';
   }
 
-  let detail = '🖱️ Wartend (Interaktiv)';
+  let detail = `🖱️ ${tr(t, 'queue.waitingInteractive', {}, 'Wartend (Interaktiv)')}`;
   if (reinstallClean) {
     if (interactiveRequired) {
-      detail = '🛡️ Wartend (Adware-Schutz: Deinstallieren -> Interaktiv)';
+      detail = `🛡️ ${tr(t, 'queue.waitingUninstallProtected', {}, 'Wartend (Adware-Schutz: Deinstallieren -> Interaktiv)')}`;
     } else if (mode === 'silent') {
-      detail = '⚡ Wartend (Deinstallieren -> Silent neu installieren)';
+      detail = `⚡ ${tr(t, 'queue.waitingUninstallSilent', {}, 'Wartend (Deinstallieren -> Silent neu installieren)')}`;
     } else {
-      detail = '🔄 Wartend (Deinstallieren -> Interaktiv neu installieren)';
+      detail = `🔄 ${tr(t, 'queue.waitingUninstallInteractive', {}, 'Wartend (Deinstallieren -> Interaktiv neu installieren)')}`;
     }
   } else if (interactiveRequired) {
-    detail = '🛡️ Wartend (Adware-Schutz: Interaktiv)';
+    detail = `🛡️ ${tr(t, 'queue.waitingProtected', {}, 'Wartend (Adware-Schutz: Interaktiv)')}`;
   } else if (mode === 'silent') {
-    detail = '⚡ Wartend (Silent)';
+    detail = `⚡ ${tr(t, 'queue.waitingSilent', {}, 'Wartend (Silent)')}`;
   }
 
   return {
@@ -248,6 +275,7 @@ function normalizeQueueItem(
     status: 'pending',
     detail,
     interactiveRequired,
+    uninstallFirst: reinstallClean,
     uninstallBeforeUpdate: reinstallClean,
     uninstallString: String(raw?.uninstallString || '').trim(),
     quietUninstallString: String(raw?.quietUninstallString || '').trim(),
@@ -286,6 +314,7 @@ export function createUpdateQueueManager({
   onItemFinished = null,
   onQueueDrained = null,
   generateId = defaultGenerateId,
+  t = null,
 }: UpdateQueueManagerOptions = {}): UpdateQueueManager {
   const queue: UpdateQueueEntry[] = [];
   const history: UpdateQueueEntry[] = [];
@@ -347,15 +376,15 @@ export function createUpdateQueueManager({
         activeController = controller;
 
         current.status = 'running';
-        current.detail = current.uninstallBeforeUpdate
+        current.detail = current.uninstallFirst
           ? current.mode === 'silent'
-            ? '🗑️ Deinstalliere & installiere still neu...'
-            : '🗑️ Deinstalliere & installiere neu...'
+            ? `🗑️ ${tr(t, 'queue.runningUninstallSilent', {}, 'Deinstalliere & installiere still neu...')}`
+            : `🗑️ ${tr(t, 'queue.runningUninstallInteractive', {}, 'Deinstalliere & installiere neu...')}`
           : current.mode === 'silent'
-            ? '⚡ Wird still aktualisiert...'
+            ? `⚡ ${tr(t, 'queue.runningSilent', {}, 'Wird still aktualisiert...')}`
             : current.interactiveRequired
-              ? '🛡️ Interaktive Installation (Adware-Schutz)...'
-              : '🖱️ Interaktiver Installer läuft...';
+              ? `🛡️ ${tr(t, 'queue.runningProtected', {}, 'Interaktive Installation (Adware-Schutz)...')}`
+              : `🖱️ ${tr(t, 'queue.runningInteractive', {}, 'Interaktiver Installer läuft...')}`;
         emitUpdate();
 
         let result: UpdateQueueExecutionResult | null | undefined = null;
@@ -385,15 +414,19 @@ export function createUpdateQueueManager({
         const wasAborted = controller.signal.aborted || result?.canceled || getErrorName(execError) === 'AbortError';
         if (wasAborted) {
           current.status = 'canceled';
-          current.detail = 'Abgebrochen';
+          current.detail = tr(t, 'queue.statusCanceled', {}, 'Abgebrochen');
           canceledCount++;
         } else if (execError || !result?.success) {
           current.status = 'failed';
-          current.detail = String(getErrorMessage(execError) || result?.error || 'Update fehlgeschlagen');
+          current.detail = String(
+            getErrorMessage(execError) || result?.error || tr(t, 'queue.statusFailed', {}, 'Update fehlgeschlagen')
+          );
           failedCount++;
         } else {
           current.status = 'done';
-          current.detail = current.uninstallBeforeUpdate ? 'Erfolgreich neu installiert' : 'Erfolgreich aktualisiert';
+          current.detail = current.uninstallFirst
+            ? tr(t, 'queue.statusDoneReinstalled', {}, 'Erfolgreich neu installiert')
+            : tr(t, 'queue.statusDoneUpdated', {}, 'Erfolgreich aktualisiert');
           completedCount++;
         }
 
@@ -429,7 +462,12 @@ export function createUpdateQueueManager({
 
   const enqueueUpdates = (
     items: ReadonlyArray<UpdateQueueItemInput | null | undefined> = [],
-    { silent = false, forceInteractive = false, uninstallBeforeUpdate = false }: EnqueueUpdatesOptions = {}
+    {
+      silent = false,
+      forceInteractive = false,
+      uninstallFirst = false,
+      uninstallBeforeUpdate = false,
+    }: EnqueueUpdatesOptions = {}
   ): EnqueueUpdatesResult => {
     if (!Array.isArray(items) || items.length === 0) {
       return { success: true, added: 0, skippedDuplicates: 0, state: getQueueState() };
@@ -450,8 +488,10 @@ export function createUpdateQueueManager({
       const normalized = normalizeQueueItem(raw, {
         silent: Boolean(silent),
         forceInteractive: Boolean(forceInteractive),
+        uninstallFirst: Boolean(uninstallFirst),
         uninstallBeforeUpdate: Boolean(uninstallBeforeUpdate),
         generateId,
+        t,
       });
       if (!normalized.itemId) continue;
       if (existingIds.has(normalized.itemId)) {
@@ -527,7 +567,7 @@ export function createUpdateQueueManager({
     }
 
     if (idx === 0 && queue[0].status === 'running') {
-      queue[0].detail = 'Wird abgebrochen...';
+      queue[0].detail = tr(t, 'queue.statusCanceling', {}, 'Wird abgebrochen...');
       emitUpdate();
       activeController?.abort();
       return { success: true, canceledActive: true, state: getQueueState() };
@@ -535,7 +575,7 @@ export function createUpdateQueueManager({
 
     const [removed] = queue.splice(idx, 1);
     removed.status = 'canceled';
-    removed.detail = 'Aus Warteschlange entfernt';
+    removed.detail = tr(t, 'queue.statusRemoved', {}, 'Aus Warteschlange entfernt');
     canceledCount++;
     pushHistory(removed);
     emitUpdate();
@@ -549,20 +589,20 @@ export function createUpdateQueueManager({
       const removedPending = queue.splice(1);
       for (const item of removedPending) {
         item.status = 'canceled';
-        item.detail = 'Abgebrochen';
+        item.detail = tr(t, 'queue.statusCanceled', {}, 'Abgebrochen');
         canceledCount++;
         pushHistory(item);
       }
     }
 
     if (queue[0]?.status === 'running') {
-      queue[0].detail = 'Wird abgebrochen...';
+      queue[0].detail = tr(t, 'queue.statusCanceling', {}, 'Wird abgebrochen...');
       emitUpdate();
       activeController?.abort();
     } else if (queue.length > 0) {
       const [item] = queue.splice(0, 1);
       item.status = 'canceled';
-      item.detail = 'Abgebrochen';
+      item.detail = tr(t, 'queue.statusCanceled', {}, 'Abgebrochen');
       canceledCount++;
       pushHistory(item);
       emitUpdate();

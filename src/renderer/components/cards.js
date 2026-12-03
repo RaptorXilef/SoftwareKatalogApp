@@ -328,6 +328,24 @@ function getTabBaseCount(visibleHidden) {
   return count;
 }
 
+/**
+ * Wandelt numerische oder String-Zeitstempel sicher in Millisekunden (Fallback 0) um.
+ * @param {number | string | null | undefined} value
+ * @returns {number}
+ */
+function toTimestampMs(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) return numeric;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
 function getFilteredAndSortedEntries() {
   const hasSearch = state.searchQuery.trim().length > 0;
   const visibleHidden = state.settings.visibleHiddenCats || [];
@@ -376,9 +394,9 @@ function getFilteredAndSortedEntries() {
     } else if (sortMode === 'installed') {
       if (a.item.isInstalled !== b.item.isInstalled) return a.item.isInstalled ? -1 : 1;
     } else if (sortMode === 'newest') {
-      return (b.item.addedAt || 0) - (a.item.addedAt || 0);
+      return toTimestampMs(b.item.addedAt) - toTimestampMs(a.item.addedAt);
     } else if (sortMode === 'updated') {
-      return (b.item.updatedAt || 0) - (a.item.updatedAt || 0);
+      return toTimestampMs(b.item.updatedAt) - toTimestampMs(a.item.updatedAt);
     }
 
     if (sortMode === 'webarchive' && a.st.webVersion && b.st.webVersion) {

@@ -18,8 +18,10 @@ import type { CatalogViewMode, DefaultSortModes } from './unified-packages.ts';
 import type {
   CancelAllQueueResult,
   CancelQueueItemResult,
+  EnqueueUpdatesOptions,
   ReorderQueueResult,
   UpdateQueueEntry,
+  UpdateQueueItemInput,
   UpdateQueueState,
 } from './update-queue-core.ts';
 
@@ -377,6 +379,12 @@ export interface AppUpdateCheckResult extends DynamicResponse {
   isPortable?: boolean;
 }
 
+export type EnqueueUpdatesItem = UpdateQueueItemInput;
+
+export interface EnqueueUpdatesIpcOptions extends EnqueueUpdatesOptions {
+  skipAutoAdminPrompt?: boolean;
+}
+
 export interface EnqueueUpdatesResult extends IpcResultBase {
   added?: number;
   skippedDuplicates?: number;
@@ -614,7 +622,10 @@ export interface IpcInvokeMap {
   'dismiss-job': { args: [jobId: string]; return: undefined };
 
   // Sequentielle Update-Warteschlange (5)
-  'queue-enqueue': { args: [items: unknown[], opts?: DynamicPayload]; return: EnqueueUpdatesResult };
+  'queue-enqueue': {
+    args: [items: EnqueueUpdatesItem[], opts?: EnqueueUpdatesIpcOptions];
+    return: EnqueueUpdatesResult;
+  };
   'queue-reorder': {
     args: [fromIndex: number, toIndex: number];
     return: ReorderQueueResult | (IpcResultBase & { state?: QueueState });
