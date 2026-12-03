@@ -71,14 +71,14 @@ const {
   parsePyPiSimpleIndexHtml,
   parseUvToolListOutput,
   parseUvVersionOutput,
-} = await import('../src/shared/python-parser.js');
+} = await import('../src/shared/python-parser.ts');
 const {
   isValidCargoCrateName,
   parseCargoInstallListOutput,
   parseCargoVersionOutput,
   parseCratesIoSearchJson,
   parseCratesIoShowJson,
-} = await import('../src/shared/cargo-parser.js');
+} = await import('../src/shared/cargo-parser.ts');
 const {
   extractVcpkgBasePort,
   isSafeVcpkgUninstallDir,
@@ -88,14 +88,14 @@ const {
   parseVcpkgSearchOutput,
   parseVcpkgUpgradeOutput,
   parseVcpkgVersionOutput,
-} = await import('../src/shared/vcpkg-parser.js');
+} = await import('../src/shared/vcpkg-parser.ts');
 const {
   isValidDotnetToolId,
   parseDotnetToolListOutput,
   parseDotnetVersionOutput,
   parseNugetSearchJson,
   parseNugetShowJson,
-} = await import('../src/shared/dotnet-parser.js');
+} = await import('../src/shared/dotnet-parser.ts');
 const {
   isValidPsModuleName,
   parsePowerShellVersionOutput,
@@ -103,12 +103,12 @@ const {
   parsePsGalleryODataJson,
   parsePsGalleryShowEntry,
   parsePsInstalledModulesJson,
-} = await import('../src/shared/psgallery-parser.js');
-const { mergeInstalledSoftware } = await import('../src/shared/installed-merger.js');
+} = await import('../src/shared/psgallery-parser.ts');
+const { mergeInstalledSoftware } = await import('../src/shared/installed-merger.ts');
 const { buildUnifiedPackages, getPackageStatus, getProviderBadgeInfo } = await import(
-  '../src/shared/unified-packages.js'
+  '../src/shared/unified-packages.ts'
 );
-const { evaluateBundleStatus, planBundleExecution, sortBundleItems } = await import('../src/shared/bundles-logic.js');
+const { evaluateBundleStatus, planBundleExecution, sortBundleItems } = await import('../src/shared/bundles-logic.ts');
 const { getProvider, isProviderEnabled, listProvidersInfo } = await import('../src/main/providers/registry.js');
 
 after(() => {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { buildSafeSpawnSpec } from '../shared/cli-spawn-logic.js';
+import { buildSafeSpawnSpec } from '../shared/cli-spawn-logic.ts';
 
 export const PIPE_PREFIX = 'SoftwareKatalog_Elev_';
 

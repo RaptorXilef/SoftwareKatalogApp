@@ -14,7 +14,7 @@ import {
   resolveInstallExecutionPlan,
   sanitizeInnoInfFileName,
   sanitizeSilentArgs,
-} from '../src/shared/installer-logic.js';
+} from '../src/shared/installer-logic.ts';
 
 describe('installer-logic: Installer-Typ-Erkennung', () => {
   it('erkennt .msi direkt anhand der Dateiendung', () => {

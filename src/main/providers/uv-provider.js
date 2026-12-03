@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { isValidPythonPackageName, parseUvToolListOutput, parseUvVersionOutput } from '../../shared/python-parser.js';
+import { isValidPythonPackageName, parseUvToolListOutput, parseUvVersionOutput } from '../../shared/python-parser.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import {

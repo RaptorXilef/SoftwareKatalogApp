@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, Menu, nativeImage, Tray } from 'electron';
-import { buildTrayMenuDescriptors, formatTrayTooltip } from '../shared/background-update-logic.js';
-import { t } from '../shared/i18n.js';
-import { extractPngFromIcoBuffer } from '../shared/ico-logic.js';
+import { buildTrayMenuDescriptors, formatTrayTooltip } from '../shared/background-update-logic.ts';
+import { t } from '../shared/i18n.ts';
+import { extractPngFromIcoBuffer } from '../shared/ico-logic.ts';
 import { getAppFolder } from './config.js';
 
 /** @type {Tray | null} */

@@ -2,15 +2,15 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { dialog } from 'electron';
-import { buildPersistentIconIndexKeys, createIconCacheIndex } from '../shared/icon-cache-store.js';
+import { buildPersistentIconIndexKeys, createIconCacheIndex } from '../shared/icon-cache-store.ts';
 import {
   deriveManualBindingsFromItem,
   isBindingRejected,
   mergeProviderBindings,
   normalizeProviderBinding,
   normalizeRejectedBindings,
-} from '../shared/multi-provider-logic.js';
-import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
+} from '../shared/multi-provider-logic.ts';
+import { normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
 import {
   SCHEMA_VERSIONS,
   validateCatalogJson,

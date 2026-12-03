@@ -1,15 +1,15 @@
-import { getSelectedDownloadableArchiveItems, matchesCatalogStatusFilter } from '../../shared/catalog-filter-logic.js';
-import { buildCatalogTableRowModel, getCatalogTableColumns } from '../../shared/catalog-table-logic.js';
-import { getInstallModeBadge } from '../../shared/installer-logic.js';
-import { formatScanProgressBanner, formatSourceNameList } from '../../shared/scan-progress-logic.js';
-import { scoreCatalogItem } from '../../shared/search.js';
+import { getSelectedDownloadableArchiveItems, matchesCatalogStatusFilter } from '../../shared/catalog-filter-logic.ts';
+import { buildCatalogTableRowModel, getCatalogTableColumns } from '../../shared/catalog-table-logic.ts';
+import { getInstallModeBadge } from '../../shared/installer-logic.ts';
+import { formatScanProgressBanner, formatSourceNameList } from '../../shared/scan-progress-logic.ts';
+import { scoreCatalogItem } from '../../shared/search.ts';
 import {
   canDownloadOnline,
   isPackageVisible,
   matchesProviderFilter,
   matchesUpdateScope,
-} from '../../shared/unified-packages.js';
-import { compareVersions } from '../../shared/version.js';
+} from '../../shared/unified-packages.ts';
+import { compareVersions } from '../../shared/version.ts';
 import {
   evaluateItemPolicy,
   getActiveFilterMode,

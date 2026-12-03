@@ -11,8 +11,8 @@ import {
   parsePnpmLockYaml,
   parseUvLock,
   parseYarnLock,
-} from '../src/shared/dev-projects-logic.js';
-import { buildDevDependencyGraph, buildDevDependencyTree, filterDevDependencies } from '../src/shared/dev-ui-logic.js';
+} from '../src/shared/dev-projects-logic.ts';
+import { buildDevDependencyGraph, buildDevDependencyTree, filterDevDependencies } from '../src/shared/dev-ui-logic.ts';
 
 describe('classifySemverUpdates', () => {
   it('separates highest stable patch, minor, and major targets and skips pre-releases for stable current', () => {

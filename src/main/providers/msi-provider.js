@@ -1,14 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { classifyInstallerExitCode } from '../../shared/installer-logic.js';
+import { classifyInstallerExitCode } from '../../shared/installer-logic.ts';
 import {
   buildMsiInstallArgs,
   buildMsiUninstallArgs,
   normalizeMsiProductCode,
   parseMsiRegistryEntries,
-} from '../../shared/msi-parser.js';
-import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.js';
-import { extractVersion } from '../../shared/version.js';
+} from '../../shared/msi-parser.ts';
+import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
+import { extractVersion } from '../../shared/version.ts';
 import { checkArchiveTargetCollision, linkPackageToArchive } from '../archive-linker.js';
 import { evaluatePackageAccess } from '../auth-service.js';
 import { verifyInstallerBinary } from '../binary-integrity.js';

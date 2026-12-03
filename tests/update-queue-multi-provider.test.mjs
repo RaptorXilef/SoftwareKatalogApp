@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { resolveUpdateExecutionTarget } from '../src/shared/multi-provider-logic.js';
-import { createUpdateQueueManager } from '../src/shared/update-queue-core.js';
+import { resolveUpdateExecutionTarget } from '../src/shared/multi-provider-logic.ts';
+import { createUpdateQueueManager } from '../src/shared/update-queue-core.ts';
 
 describe('update-queue & multi-provider Ausfuehrungspfad', () => {
   it('waehlt den Gewinner-Provider nach providerPriority und newest-version fuer die echte Ausfuehrung', async () => {

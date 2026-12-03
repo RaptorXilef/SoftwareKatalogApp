@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { scoreCatalogItem } from '../../shared/search.js';
-import { compareVersions, extractVersion } from '../../shared/version.js';
+import { scoreCatalogItem } from '../../shared/search.ts';
+import { compareVersions, extractVersion } from '../../shared/version.ts';
 import { loadCatalogWithLiveStatus } from '../catalog-service.js';
 import { getConfig } from '../config.js';
 import { executeAndVerifyInstaller } from '../windows-tools.js';

@@ -1,4 +1,4 @@
-import { summarizeUpdateExecutionOptions } from '../../shared/catalog-filter-logic.js';
+import { summarizeUpdateExecutionOptions } from '../../shared/catalog-filter-logic.ts';
 import { evaluateItemPolicy } from '../state.js';
 import { t } from '../utils/i18n.js';
 import { escapeHTML } from '../utils/sanitize.js';

@@ -4,12 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { detectInstallerFile } from '../src/main/installer-detector.js';
-import { planBundleExecution } from '../src/shared/bundles-logic.js';
+import { planBundleExecution } from '../src/shared/bundles-logic.ts';
 import {
   detectAdwareSignals,
   detectInstallerFromBuffer,
   resolveInstallExecutionPlan,
-} from '../src/shared/installer-logic.js';
+} from '../src/shared/installer-logic.ts';
 
 describe('installer-detector: Typ-Erkennung & Adware-Heuristik', () => {
   let tempDir;

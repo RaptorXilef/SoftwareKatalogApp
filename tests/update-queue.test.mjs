@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createUpdateQueueManager } from '../src/shared/update-queue-core.js';
+import { createUpdateQueueManager } from '../src/shared/update-queue-core.ts';
 
 function createDeferred() {
   let resolve;

@@ -6,8 +6,8 @@ import {
   parseCargoVersionOutput,
   parseCratesIoSearchJson,
   parseCratesIoShowJson,
-} from '../../shared/cargo-parser.js';
-import { compareVersions } from '../../shared/version.js';
+} from '../../shared/cargo-parser.ts';
+import { compareVersions } from '../../shared/version.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';

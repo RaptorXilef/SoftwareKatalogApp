@@ -16,9 +16,9 @@ import {
   normalizeBackgroundSettings,
   removeAutoUpdateEntry,
   upsertAutoUpdateEntry,
-} from '../src/shared/background-update-logic.js';
-import { createI18n } from '../src/shared/i18n.js';
-import { createDefaultAccessPolicy } from '../src/shared/policy-logic.js';
+} from '../src/shared/background-update-logic.ts';
+import { createI18n } from '../src/shared/i18n.ts';
+import { createDefaultAccessPolicy } from '../src/shared/policy-logic.ts';
 
 describe('background-update-logic: CLI-Flags, Tooltip & Normalisierung', () => {
   it('erkennt --tray und --minimized unabhaengig von Gross-/Kleinschreibung', () => {

@@ -1,18 +1,18 @@
 import os from 'node:os';
 import path from 'node:path';
-import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.js';
+import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
 import {
   isValidSourceName,
   isValidSourceUrl,
   PROVIDER_SOURCE_TEMPLATES,
   parseScoopBucketListOutput,
-} from '../../shared/provider-sources-parser.js';
+} from '../../shared/provider-sources-parser.ts';
 import {
   parseScoopExportJson,
   parseScoopInfoOutput,
   parseScoopSearchOutput,
   parseScoopStatusOutput,
-} from '../../shared/scoop-parser.js';
+} from '../../shared/scoop-parser.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createCliAvailabilityChecker, createPowerShellBootstrapRunner } from './manager-bootstrap.js';

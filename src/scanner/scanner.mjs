@@ -11,14 +11,14 @@ import {
   normalizeArchivePaths,
   normalizePathKey,
   sortArchiveSetupFiles,
-} from '../shared/multi-archive-logic.js';
+} from '../shared/multi-archive-logic.ts';
 import {
   deriveManualBindingsFromItem,
   mergeProviderBindings,
   normalizeRejectedBindings,
-} from '../shared/multi-provider-logic.js';
-import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
-import { resolveScannerAppDir } from '../shared/scanner-path-logic.js';
+} from '../shared/multi-provider-logic.ts';
+import { normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
+import { resolveScannerAppDir } from '../shared/scanner-path-logic.ts';
 import {
   validateCatalogJson,
   validateConfigJson,

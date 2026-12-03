@@ -5,7 +5,7 @@ import {
   mergeDevAuditReports,
   parseComposerAuditJson,
   parseNpmAuditJson,
-} from '../../shared/dev-bundles-logic.js';
+} from '../../shared/dev-bundles-logic.ts';
 import {
   buildDevAuditCommand,
   buildDevAuditFixCommand,
@@ -23,10 +23,10 @@ import {
   parsePackageJsonDirect,
   parsePyprojectTomlDirect,
   SUPPORTED_DEV_MANAGERS,
-} from '../../shared/dev-projects-logic.js';
-import { parseNugetSearchJson } from '../../shared/dotnet-parser.js';
-import { parseNpmSearchJson } from '../../shared/npm-parser.js';
-import { normalizePythonPackageName } from '../../shared/python-parser.js';
+} from '../../shared/dev-projects-logic.ts';
+import { parseNugetSearchJson } from '../../shared/dotnet-parser.ts';
+import { parseNpmSearchJson } from '../../shared/npm-parser.ts';
+import { normalizePythonPackageName } from '../../shared/python-parser.ts';
 import { runDevManagerCli } from './dev-cli.js';
 import { getDevProject } from './dev-projects-service.js';
 import { scanDevProject } from './dev-scanner.js';

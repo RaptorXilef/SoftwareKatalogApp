@@ -11,10 +11,10 @@ import {
   planBundleExecution,
   resolveImportedBundleId,
   validateImportBundlesPayload,
-} from '../shared/bundles-logic.js';
+} from '../shared/bundles-logic.ts';
 import { SCHEMA_VERSIONS } from '../shared/schema-validator.ts';
-import { buildUnifiedPackages, canDownloadOnline } from '../shared/unified-packages.js';
-import { extractVersion, sanitizeFileName } from '../shared/version.js';
+import { buildUnifiedPackages, canDownloadOnline } from '../shared/unified-packages.ts';
+import { extractVersion, sanitizeFileName } from '../shared/version.ts';
 import { checkArchiveTargetCollision, findExistingArchiveLink, linkPackageToArchive } from './archive-linker.js';
 import { evaluatePackageAccess } from './auth-service.js';
 import { loadCatalogWithLiveStatus } from './catalog-service.js';
@@ -225,7 +225,7 @@ export async function importBundle() {
 
     const validation = validateImportBundlesPayload(parsed);
     if (!validation.valid) {
-      return { success: false, error: validation.error };
+      return { success: false, error: 'error' in validation ? validation.error : 'Ungueltiges Buendel-Format.' };
     }
 
     const now = Date.now();

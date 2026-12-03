@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseChocoInfoOutput, parseChocoListOutput, parseChocoOutdatedOutput } from '../src/shared/choco-parser.js';
-import { mergeInstalledSoftware } from '../src/shared/installed-merger.js';
+import { parseChocoInfoOutput, parseChocoListOutput, parseChocoOutdatedOutput } from '../src/shared/choco-parser.ts';
+import { mergeInstalledSoftware } from '../src/shared/installed-merger.ts';
 import { validateRegistryDumpJson } from '../src/shared/schema-validator.ts';
-import { parseScoopExportJson, parseScoopStatusOutput } from '../src/shared/scoop-parser.js';
-import { parseWingetListOutput, parseWingetShowOutput, parseWingetUpgradeOutput } from '../src/shared/winget-parser.js';
+import { parseScoopExportJson, parseScoopStatusOutput } from '../src/shared/scoop-parser.ts';
+import { parseWingetListOutput, parseWingetShowOutput, parseWingetUpgradeOutput } from '../src/shared/winget-parser.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES_DIR = path.join(__dirname, 'fixtures');

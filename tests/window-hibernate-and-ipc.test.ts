@@ -11,7 +11,7 @@ import {
   type IpcInvokeMap,
   isCoreIpcInvokeChannel,
 } from '../src/shared/ipc-contract.ts';
-import { createProviderCache } from '../src/shared/provider-cache.js';
+import { createProviderCache } from '../src/shared/provider-cache.ts';
 import {
   createWindowHibernateController,
   DEFAULT_TRAY_HIBERNATE_GRACE_MS,
@@ -53,7 +53,7 @@ describe('Tray-Hibernate & Window-Lifecycle (window-hibernate-logic.ts)', () => 
 
   it('fuehrt Teardown nach Kulanzzeit aus und bricht Timer sauber ab, wenn Fenster vorher wieder geoeffnet wird', () => {
     let now = 1_000;
-    let scheduledFn: (() => void) | null = null;
+    const timerState: { fn: (() => void) | null } = { fn: null };
     let scheduledMs = 0;
     let clearedCount = 0;
     let hibernateCalls = 0;
@@ -67,13 +67,13 @@ describe('Tray-Hibernate & Window-Lifecycle (window-hibernate-logic.ts)', () => 
       },
       nowFn: () => now,
       setTimerFn: (fn, ms) => {
-        scheduledFn = fn;
+        timerState.fn = fn;
         scheduledMs = ms;
         return 123;
       },
       clearTimerFn: () => {
         clearedCount++;
-        scheduledFn = null;
+        timerState.fn = null;
       },
     });
 
@@ -91,8 +91,8 @@ describe('Tray-Hibernate & Window-Lifecycle (window-hibernate-logic.ts)', () => 
     // 3. Erneut ins Tray schliessen und Kulanzzeit ablaufen lassen -> Teardown wird ausgefuehrt
     assert.equal(ctrl.scheduleHibernate({ reason: 'close-to-tray' }), true);
     now += 45_000;
-    assert.ok(scheduledFn);
-    scheduledFn();
+    assert.ok(timerState.fn);
+    timerState.fn();
     assert.equal(hibernateCalls, 1);
     assert.equal(ctrl.getSnapshot().hibernated, true);
     assert.equal(ctrl.getSnapshot().hibernateCount, 1);
@@ -101,8 +101,8 @@ describe('Tray-Hibernate & Window-Lifecycle (window-hibernate-logic.ts)', () => 
     ctrl.markWindowShown();
     assert.equal(ctrl.scheduleHibernate({ reason: 'close-to-tray' }), true);
     windowCanHibernate = false;
-    assert.ok(scheduledFn);
-    scheduledFn();
+    assert.ok(timerState.fn);
+    timerState.fn();
     assert.equal(hibernateCalls, 1);
     assert.equal(ctrl.getSnapshot().hibernated, false);
   });

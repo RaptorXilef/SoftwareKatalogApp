@@ -1,6 +1,6 @@
 import { createProviderCircuitBreaker, shouldTripProviderCircuit } from '../../shared/circuit-breaker-logic.ts';
-import { resolveUpdateExecutionTarget } from '../../shared/multi-provider-logic.js';
-import { normalizeProviderCategory, normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.js';
+import { resolveUpdateExecutionTarget } from '../../shared/multi-provider-logic.ts';
+import { normalizeProviderCategory, normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
 import { evaluatePackageAccess } from '../auth-service.js';
 import { loadCatalogWithLiveStatus } from '../catalog-service.js';
 import { getConfig, saveConfig } from '../config.js';

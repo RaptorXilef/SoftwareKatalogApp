@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createProviderCache, DEFAULT_CACHE_TTL_MS } from '../src/shared/provider-cache.js';
+import { createProviderCache, DEFAULT_CACHE_TTL_MS } from '../src/shared/provider-cache.ts';
 
 describe('createProviderCache', () => {
   let tempDir;

@@ -6,7 +6,7 @@ import {
   getUnmatchedArchiveItems,
   matchArchiveWithInstalledWinget,
   rankSearchCandidates,
-} from '../src/shared/archive-matcher-logic.js';
+} from '../src/shared/archive-matcher-logic.ts';
 
 describe('archive-matcher-logic: Stufe 1 (installierte Winget-Pakete)', () => {
   it('filtert Archiv-Ordner ohne packageId/wingetId und ordnet sichere PC-Treffer vorab zu', () => {

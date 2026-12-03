@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, net, shell } from 'electron';
-import { buildPersistentIconIndexKeys, createIconCacheIndex } from '../shared/icon-cache-store.js';
+import { buildPersistentIconIndexKeys, createIconCacheIndex } from '../shared/icon-cache-store.ts';
 import {
   buildIconCacheKey,
   deriveGitHubAvatarUrl,
@@ -17,36 +17,36 @@ import {
   parseFaviconLinksFromHtml,
   scoreExecutableCandidate,
   selectBestAppxLogoFile,
-} from '../shared/icon-logic.js';
+} from '../shared/icon-logic.ts';
 import {
   isCrypticStoreId,
   isUnknownVersionString,
   matchAppxEntryForPackage,
   mergeInstalledSoftware,
   pickBestDisplayName,
-} from '../shared/installed-merger.js';
+} from '../shared/installed-merger.ts';
 import {
   classifyInstallerExitCode,
   normalizeInstallMode,
   resolveInstallExecutionPlan,
   sanitizeInnoInfFileName,
   sanitizeSilentArgs,
-} from '../shared/installer-logic.js';
+} from '../shared/installer-logic.ts';
 import {
   clusterInstalledPackages,
   mergeProviderBindings,
   normalizeProviderBinding,
-} from '../shared/multi-provider-logic.js';
-import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
-import { normalizePythonPackageName } from '../shared/python-parser.js';
+} from '../shared/multi-provider-logic.ts';
+import { normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
+import { normalizePythonPackageName } from '../shared/python-parser.ts';
 import {
   createScanProgressState,
   markScanFinished,
   markScanPhaseMerging,
   markScanSourceDone,
-} from '../shared/scan-progress-logic.js';
+} from '../shared/scan-progress-logic.ts';
 import { validateRegistryDumpJson } from '../shared/schema-validator.ts';
-import { compareVersions, extractVersion } from '../shared/version.js';
+import { compareVersions, extractVersion } from '../shared/version.ts';
 import { clearArchiveIconCache, getArchiveIconCacheStats, invalidateArchiveIcon } from './archive-icon-cache.js';
 import { evaluatePackageAccess } from './auth-service.js';
 import { verifyInstallerBinary } from './binary-integrity.js';
@@ -61,6 +61,7 @@ import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig, saveConfigAs
 import { isAdminSessionActive, runStartProcessElevated } from './elevated-helper.js';
 import { loadInstalledSnapshotAsync, saveInstalledSnapshotAsync } from './installed-snapshot.js';
 import { detectInstallerFile } from './installer-detector.js';
+import { broadcastIpcEvent } from './ipc-typed.ts';
 import { createJob } from './jobs.js';
 import { appLog } from './logger.js';
 import {
@@ -1161,15 +1162,11 @@ let activeInstalledScanSilent = false;
 
 /**
  * Sendet Live-Fortschritt des PC-/Provider-Scans an alle Renderer-Fenster.
- * @param {import('../shared/scan-progress-logic.js').ScanProgressState} progressState
+ * @param {import('../shared/scan-progress-logic.ts').ScanProgressState} progressState
  */
 function broadcastInstalledScanProgress(progressState) {
   try {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
-        win.webContents.send('installed-scan-progress', progressState);
-      }
-    }
+    broadcastIpcEvent(BrowserWindow.getAllWindows(), 'installed-scan-progress', progressState);
   } catch {
     // In Headless-/Test-Umgebungen ohne Fenster ignorieren
   }

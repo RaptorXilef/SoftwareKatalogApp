@@ -1,12 +1,12 @@
-import { normalizeSourceUrl } from '../../shared/provider-sources-parser.js';
+import { normalizeSourceUrl } from '../../shared/provider-sources-parser.ts';
 import {
   isValidPythonPackageName,
   normalizePythonPackageName,
   parsePyPiPackageJson,
   parsePyPiSearchHtml,
   parsePyPiSimpleIndexHtml,
-} from '../../shared/python-parser.js';
-import { compareVersions, extractVersion } from '../../shared/version.js';
+} from '../../shared/python-parser.ts';
+import { compareVersions, extractVersion } from '../../shared/version.ts';
 import { fetchRegistryJson } from './npm-registry-client.js';
 import { getWingetCache } from './winget-provider.js';
 

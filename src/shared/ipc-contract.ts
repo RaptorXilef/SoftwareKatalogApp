@@ -4,10 +4,28 @@
  * voll kompatibel mit Browser/Renderer-Bundle und nativem Node-Type-Stripping).
  */
 
-export type ScanMode = 'all' | 'online-only' | 'archive-only' | 'pc-only';
-export type CatalogViewMode = 'cards' | 'table';
+import type { Bundle } from './bundles-logic.ts';
+import type { DevBundle } from './dev-bundles-logic.ts';
+import type { DevProjectRecord } from './dev-projects-logic.ts';
+import type { AvailableLocaleInfo, MessageDictionary } from './i18n.ts';
+import type { IgnoreEntry } from './ignore-logic.ts';
+import type { AccessPolicy } from './policy-logic.ts';
+import type { MultiProviderStrategy } from './provider-lifecycle-logic.ts';
+import type { CheckWebVersionsOptions, ScanLocalVersionsOptions, ScanMode } from './scan-orchestrator-logic.ts';
+import type { ScanProgressState } from './scan-progress-logic.ts';
+import type { SettingsSavePayload } from './settings-draft-logic.ts';
+import type { CatalogViewMode } from './unified-packages.ts';
+import type {
+  CancelAllQueueResult,
+  CancelQueueItemResult,
+  ReorderQueueResult,
+  UpdateQueueEntry,
+  UpdateQueueState,
+} from './update-queue-core.ts';
+
+export type { CatalogViewMode, MultiProviderStrategy, ScanMode };
+
 export type MainTabId = 'updates' | 'installed' | 'archive' | 'discover' | 'bundles' | 'dev';
-export type MultiProviderStrategy = 'priority-first' | 'newest-version';
 
 export interface ProviderBinding {
   provider: string;
@@ -144,29 +162,9 @@ export interface JobSnapshot {
   action: { label: string; type: string; itemId?: string } | null;
 }
 
-export interface QueueItem {
-  queueId: string;
-  itemId?: string;
-  name: string;
-  status: string;
-  progress?: number | null;
-  detail?: string;
-  error?: string;
-  [key: string]: unknown;
-}
+export type QueueItem = UpdateQueueEntry;
 
-export interface QueueState {
-  isRunning: boolean;
-  queue: QueueItem[];
-  history?: QueueItem[];
-  activeCount?: number;
-  pendingCount?: number;
-  completedCount?: number;
-  failedCount?: number;
-  canceledCount?: number;
-  currentQueueId?: string | null;
-  [key: string]: unknown;
-}
+export type QueueState = UpdateQueueState;
 
 export interface BackgroundStatus {
   isChecking: boolean;
@@ -188,13 +186,16 @@ export interface AutostartStatus {
   [key: string]: unknown;
 }
 
-export interface InstalledScanProgress {
-  active: boolean;
-  percent: number;
-  completed: number;
-  total: number;
-  phase?: string;
-  sources?: Array<{ id: string; label: string; status: string; error?: string }>;
+export type InstalledScanProgress = ScanProgressState;
+
+export interface I18nState {
+  configuredLanguage: string;
+  activeLocale: string;
+  messages: MessageDictionary;
+  fallbackMessages: MessageDictionary;
+  availableLocales: AvailableLocaleInfo[];
+  userLocalesDir: string;
+  [key: string]: unknown;
 }
 
 export interface IpcResultBase {
@@ -203,9 +204,46 @@ export interface IpcResultBase {
   canceled?: boolean;
   alreadyRunning?: boolean;
   authRequired?: boolean;
+  notFound?: boolean;
+  unavailable?: boolean;
   code?: string;
   [key: string]: unknown;
 }
+
+/**
+ * Discriminated-Union-Basis fuer typische `{ success: true, ... } | { success: false, error?: string }` IPC-Antworten.
+ * Kompatibel mit striktem TypeScript (`if (res.success)` narrowed auf die Nutzdaten) und Legacy-JS-Aufrufern.
+ */
+export type IpcActionResult<TData extends object = object> =
+  | ({
+      success: true;
+      error?: undefined;
+      canceled?: undefined;
+      alreadyRunning?: undefined;
+      authRequired?: undefined;
+      notFound?: undefined;
+      unavailable?: undefined;
+      code?: undefined;
+    } & TData)
+  | ({
+      success: false;
+      error?: string;
+      canceled?: boolean;
+      alreadyRunning?: boolean;
+      authRequired?: boolean;
+      notFound?: boolean;
+      unavailable?: boolean;
+      code?: string;
+    } & Partial<TData>);
+
+export type DynamicPayload = Record<string, unknown>;
+export type DynamicResponse = Record<string, unknown> & {
+  success?: boolean;
+  error?: string;
+  canceled?: boolean;
+  authRequired?: boolean;
+  code?: string;
+};
 
 export interface InstalledScanResult extends IpcResultBase {
   online?: boolean;
@@ -253,22 +291,57 @@ export interface AuthStatus {
   enabled?: boolean;
   isAdmin?: boolean;
   authenticated?: boolean;
-  accessPolicy?: Record<string, unknown>;
+  accessPolicy?: AccessPolicy | Record<string, unknown>;
   [key: string]: unknown;
 }
 
 export interface DevScanResult extends IpcResultBase {
   unavailable?: boolean;
-  project?: { id?: string; name?: string } & Record<string, unknown>;
+  project?: DevProjectRecord | (Partial<DevProjectRecord> & Record<string, unknown>);
   installed?: unknown[];
   updates?: unknown[];
 }
 
 export interface EnqueueUpdatesResult extends IpcResultBase {
   added?: number;
+  skippedDuplicates?: number;
+  state?: QueueState;
   blockedCount?: number;
   blockedItems?: Array<{ error?: string } & Record<string, unknown>>;
-  adminPrompt?: { canceled?: boolean };
+  adminPrompt?: { attempted?: boolean; canceled?: boolean; [key: string]: unknown };
+}
+
+export interface ExtractCachedAppIconPayload {
+  id: string;
+  name?: string;
+  packageManager?: string;
+  packageId?: string;
+  executablePath?: string;
+  installLocation?: string;
+  displayIcon?: string;
+  uninstallString?: string;
+  homepage?: string;
+  webVersionUrl?: string;
+  links?: unknown[];
+  appxPackageFamilyName?: string;
+  allowOnlineFallback?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ExecuteInstallerPayload {
+  itemId: string;
+  itemName: string;
+  itemPath?: string;
+  sourcePath: string;
+  action?: string;
+  installMode?: string;
+  silent?: boolean;
+  allowSilent?: boolean;
+  silentArgs?: string;
+  innoInfFile?: string;
+  targetVersion?: string;
+  useJob?: boolean;
+  [key: string]: unknown;
 }
 
 export interface DetectInstallerPayload {
@@ -330,6 +403,11 @@ export interface SelectDirOptions {
   [key: string]: unknown;
 }
 
+export interface FileDialogFilter {
+  name: string;
+  extensions: string[];
+}
+
 export interface AppInfo {
   version: string;
   installKind: string;
@@ -339,41 +417,289 @@ export interface AppInfo {
   dataDir: string;
 }
 
+export interface IgnoredUpdatesResult extends IpcResultBase {
+  entry?: IgnoreEntry | ({ id?: string } & Record<string, unknown>);
+  entries?: IgnoreEntry[];
+  userEntries?: IgnoreEntry[];
+  adminEntries?: IgnoreEntry[];
+}
+
+export interface ProviderShowResult extends DynamicResponse {
+  package?: {
+    name?: string;
+    version?: string;
+    installerType?: string;
+    releaseDate?: string;
+    sha256?: string;
+    homepage?: string;
+    publisherUrl?: string;
+    repositoryUrl?: string;
+  } & Record<string, unknown>;
+  fromCache?: boolean;
+  isStale?: boolean;
+  updatedAt?: number;
+}
+
+export interface ProviderSearchResponse extends DynamicResponse {
+  results?: ProviderSearchResult[];
+  byProvider?: Record<string, { success?: boolean; error?: string; hint?: string; results?: ProviderSearchResult[] }>;
+}
+
+export interface ProviderSourcesResponse extends DynamicResponse {
+  sources?: unknown[];
+  templates?: unknown[];
+  requiresAdmin?: boolean;
+  mode?: string;
+  hint?: string;
+}
+
+export interface ArchiveCollisionResult extends DynamicResponse {
+  valid?: boolean;
+  targetDir?: string;
+  hasMetadata?: boolean;
+  existingMeta?: Record<string, unknown>;
+}
+
+export interface WingetMatcherScanResult extends DynamicResponse {
+  entries?: WingetMatcherEntry[];
+  stats?: { stage1: number; stage2: number; unmatched: number };
+  totalArchive?: number;
+  alreadyLinked?: number;
+  partial?: boolean;
+}
+
+export interface BundleMutationResult extends DynamicResponse {
+  bundle?: Bundle | (Partial<Bundle> & Record<string, unknown>);
+  bundles?: Bundle[];
+  importedCount?: number;
+}
+
+export interface DevBundleMutationResult extends DynamicResponse {
+  bundle?: DevBundle | (Partial<DevBundle> & Record<string, unknown>);
+  bundles?: DevBundle[];
+  importedCount?: number;
+}
+
+export interface DevProjectMutationResult extends DynamicResponse {
+  project?: DevProjectRecord | (Partial<DevProjectRecord> & Record<string, unknown>);
+}
+
+export interface DevActionResult extends DynamicResponse {
+  scan?: DevScanResult;
+}
+
+export interface ChangelogEntry {
+  version?: string;
+  title?: string;
+  date?: string;
+  url?: string;
+  body?: string;
+}
+
+export interface ChangelogResult extends DynamicResponse {
+  entries?: ChangelogEntry[];
+  externalUrl?: string;
+}
+
+export interface SoftwareMetadataResult extends DynamicResponse {
+  metadata?: {
+    description?: string;
+    tags?: string[];
+    links?: Record<string, string>;
+  };
+}
+
 /**
- * Typisierte Zuordnung aller zentralen `ipcMain.handle` / `ipcRenderer.invoke` Channels.
+ * Vollstaendige, lueckenlose Zuordnung aller 148 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
  */
 export interface IpcInvokeMap {
+  // Multi-Job-Manager (3)
   'get-jobs': { args: []; return: JobSnapshot[] };
   'cancel-job': { args: [jobId: string]; return: boolean };
   'dismiss-job': { args: [jobId: string]; return: undefined };
-  'queue-enqueue': { args: [items: unknown[], opts?: Record<string, unknown>]; return: EnqueueUpdatesResult };
-  'queue-reorder': { args: [fromIndex: number, toIndex: number]; return: IpcResultBase & { state?: QueueState } };
-  'queue-cancel-item': { args: [queueId: string]; return: IpcResultBase };
-  'queue-cancel-all': { args: []; return: IpcResultBase };
+
+  // Sequentielle Update-Warteschlange (5)
+  'queue-enqueue': { args: [items: unknown[], opts?: DynamicPayload]; return: EnqueueUpdatesResult };
+  'queue-reorder': {
+    args: [fromIndex: number, toIndex: number];
+    return: ReorderQueueResult | (IpcResultBase & { state?: QueueState });
+  };
+  'queue-cancel-item': { args: [queueId: string]; return: CancelQueueItemResult | IpcResultBase };
+  'queue-cancel-all': { args: []; return: CancelAllQueueResult | IpcResultBase };
   'queue-get-state': { args: []; return: QueueState };
+
+  // Ignorierliste fuer Updates (7)
+  'ignore-load': { args: []; return: IgnoredUpdatesResult };
+  'ignore-add': { args: [entry: DynamicPayload]; return: IgnoredUpdatesResult };
+  'ignore-remove': { args: [entryId: string, opts?: DynamicPayload]; return: IgnoredUpdatesResult };
+  'ignore-set-scope': { args: [entryId: string, scope: string]; return: IgnoredUpdatesResult };
+  'ignore-clear': { args: [opts?: DynamicPayload]; return: IgnoredUpdatesResult };
+  'ignore-export': { args: [opts?: DynamicPayload]; return: IpcResultBase };
+  'ignore-import': { args: [opts?: DynamicPayload]; return: IgnoredUpdatesResult };
+
+  // Katalog & Scanner (6)
   'load-catalog': { args: []; return: CatalogItem[] };
   'run-scan': { args: [mode?: string]; return: IpcResultBase };
   'scan-single': { args: [folderPath: string]; return: IpcResultBase };
-  'save-meta-json': { args: [targetPath: string, data: Record<string, unknown>]; return: IpcResultBase };
-  'scan-local-versions': { args: [opts?: Record<string, unknown>]; return: IpcResultBase };
+  'save-meta-json': { args: [targetPath: string, data: DynamicPayload]; return: IpcResultBase };
+  'add-software': { args: []; return: IpcResultBase };
+  'add-software-from-path': { args: [targetDir: string]; return: IpcResultBase };
+
+  // Medien (4)
+  'add-media': { args: [targetPath: string, filePaths: string[]]; return: IpcResultBase };
+  'add-icon': { args: [targetPath: string, filePath: string]; return: IpcResultBase };
+  'delete-media': { args: [targetPath: string, mediaPath: string]; return: IpcResultBase };
+  'extract-exe-icon': { args: [exePath: string, targetDir: string]; return: IpcResultBase };
+
+  // PC-Versionen & Installation (15)
+  'scan-local-versions': {
+    args: [opts?: ScanLocalVersionsOptions | DynamicPayload];
+    return: IpcResultBase & { count?: number; versions?: Record<string, string> };
+  };
   'scan-installed-software': {
     args: [opts?: { silent?: boolean; online?: boolean; includeSystemComponents?: boolean }];
     return: InstalledScanResult;
   };
   'check-online-provider-upgrades': { args: [opts?: { silent?: boolean }]; return: InstalledScanResult };
   'load-installed-snapshot': { args: []; return: InstalledSnapshotResult };
+  'extract-cached-app-icon': {
+    args: [payload: ExtractCachedAppIconPayload];
+    return: IpcResultBase & { iconPath?: string; fromCache?: boolean };
+  };
+  'icon-cache-stats': { args: []; return: DynamicResponse };
+  'icon-cache-clear': { args: []; return: IpcResultBase };
+  'uninstall-software': { args: [payload: DynamicPayload]; return: IpcResultBase };
+  'auto-detect-path': { args: [names: string[]]; return: IpcResultBase & { path?: string } };
+  'auto-detect-all': { args: []; return: IpcResultBase & { found?: number; total?: number } };
+  'get-installed-apps': { args: []; return: unknown[] };
   'detect-installer': { args: [payload?: DetectInstallerPayload]; return: DetectInstallerResult };
-  'copy-files-to-pc': { args: [sourceFiles: string[]]; return: IpcResultBase & { dest?: string } };
-  'select-dir': { args: [opts?: SelectDirOptions]; return: string | null };
+  'record-inno-inf': { args: [payload: DynamicPayload]; return: IpcResultBase & { infFile?: string } };
+  'execute-installer': { args: [payload: ExecuteInstallerPayload]; return: IpcResultBase };
+  'copy-files-to-pc': { args: [sourceFiles: string[]]; return: IpcActionResult<{ dest: string }> };
+
+  // Paket-Provider, MSI, NVM & Archiv-Verknuepfung (23)
   'providers-list': {
     args: [];
     return: { providers: ProviderInfo[]; planned: Array<{ id?: string; name?: string } & Record<string, unknown>> };
   };
   'providers-set-enabled': { args: [id: string, enabled: boolean]; return: IpcResultBase };
-  'providers-check-availability': { args: [id: string]; return: Record<string, unknown> };
-  'providers-check-all-availability': { args: []; return: IpcResultBase };
-  'check-web-versions': { args: [opts?: Record<string, unknown>]; return: IpcResultBase };
-  'resolve-archive-providers': { args: [opts?: Record<string, unknown>]; return: IpcResultBase };
+  'providers-check-availability': { args: [id: string]; return: DynamicResponse };
+  'providers-check-all-availability': { args: []; return: IpcResultBase & { providers?: ProviderInfo[] } };
+  'providers-install-manager': { args: [providerId: string]; return: IpcResultBase };
+  'providers-uninstall-manager': { args: [providerId: string]; return: IpcResultBase };
+  'providers-search': { args: [query: string, opts?: DynamicPayload]; return: ProviderSearchResponse };
+  'providers-show': {
+    args: [providerId: string, packageId: string, opts?: DynamicPayload];
+    return: ProviderShowResult;
+  };
+  'providers-list-versions': {
+    args: [providerId: string, packageId: string, opts?: DynamicPayload];
+    return: DynamicResponse;
+  };
+  'providers-list-upgrades': { args: [opts?: DynamicPayload]; return: DynamicResponse };
+  'providers-install': { args: [providerId: string, packageId: string, opts?: DynamicPayload]; return: IpcResultBase };
+  'providers-uninstall': {
+    args: [providerId: string, packageId: string, opts?: DynamicPayload];
+    return: IpcResultBase;
+  };
+  'providers-list-sources': { args: [providerId: string]; return: ProviderSourcesResponse };
+  'providers-add-source': { args: [providerId: string, sourceSpec: DynamicPayload]; return: IpcResultBase };
+  'providers-remove-source': { args: [providerId: string, sourceName: string]; return: IpcResultBase };
+  'providers-cache-stats': { args: []; return: DynamicResponse };
+  'providers-cache-clear': { args: []; return: IpcResultBase };
+  'msi-inspect-file': {
+    args: [filePath: string];
+    return: DynamicResponse & { name?: string; version?: string; publisher?: string; productCode?: string };
+  };
+  'msi-install-local': { args: [payload: DynamicPayload]; return: IpcResultBase };
+  'nvm-use-version': { args: [version: string]; return: IpcResultBase };
+  'archive-check-collision': { args: [targetDir: string]; return: ArchiveCollisionResult };
+  'archive-find-link': { args: [packageManager: string, packageId: string]; return: CatalogItem | null };
+  'archive-link-package': {
+    args: [payload: DynamicPayload];
+    return: DynamicResponse & { item?: { id?: string } & Record<string, unknown> };
+  };
+
+  // Power-Werkzeuge (7)
+  'winget-matcher-scan': { args: [opts?: DynamicPayload]; return: WingetMatcherScanResult };
+  'winget-matcher-apply': { args: [assignments: unknown[]]; return: DynamicResponse };
+  'batch-download-archive-updates': { args: [itemIds: string[]]; return: BatchDownloadResult };
+  'batch-update-packages': { args: [tasks: unknown[], opts?: DynamicPayload]; return: DynamicResponse };
+  'archive-cleanup-preview': { args: [opts?: DynamicPayload]; return: DynamicResponse };
+  'archive-cleanup-set-keep': { args: [itemPath: string, keepAllVersions: boolean]; return: IpcResultBase };
+  'archive-cleanup-execute': {
+    args: [opts?: DynamicPayload];
+    return: DynamicResponse & { processedFiles?: number; freedBytes?: number; errors?: unknown[] };
+  };
+
+  // Paketbuendel (8)
+  'bundles-load': { args: []; return: IpcResultBase & { bundles?: Bundle[] } };
+  'bundles-save': { args: [bundle: DynamicPayload]; return: BundleMutationResult };
+  'bundles-delete': { args: [bundleId: string]; return: IpcResultBase };
+  'bundles-duplicate': { args: [bundleId: string]; return: BundleMutationResult };
+  'bundles-export': { args: [bundleId: string]; return: IpcResultBase };
+  'bundles-export-all': { args: []; return: IpcResultBase & { count?: number } };
+  'bundles-import': { args: []; return: BundleMutationResult };
+  'bundles-run-install': {
+    args: [bundleId: string, selectedItemIds: string[], opts?: DynamicPayload];
+    return: DynamicResponse & { completed?: number; skipped?: number; failed?: number };
+  };
+
+  // DEV-Projekte & DEV-Buendel (20)
+  'dev-projects-list': { args: []; return: IpcResultBase & { projects?: DevProjectRecord[] } };
+  'dev-projects-add': { args: [payload?: DynamicPayload]; return: DevProjectMutationResult };
+  'dev-projects-update': { args: [projectId: string, patch?: DynamicPayload]; return: DevProjectMutationResult };
+  'dev-projects-remove': { args: [projectId: string]; return: IpcResultBase };
+  'dev-projects-scan': { args: [projectId: string, opts?: DynamicPayload]; return: DevScanResult };
+  'dev-projects-install-package': {
+    args: [projectId: string, payload: DynamicPayload, opts?: DynamicPayload];
+    return: DevActionResult;
+  };
+  'dev-projects-update-package': {
+    args: [projectId: string, payload: DynamicPayload, opts?: DynamicPayload];
+    return: DevActionResult;
+  };
+  'dev-projects-uninstall-package': {
+    args: [projectId: string, payload: DynamicPayload, opts?: DynamicPayload];
+    return: DevActionResult;
+  };
+  'dev-projects-toggle-scope': {
+    args: [projectId: string, payload: DynamicPayload, opts?: DynamicPayload];
+    return: DevActionResult;
+  };
+  'dev-projects-sync': {
+    args: [projectId: string, manager: string, opts?: DynamicPayload];
+    return: DevActionResult;
+  };
+  'dev-projects-search-packages': {
+    args: [manager: string, query: string, opts?: DynamicPayload];
+    return: DynamicResponse;
+  };
+  'dev-projects-audit': { args: [projectId: string, opts?: DynamicPayload]; return: DynamicResponse };
+  'dev-projects-audit-fix': {
+    args: [projectId: string, payload: DynamicPayload, opts?: DynamicPayload];
+    return: DevActionResult;
+  };
+  'dev-bundles-load': { args: []; return: IpcResultBase & { bundles?: DevBundle[] } };
+  'dev-bundles-save': { args: [bundle: DynamicPayload]; return: DevBundleMutationResult };
+  'dev-bundles-delete': { args: [bundleId: string]; return: IpcResultBase };
+  'dev-bundles-duplicate': { args: [bundleId: string]; return: DevBundleMutationResult };
+  'dev-bundles-export': { args: [bundleId: string]; return: IpcResultBase };
+  'dev-bundles-import': { args: []; return: DevBundleMutationResult };
+  'dev-bundles-install': {
+    args: [projectId: string, bundleId: string, selectedPackages: string[], opts?: DynamicPayload];
+    return: DevActionResult;
+  };
+
+  // Online-Updates & Metadaten (12)
+  'check-web-versions': {
+    args: [opts?: CheckWebVersionsOptions | DynamicPayload];
+    return: IpcResultBase & { count?: number };
+  };
+  'resolve-archive-providers': {
+    args: [opts?: DynamicPayload];
+    return: IpcResultBase & { autoMatched?: number; suggested?: number };
+  };
   'set-pinned-provider': { args: [itemId: string, providerId: string | null]; return: IpcResultBase };
   'confirm-provider-binding': {
     args: [itemId: string, providerId: string, packageId: string];
@@ -383,19 +709,85 @@ export interface IpcInvokeMap {
     args: [itemId: string, providerId: string, packageId: string];
     return: IpcResultBase;
   };
+  'check-single-web': {
+    args: [payload: DynamicPayload];
+    return: DynamicResponse & { version?: string; downloadUrl?: string };
+  };
+  'search-winget': { args: [query: string, opts?: DynamicPayload]; return: DynamicResponse };
+  'download-web-update': { args: [item: DynamicPayload, opts?: DynamicPayload]; return: DynamicResponse };
+  'open-visual-scraper': {
+    args: [url: string];
+    return: DynamicResponse & { prefix?: string; suffix?: string; version?: string };
+  };
+  'open-visual-link-picker': {
+    args: [url: string, knownVer?: string];
+    return: DynamicResponse & { url?: string; prefix?: string; suffix?: string; mode?: string };
+  };
+  'fetch-software-metadata': { args: [payload: DynamicPayload]; return: SoftwareMetadataResult };
+  'fetch-changelog': { args: [item: DynamicPayload]; return: ChangelogResult };
+
+  // Einstellungen, Dialoge, Backup & Diagnose (14)
   'get-app-info': { args: []; return: AppInfo };
   'get-settings': { args: []; return: AppConfig };
-  'save-settings': { args: [settings: Partial<AppConfig>]; return: IpcResultBase };
-  'save-favorites': { args: [favorites: string[]]; return: IpcResultBase };
-  'save-catalog-view-mode': { args: [viewMode: CatalogViewMode]; return: IpcResultBase };
-  'tray-sync-update-count': { args: [count: number]; return: IpcResultBase & { updateCount?: number } };
-  'background-get-status': { args: []; return: BackgroundStatus };
-  'background-check-now': { args: []; return: IpcResultBase };
-  'background-set-auto-update-paused': { args: [paused: boolean]; return: BackgroundStatus };
-  'export-diagnostic-bundle': { args: []; return: DiagnosticExportResult };
-  'open-logs-folder': { args: []; return: IpcResultBase & { dir?: string } };
+  'check-archive-path': {
+    args: [rawPath: string, index?: number];
+    return: DynamicResponse & { absPath?: string; label?: string; online?: boolean };
+  };
+  'save-settings': { args: [settings: Partial<AppConfig> | SettingsSavePayload]; return: IpcActionResult };
+  'save-favorites': { args: [favorites: string[]]; return: IpcActionResult<{ favorites: string[] }> };
+  'save-catalog-view-mode': {
+    args: [viewMode: CatalogViewMode];
+    return: IpcActionResult<{ catalogViewMode: CatalogViewMode }>;
+  };
+  'select-dir': { args: [opts?: SelectDirOptions]; return: string | null };
+  'select-file': { args: [filters?: FileDialogFilter[] | unknown[], returnAbsolute?: boolean]; return: string | null };
+  'reset-paths': { args: [type: string]; return: IpcResultBase & { count?: number } };
+  'reset-local-versions': { args: []; return: IpcActionResult };
   'create-backup': { args: []; return: IpcResultBase };
   'restore-backup': { args: []; return: IpcResultBase };
+  'export-diagnostic-bundle': { args: []; return: DiagnosticExportResult };
+  'open-logs-folder': { args: []; return: IpcResultBase & { dir?: string } };
+
+  // App Self-Update & Admin-Sitzung (5)
+  'check-app-update': { args: []; return: DynamicResponse };
+  'install-app-update': { args: [url: string, installKindOrIsPortable?: unknown]; return: IpcResultBase };
+  'admin-session-status': { args: []; return: AdminSessionStatus };
+  'admin-session-start': { args: []; return: DynamicResponse & { status?: AdminSessionStatus } };
+  'admin-session-stop': { args: []; return: DynamicResponse & { status?: AdminSessionStatus } };
+
+  // Admin-Authentifizierung & Zugriffsrichtlinien (11)
+  'auth-get-status': { args: []; return: AuthStatus };
+  'auth-login': { args: [username: string, password: string]; return: DynamicResponse & { status?: AuthStatus } };
+  'auth-logout': { args: []; return: DynamicResponse & { status?: AuthStatus } };
+  'auth-update-config': { args: [payload: DynamicPayload]; return: DynamicResponse & { status?: AuthStatus } };
+  'auth-set-policy-path': {
+    args: [policyPath: string, opts?: DynamicPayload];
+    return: DynamicResponse & { status?: AuthStatus };
+  };
+  'auth-lock-hklm': { args: [policyPath: string]; return: DynamicResponse & { status?: AuthStatus } };
+  'auth-unlock-hklm': { args: []; return: DynamicResponse & { status?: AuthStatus } };
+  'policy-get': { args: []; return: DynamicResponse & { accessPolicy?: AccessPolicy | Record<string, unknown> } };
+  'policy-update': {
+    args: [policy: AccessPolicy | DynamicPayload];
+    return: DynamicResponse & { status?: AuthStatus };
+  };
+  'policy-export': { args: []; return: IpcActionResult<{ filePath: string }> };
+  'policy-import': { args: []; return: DynamicResponse & { status?: AuthStatus } };
+
+  // Autostart, Tray & Hintergrund-Updater (6)
+  'autostart-get-status': { args: []; return: AutostartStatus };
+  'autostart-apply': { args: [payload: DynamicPayload]; return: DynamicResponse & { status?: AutostartStatus } };
+  'background-get-status': { args: []; return: BackgroundStatus };
+  'background-check-now': {
+    args: [];
+    return: IpcResultBase & { status?: BackgroundStatus; updateCount?: number };
+  };
+  'background-set-auto-update-paused': { args: [paused: boolean]; return: BackgroundStatus };
+  'tray-sync-update-count': { args: [count: number]; return: IpcActionResult<{ updateCount: number }> };
+
+  // Mehrsprachigkeit (i18n) (2)
+  'i18n-get-state': { args: []; return: I18nState };
+  'i18n-set-language': { args: [code: string]; return: I18nState & IpcResultBase };
 }
 
 /**
@@ -406,9 +798,9 @@ export interface IpcEventMap {
   'queue-updated': QueueState;
   'installed-scan-progress': InstalledScanProgress;
   'background-status-updated': BackgroundStatus;
-  'admin-session-updated': Record<string, unknown>;
-  'auth-status-updated': Record<string, unknown>;
-  'language-changed': Record<string, unknown>;
+  'admin-session-updated': AdminSessionStatus;
+  'auth-status-updated': AuthStatus;
+  'language-changed': I18nState;
   'navigate-tab': MainTabId;
   'open-settings': string;
 }
@@ -420,6 +812,218 @@ export interface IpcSendMap {
   'open-path': [folderPath: string];
   'open-url': [url: string];
   'ui-active-tab-changed': [tab: string];
+}
+
+export type IpcInvokeChannel = keyof IpcInvokeMap;
+export type IpcEventChannel = keyof IpcEventMap;
+export type IpcSendChannel = keyof IpcSendMap;
+
+/**
+ * Abgeleitete Methodentypen fuer `window.electronAPI` direkt aus den IPC-Vertrags-Maps.
+ */
+export type IpcInvokeFn<C extends IpcInvokeChannel> = (
+  ...args: IpcInvokeMap[C]['args']
+) => Promise<IpcInvokeMap[C]['return']>;
+
+export type IpcSendFn<C extends IpcSendChannel> = (...args: IpcSendMap[C]) => void;
+
+export type IpcEventSubscribeFn<C extends IpcEventChannel> = (cb: (payload: IpcEventMap[C]) => void) => () => void;
+
+const ALL_IPC_INVOKE_CHANNEL_MAP: Record<IpcInvokeChannel, true> = {
+  'get-jobs': true,
+  'cancel-job': true,
+  'dismiss-job': true,
+  'queue-enqueue': true,
+  'queue-reorder': true,
+  'queue-cancel-item': true,
+  'queue-cancel-all': true,
+  'queue-get-state': true,
+  'ignore-load': true,
+  'ignore-add': true,
+  'ignore-remove': true,
+  'ignore-set-scope': true,
+  'ignore-clear': true,
+  'ignore-export': true,
+  'ignore-import': true,
+  'load-catalog': true,
+  'run-scan': true,
+  'scan-single': true,
+  'save-meta-json': true,
+  'add-software': true,
+  'add-software-from-path': true,
+  'add-media': true,
+  'add-icon': true,
+  'delete-media': true,
+  'extract-exe-icon': true,
+  'scan-local-versions': true,
+  'scan-installed-software': true,
+  'check-online-provider-upgrades': true,
+  'load-installed-snapshot': true,
+  'extract-cached-app-icon': true,
+  'icon-cache-stats': true,
+  'icon-cache-clear': true,
+  'uninstall-software': true,
+  'auto-detect-path': true,
+  'auto-detect-all': true,
+  'get-installed-apps': true,
+  'detect-installer': true,
+  'record-inno-inf': true,
+  'execute-installer': true,
+  'copy-files-to-pc': true,
+  'providers-list': true,
+  'providers-set-enabled': true,
+  'providers-check-availability': true,
+  'providers-check-all-availability': true,
+  'providers-install-manager': true,
+  'providers-uninstall-manager': true,
+  'providers-search': true,
+  'providers-show': true,
+  'providers-list-versions': true,
+  'providers-list-upgrades': true,
+  'providers-install': true,
+  'providers-uninstall': true,
+  'providers-list-sources': true,
+  'providers-add-source': true,
+  'providers-remove-source': true,
+  'providers-cache-stats': true,
+  'providers-cache-clear': true,
+  'msi-inspect-file': true,
+  'msi-install-local': true,
+  'nvm-use-version': true,
+  'archive-check-collision': true,
+  'archive-find-link': true,
+  'archive-link-package': true,
+  'winget-matcher-scan': true,
+  'winget-matcher-apply': true,
+  'batch-download-archive-updates': true,
+  'batch-update-packages': true,
+  'archive-cleanup-preview': true,
+  'archive-cleanup-set-keep': true,
+  'archive-cleanup-execute': true,
+  'bundles-load': true,
+  'bundles-save': true,
+  'bundles-delete': true,
+  'bundles-duplicate': true,
+  'bundles-export': true,
+  'bundles-export-all': true,
+  'bundles-import': true,
+  'bundles-run-install': true,
+  'dev-projects-list': true,
+  'dev-projects-add': true,
+  'dev-projects-update': true,
+  'dev-projects-remove': true,
+  'dev-projects-scan': true,
+  'dev-projects-install-package': true,
+  'dev-projects-update-package': true,
+  'dev-projects-uninstall-package': true,
+  'dev-projects-toggle-scope': true,
+  'dev-projects-sync': true,
+  'dev-projects-search-packages': true,
+  'dev-projects-audit': true,
+  'dev-projects-audit-fix': true,
+  'dev-bundles-load': true,
+  'dev-bundles-save': true,
+  'dev-bundles-delete': true,
+  'dev-bundles-duplicate': true,
+  'dev-bundles-export': true,
+  'dev-bundles-import': true,
+  'dev-bundles-install': true,
+  'check-web-versions': true,
+  'resolve-archive-providers': true,
+  'set-pinned-provider': true,
+  'confirm-provider-binding': true,
+  'reject-provider-binding': true,
+  'check-single-web': true,
+  'search-winget': true,
+  'download-web-update': true,
+  'open-visual-scraper': true,
+  'open-visual-link-picker': true,
+  'fetch-software-metadata': true,
+  'fetch-changelog': true,
+  'get-app-info': true,
+  'get-settings': true,
+  'check-archive-path': true,
+  'save-settings': true,
+  'save-favorites': true,
+  'save-catalog-view-mode': true,
+  'select-dir': true,
+  'select-file': true,
+  'reset-paths': true,
+  'reset-local-versions': true,
+  'create-backup': true,
+  'restore-backup': true,
+  'export-diagnostic-bundle': true,
+  'open-logs-folder': true,
+  'check-app-update': true,
+  'install-app-update': true,
+  'admin-session-status': true,
+  'admin-session-start': true,
+  'admin-session-stop': true,
+  'auth-get-status': true,
+  'auth-login': true,
+  'auth-logout': true,
+  'auth-update-config': true,
+  'auth-set-policy-path': true,
+  'auth-lock-hklm': true,
+  'auth-unlock-hklm': true,
+  'policy-get': true,
+  'policy-update': true,
+  'policy-export': true,
+  'policy-import': true,
+  'autostart-get-status': true,
+  'autostart-apply': true,
+  'background-get-status': true,
+  'background-check-now': true,
+  'background-set-auto-update-paused': true,
+  'tray-sync-update-count': true,
+  'i18n-get-state': true,
+  'i18n-set-language': true,
+};
+
+const ALL_IPC_EVENT_CHANNEL_MAP: Record<IpcEventChannel, true> = {
+  'jobs-updated': true,
+  'queue-updated': true,
+  'installed-scan-progress': true,
+  'background-status-updated': true,
+  'admin-session-updated': true,
+  'auth-status-updated': true,
+  'language-changed': true,
+  'navigate-tab': true,
+  'open-settings': true,
+};
+
+const ALL_IPC_SEND_CHANNEL_MAP: Record<IpcSendChannel, true> = {
+  'open-path': true,
+  'open-url': true,
+  'ui-active-tab-changed': true,
+};
+
+export const ALL_IPC_INVOKE_CHANNELS: readonly IpcInvokeChannel[] = Object.freeze(
+  Object.keys(ALL_IPC_INVOKE_CHANNEL_MAP) as IpcInvokeChannel[]
+);
+
+export const ALL_IPC_EVENT_CHANNELS: readonly IpcEventChannel[] = Object.freeze(
+  Object.keys(ALL_IPC_EVENT_CHANNEL_MAP) as IpcEventChannel[]
+);
+
+export const ALL_IPC_SEND_CHANNELS: readonly IpcSendChannel[] = Object.freeze(
+  Object.keys(ALL_IPC_SEND_CHANNEL_MAP) as IpcSendChannel[]
+);
+
+const ALL_IPC_INVOKE_CHANNEL_SET = new Set<string>(ALL_IPC_INVOKE_CHANNELS);
+const ALL_IPC_EVENT_CHANNEL_SET = new Set<string>(ALL_IPC_EVENT_CHANNELS);
+const ALL_IPC_SEND_CHANNEL_SET = new Set<string>(ALL_IPC_SEND_CHANNELS);
+
+export function isKnownIpcInvokeChannel(channel: string): channel is IpcInvokeChannel {
+  return ALL_IPC_INVOKE_CHANNEL_SET.has(channel);
+}
+
+export function isKnownIpcEventChannel(channel: string): channel is IpcEventChannel {
+  return ALL_IPC_EVENT_CHANNEL_SET.has(channel);
+}
+
+export function isKnownIpcSendChannel(channel: string): channel is IpcSendChannel {
+  return ALL_IPC_SEND_CHANNEL_SET.has(channel);
 }
 
 export const CORE_IPC_INVOKE_CHANNELS = Object.freeze([
@@ -461,7 +1065,7 @@ export const CORE_IPC_INVOKE_CHANNELS = Object.freeze([
   'open-logs-folder',
   'create-backup',
   'restore-backup',
-] as const);
+] as const satisfies readonly IpcInvokeChannel[]);
 
 const CORE_IPC_CHANNEL_SET = new Set<string>(CORE_IPC_INVOKE_CHANNELS);
 
@@ -469,332 +1073,205 @@ export function isCoreIpcInvokeChannel(channel: string): boolean {
   return CORE_IPC_CHANNEL_SET.has(channel);
 }
 
-type DynamicPayload = Record<string, unknown>;
-type DynamicResponse = Record<string, unknown> & {
-  success?: boolean;
-  error?: string;
-  canceled?: boolean;
-};
-
 /**
- * Typsichere `window.electronAPI`-Schnittstelle (exponiert durch `src/preload/index.js`).
+ * Vollstaendig aus `IpcInvokeMap`, `IpcEventMap` und `IpcSendMap` abgeleitete
+ * `window.electronAPI`-Schnittstelle (exponiert durch `src/preload/index.ts`).
  */
 export interface ElectronAPI {
+  // Drag & Drop Dateipfad-Aufloesung
   getFilePath: (file: File) => string;
-  openPath: (p: string) => void;
-  openUrl: (url: string) => void;
-  notifyActiveTab: (tab: string) => void;
 
-  getJobs: () => Promise<JobSnapshot[]>;
-  cancelJob: (jobId: string) => Promise<boolean>;
-  dismissJob: (jobId: string) => Promise<undefined>;
-  onJobsUpdated: (cb: (jobs: JobSnapshot[]) => void) => () => void;
+  // Navigation (ipcRenderer.send)
+  openPath: IpcSendFn<'open-path'>;
+  openUrl: IpcSendFn<'open-url'>;
+  notifyActiveTab: IpcSendFn<'ui-active-tab-changed'>;
 
-  enqueueUpdates: (items: unknown[], opts?: DynamicPayload) => Promise<EnqueueUpdatesResult>;
-  reorderQueue: (fromIndex: number, toIndex: number) => Promise<IpcResultBase & { state?: QueueState }>;
-  cancelQueueItem: (queueId: string) => Promise<IpcResultBase>;
-  cancelAllQueue: () => Promise<IpcResultBase>;
-  getQueueState: () => Promise<QueueState>;
-  onQueueUpdated: (cb: (queueState: QueueState) => void) => () => void;
+  // Multi-Job-Manager
+  getJobs: IpcInvokeFn<'get-jobs'>;
+  cancelJob: IpcInvokeFn<'cancel-job'>;
+  dismissJob: IpcInvokeFn<'dismiss-job'>;
+  onJobsUpdated: IpcEventSubscribeFn<'jobs-updated'>;
 
-  loadIgnoredUpdates: () => Promise<IpcResultBase & { entries?: unknown[] }>;
-  addIgnoredUpdate: (
-    entry: DynamicPayload
-  ) => Promise<IpcResultBase & { entry?: { id?: string }; entries?: unknown[] }>;
-  removeIgnoredUpdate: (entryId: string, opts?: DynamicPayload) => Promise<IpcResultBase & { entries?: unknown[] }>;
-  setIgnoredUpdateScope: (entryId: string, scope: string) => Promise<IpcResultBase & { entries?: unknown[] }>;
-  clearIgnoredUpdates: (opts?: DynamicPayload) => Promise<IpcResultBase & { entries?: unknown[] }>;
-  exportIgnoredUpdates: (opts?: DynamicPayload) => Promise<IpcResultBase>;
-  importIgnoredUpdates: (opts?: DynamicPayload) => Promise<IpcResultBase & { entries?: unknown[] }>;
+  // Sequentielle Update-Warteschlange
+  enqueueUpdates: IpcInvokeFn<'queue-enqueue'>;
+  reorderQueue: IpcInvokeFn<'queue-reorder'>;
+  cancelQueueItem: IpcInvokeFn<'queue-cancel-item'>;
+  cancelAllQueue: IpcInvokeFn<'queue-cancel-all'>;
+  getQueueState: IpcInvokeFn<'queue-get-state'>;
+  onQueueUpdated: IpcEventSubscribeFn<'queue-updated'>;
 
-  loadCatalog: () => Promise<CatalogItem[]>;
-  runScan: (mode?: string) => Promise<IpcResultBase>;
-  scanSingle: (folderPath: string) => Promise<IpcResultBase>;
-  saveMetaJson: (targetPath: string, data: DynamicPayload) => Promise<IpcResultBase>;
-  addSoftware: () => Promise<IpcResultBase>;
-  addSoftwareFromPath: (p: string) => Promise<IpcResultBase>;
+  // Ignorierliste fuer Updates
+  loadIgnoredUpdates: IpcInvokeFn<'ignore-load'>;
+  addIgnoredUpdate: IpcInvokeFn<'ignore-add'>;
+  removeIgnoredUpdate: IpcInvokeFn<'ignore-remove'>;
+  setIgnoredUpdateScope: IpcInvokeFn<'ignore-set-scope'>;
+  clearIgnoredUpdates: IpcInvokeFn<'ignore-clear'>;
+  exportIgnoredUpdates: IpcInvokeFn<'ignore-export'>;
+  importIgnoredUpdates: IpcInvokeFn<'ignore-import'>;
 
-  addMedia: (targetPath: string, filePaths: string[]) => Promise<IpcResultBase>;
-  addIcon: (targetPath: string, filePath: string) => Promise<IpcResultBase>;
-  deleteMedia: (targetPath: string, mediaPath: string) => Promise<IpcResultBase>;
-  extractExeIcon: (exePath: string, targetDir: string) => Promise<IpcResultBase>;
+  // Katalog & Scanner
+  loadCatalog: IpcInvokeFn<'load-catalog'>;
+  runScan: IpcInvokeFn<'run-scan'>;
+  scanSingle: IpcInvokeFn<'scan-single'>;
+  saveMetaJson: IpcInvokeFn<'save-meta-json'>;
+  addSoftware: IpcInvokeFn<'add-software'>;
+  addSoftwareFromPath: IpcInvokeFn<'add-software-from-path'>;
 
-  scanLocalVersions: (
-    opts?: DynamicPayload
-  ) => Promise<IpcResultBase & { count?: number; versions?: Record<string, string> }>;
-  scanInstalledSoftware: (opts?: {
-    silent?: boolean;
-    online?: boolean;
-    includeSystemComponents?: boolean;
-  }) => Promise<InstalledScanResult>;
-  checkOnlineProviderUpgrades: (opts?: { silent?: boolean }) => Promise<InstalledScanResult>;
-  loadInstalledSnapshot: () => Promise<InstalledSnapshotResult>;
-  onInstalledScanProgress: (cb: (progress: InstalledScanProgress) => void) => () => void;
-  extractCachedAppIcon: (
-    payload: DynamicPayload
-  ) => Promise<IpcResultBase & { iconPath?: string; fromCache?: boolean }>;
-  getIconCacheStats: () => Promise<DynamicResponse>;
-  clearIconCache: () => Promise<IpcResultBase>;
-  uninstallSoftware: (payload: DynamicPayload) => Promise<IpcResultBase>;
-  autoDetectPath: (names: string[]) => Promise<IpcResultBase & { path?: string }>;
-  autoDetectAll: () => Promise<IpcResultBase & { found?: number; total?: number }>;
-  getInstalledApps: () => Promise<unknown[]>;
-  detectInstaller: (payload: DetectInstallerPayload) => Promise<DetectInstallerResult>;
-  recordInnoInf: (payload: DynamicPayload) => Promise<IpcResultBase & { infFile?: string }>;
-  executeInstaller: (payload: DynamicPayload) => Promise<IpcResultBase>;
-  copyFilesToPc: (files: string[]) => Promise<IpcResultBase & { dest?: string }>;
+  // Medien
+  addMedia: IpcInvokeFn<'add-media'>;
+  addIcon: IpcInvokeFn<'add-icon'>;
+  deleteMedia: IpcInvokeFn<'delete-media'>;
+  extractExeIcon: IpcInvokeFn<'extract-exe-icon'>;
 
-  listProviders: () => Promise<{
-    providers: ProviderInfo[];
-    planned: Array<{ id?: string; name?: string } & Record<string, unknown>>;
-  }>;
-  setProviderEnabled: (id: string, enabled: boolean) => Promise<IpcResultBase>;
-  checkProviderAvailability: (id: string) => Promise<DynamicResponse>;
-  checkAllProvidersAvailability: () => Promise<IpcResultBase & { providers?: ProviderInfo[] }>;
-  installProviderManager: (providerId: string) => Promise<IpcResultBase>;
-  uninstallProviderManager: (providerId: string) => Promise<IpcResultBase>;
-  searchProviders: (
-    query: string,
-    opts?: DynamicPayload
-  ) => Promise<
-    DynamicResponse & {
-      results?: ProviderSearchResult[];
-      byProvider?: Record<
-        string,
-        { success?: boolean; error?: string; hint?: string; results?: ProviderSearchResult[] }
-      >;
-    }
-  >;
-  showPackage: (
-    providerId: string,
-    packageId: string,
-    opts?: DynamicPayload
-  ) => Promise<
-    DynamicResponse & {
-      package?: {
-        name?: string;
-        version?: string;
-        installerType?: string;
-        releaseDate?: string;
-        sha256?: string;
-        homepage?: string;
-        publisherUrl?: string;
-        repositoryUrl?: string;
-      } & Record<string, unknown>;
-      fromCache?: boolean;
-      isStale?: boolean;
-      updatedAt?: number;
-    }
-  >;
-  listPackageVersions: (providerId: string, packageId: string, opts?: DynamicPayload) => Promise<DynamicResponse>;
-  listProviderUpgrades: (opts?: DynamicPayload) => Promise<DynamicResponse>;
-  installPackage: (providerId: string, packageId: string, opts?: DynamicPayload) => Promise<IpcResultBase>;
-  uninstallPackage: (providerId: string, packageId: string, opts?: DynamicPayload) => Promise<IpcResultBase>;
-  listProviderSources: (providerId: string) => Promise<
-    DynamicResponse & {
-      sources?: unknown[];
-      templates?: unknown[];
-      requiresAdmin?: boolean;
-      mode?: string;
-      hint?: string;
-    }
-  >;
-  addProviderSource: (providerId: string, sourceSpec: DynamicPayload) => Promise<IpcResultBase>;
-  removeProviderSource: (providerId: string, sourceName: string) => Promise<IpcResultBase>;
-  getProviderCacheStats: () => Promise<DynamicResponse>;
-  clearProviderCache: () => Promise<IpcResultBase>;
-  inspectMsiFile: (
-    filePath: string
-  ) => Promise<DynamicResponse & { name?: string; version?: string; publisher?: string; productCode?: string }>;
-  installLocalMsi: (payload: DynamicPayload) => Promise<IpcResultBase>;
-  useNvmVersion: (version: string) => Promise<IpcResultBase>;
-  checkArchiveCollision: (targetDir: string) => Promise<
-    DynamicResponse & {
-      valid?: boolean;
-      targetDir?: string;
-      hasMetadata?: boolean;
-      existingMeta?: Record<string, unknown>;
-    }
-  >;
-  findArchiveLink: (packageManager: string, packageId: string) => Promise<CatalogItem | null>;
-  linkPackageToArchive: (
-    payload: DynamicPayload
-  ) => Promise<DynamicResponse & { item?: { id?: string } & Record<string, unknown> }>;
+  // PC-Versionen & Installation
+  scanLocalVersions: IpcInvokeFn<'scan-local-versions'>;
+  scanInstalledSoftware: IpcInvokeFn<'scan-installed-software'>;
+  checkOnlineProviderUpgrades: IpcInvokeFn<'check-online-provider-upgrades'>;
+  loadInstalledSnapshot: IpcInvokeFn<'load-installed-snapshot'>;
+  onInstalledScanProgress: IpcEventSubscribeFn<'installed-scan-progress'>;
+  extractCachedAppIcon: IpcInvokeFn<'extract-cached-app-icon'>;
+  getIconCacheStats: IpcInvokeFn<'icon-cache-stats'>;
+  clearIconCache: IpcInvokeFn<'icon-cache-clear'>;
+  uninstallSoftware: IpcInvokeFn<'uninstall-software'>;
+  autoDetectPath: IpcInvokeFn<'auto-detect-path'>;
+  autoDetectAll: IpcInvokeFn<'auto-detect-all'>;
+  getInstalledApps: IpcInvokeFn<'get-installed-apps'>;
+  detectInstaller: IpcInvokeFn<'detect-installer'>;
+  recordInnoInf: IpcInvokeFn<'record-inno-inf'>;
+  executeInstaller: IpcInvokeFn<'execute-installer'>;
+  copyFilesToPc: IpcInvokeFn<'copy-files-to-pc'>;
 
-  scanWingetMatches: (opts?: DynamicPayload) => Promise<
-    DynamicResponse & {
-      entries?: WingetMatcherEntry[];
-      stats?: { stage1: number; stage2: number; unmatched: number };
-      totalArchive?: number;
-      alreadyLinked?: number;
-      partial?: boolean;
-    }
-  >;
-  applyWingetMatches: (assignments: unknown[]) => Promise<DynamicResponse>;
-  batchDownloadArchiveUpdates: (itemIds: string[]) => Promise<BatchDownloadResult>;
-  batchUpdatePackages: (tasks: unknown[], opts?: DynamicPayload) => Promise<DynamicResponse>;
-  previewArchiveCleanup: (opts?: DynamicPayload) => Promise<DynamicResponse>;
-  setKeepAllVersions: (itemPath: string, keepAllVersions: boolean) => Promise<IpcResultBase>;
-  executeArchiveCleanup: (
-    opts?: DynamicPayload
-  ) => Promise<DynamicResponse & { processedFiles?: number; freedBytes?: number; errors?: unknown[] }>;
+  // Paket-Provider & Archiv-Verknuepfung
+  listProviders: IpcInvokeFn<'providers-list'>;
+  setProviderEnabled: IpcInvokeFn<'providers-set-enabled'>;
+  checkProviderAvailability: IpcInvokeFn<'providers-check-availability'>;
+  checkAllProvidersAvailability: IpcInvokeFn<'providers-check-all-availability'>;
+  installProviderManager: IpcInvokeFn<'providers-install-manager'>;
+  uninstallProviderManager: IpcInvokeFn<'providers-uninstall-manager'>;
+  searchProviders: IpcInvokeFn<'providers-search'>;
+  showPackage: IpcInvokeFn<'providers-show'>;
+  listPackageVersions: IpcInvokeFn<'providers-list-versions'>;
+  listProviderUpgrades: IpcInvokeFn<'providers-list-upgrades'>;
+  installPackage: IpcInvokeFn<'providers-install'>;
+  uninstallPackage: IpcInvokeFn<'providers-uninstall'>;
+  listProviderSources: IpcInvokeFn<'providers-list-sources'>;
+  addProviderSource: IpcInvokeFn<'providers-add-source'>;
+  removeProviderSource: IpcInvokeFn<'providers-remove-source'>;
+  getProviderCacheStats: IpcInvokeFn<'providers-cache-stats'>;
+  clearProviderCache: IpcInvokeFn<'providers-cache-clear'>;
+  inspectMsiFile: IpcInvokeFn<'msi-inspect-file'>;
+  installLocalMsi: IpcInvokeFn<'msi-install-local'>;
+  useNvmVersion: IpcInvokeFn<'nvm-use-version'>;
+  checkArchiveCollision: IpcInvokeFn<'archive-check-collision'>;
+  findArchiveLink: IpcInvokeFn<'archive-find-link'>;
+  linkPackageToArchive: IpcInvokeFn<'archive-link-package'>;
 
-  loadBundles: () => Promise<IpcResultBase & { bundles?: unknown[] }>;
-  saveBundle: (
-    bundle: DynamicPayload
-  ) => Promise<DynamicResponse & { bundle?: { id?: string; name?: string } & Record<string, unknown> }>;
-  deleteBundle: (bundleId: string) => Promise<IpcResultBase>;
-  duplicateBundle: (
-    bundleId: string
-  ) => Promise<DynamicResponse & { bundle?: { id?: string; name?: string } & Record<string, unknown> }>;
-  exportBundle: (bundleId: string) => Promise<IpcResultBase>;
-  exportAllBundles: () => Promise<IpcResultBase & { count?: number }>;
-  importBundle: () => Promise<
-    DynamicResponse & { importedCount?: number; bundle?: { id?: string; name?: string } & Record<string, unknown> }
-  >;
-  runBundleInstall: (
-    bundleId: string,
-    selectedItemIds: string[],
-    opts?: DynamicPayload
-  ) => Promise<DynamicResponse & { completed?: number; skipped?: number; failed?: number }>;
+  // Power-Werkzeuge
+  scanWingetMatches: IpcInvokeFn<'winget-matcher-scan'>;
+  applyWingetMatches: IpcInvokeFn<'winget-matcher-apply'>;
+  batchDownloadArchiveUpdates: IpcInvokeFn<'batch-download-archive-updates'>;
+  batchUpdatePackages: IpcInvokeFn<'batch-update-packages'>;
+  previewArchiveCleanup: IpcInvokeFn<'archive-cleanup-preview'>;
+  setKeepAllVersions: IpcInvokeFn<'archive-cleanup-set-keep'>;
+  executeArchiveCleanup: IpcInvokeFn<'archive-cleanup-execute'>;
 
-  listDevProjects: () => Promise<IpcResultBase & { projects?: unknown[] }>;
-  addDevProject: (
-    payload?: DynamicPayload
-  ) => Promise<DynamicResponse & { project?: { id?: string; name?: string } & Record<string, unknown> }>;
-  updateDevProject: (
-    projectId: string,
-    patch?: DynamicPayload
-  ) => Promise<DynamicResponse & { project?: { id?: string; name?: string } & Record<string, unknown> }>;
-  removeDevProject: (projectId: string) => Promise<IpcResultBase>;
-  scanDevProject: (projectId: string, opts?: DynamicPayload) => Promise<DevScanResult>;
-  devInstallPackage: (
-    projectId: string,
-    payload: DynamicPayload,
-    opts?: DynamicPayload
-  ) => Promise<DynamicResponse & { scan?: DevScanResult }>;
-  devUpdatePackage: (
-    projectId: string,
-    payload: DynamicPayload,
-    opts?: DynamicPayload
-  ) => Promise<DynamicResponse & { scan?: DevScanResult }>;
-  devUninstallPackage: (
-    projectId: string,
-    payload: DynamicPayload,
-    opts?: DynamicPayload
-  ) => Promise<DynamicResponse & { scan?: DevScanResult }>;
-  devToggleScope: (
-    projectId: string,
-    payload: DynamicPayload,
-    opts?: DynamicPayload
-  ) => Promise<DynamicResponse & { scan?: DevScanResult }>;
-  devSyncProject: (
-    projectId: string,
-    manager: string,
-    opts?: DynamicPayload
-  ) => Promise<DynamicResponse & { scan?: DevScanResult }>;
-  devSearchPackages: (manager: string, query: string, opts?: DynamicPayload) => Promise<DynamicResponse>;
-  devAuditProject: (projectId: string, opts?: DynamicPayload) => Promise<DynamicResponse>;
-  devAuditFixProject: (
-    projectId: string,
-    payload: DynamicPayload,
-    opts?: DynamicPayload
-  ) => Promise<DynamicResponse & { scan?: DevScanResult }>;
-  loadDevBundles: () => Promise<IpcResultBase & { bundles?: unknown[] }>;
-  saveDevBundle: (
-    bundle: DynamicPayload
-  ) => Promise<DynamicResponse & { bundle?: { id?: string; name?: string } & Record<string, unknown> }>;
-  deleteDevBundle: (bundleId: string) => Promise<IpcResultBase>;
-  duplicateDevBundle: (
-    bundleId: string
-  ) => Promise<DynamicResponse & { bundle?: { id?: string; name?: string } & Record<string, unknown> }>;
-  exportDevBundle: (bundleId: string) => Promise<IpcResultBase>;
-  importDevBundle: () => Promise<
-    DynamicResponse & { importedCount?: number; bundle?: { id?: string; name?: string } & Record<string, unknown> }
-  >;
-  installDevBundle: (
-    projectId: string,
-    bundleId: string,
-    selectedPackages: string[],
-    opts?: DynamicPayload
-  ) => Promise<DynamicResponse & { scan?: DevScanResult }>;
+  // Paketbuendel
+  loadBundles: IpcInvokeFn<'bundles-load'>;
+  saveBundle: IpcInvokeFn<'bundles-save'>;
+  deleteBundle: IpcInvokeFn<'bundles-delete'>;
+  duplicateBundle: IpcInvokeFn<'bundles-duplicate'>;
+  exportBundle: IpcInvokeFn<'bundles-export'>;
+  exportAllBundles: IpcInvokeFn<'bundles-export-all'>;
+  importBundle: IpcInvokeFn<'bundles-import'>;
+  runBundleInstall: IpcInvokeFn<'bundles-run-install'>;
 
-  checkWebVersions: (opts?: DynamicPayload) => Promise<IpcResultBase & { count?: number }>;
-  resolveArchiveProviders: (
-    opts?: DynamicPayload
-  ) => Promise<IpcResultBase & { autoMatched?: number; suggested?: number }>;
-  setPinnedProvider: (itemId: string, providerId: string | null) => Promise<IpcResultBase>;
-  confirmProviderBinding: (itemId: string, providerId: string, packageId: string) => Promise<IpcResultBase>;
-  rejectProviderBinding: (itemId: string, providerId: string, packageId: string) => Promise<IpcResultBase>;
-  checkSingleWeb: (payload: DynamicPayload) => Promise<DynamicResponse & { version?: string; downloadUrl?: string }>;
-  searchWinget: (query: string, opts?: DynamicPayload) => Promise<DynamicResponse>;
-  downloadWebUpdate: (item: DynamicPayload, opts?: DynamicPayload) => Promise<DynamicResponse>;
-  openVisualScraper: (url: string) => Promise<DynamicResponse & { prefix?: string; suffix?: string; version?: string }>;
-  openVisualLinkPicker: (
-    url: string,
-    knownVer?: string
-  ) => Promise<DynamicResponse & { url?: string; prefix?: string; suffix?: string; mode?: string }>;
-  fetchSoftwareMetadata: (
-    payload: DynamicPayload
-  ) => Promise<
-    DynamicResponse & { metadata?: { description?: string; tags?: string[]; links?: Record<string, string> } }
-  >;
-  fetchChangelog: (item: DynamicPayload) => Promise<
-    DynamicResponse & {
-      entries?: Array<{ version?: string; title?: string; date?: string; url?: string; body?: string }>;
-      externalUrl?: string;
-    }
-  >;
+  // DEV-Projekte & DEV-Buendel
+  listDevProjects: IpcInvokeFn<'dev-projects-list'>;
+  addDevProject: IpcInvokeFn<'dev-projects-add'>;
+  updateDevProject: IpcInvokeFn<'dev-projects-update'>;
+  removeDevProject: IpcInvokeFn<'dev-projects-remove'>;
+  scanDevProject: IpcInvokeFn<'dev-projects-scan'>;
+  devInstallPackage: IpcInvokeFn<'dev-projects-install-package'>;
+  devUpdatePackage: IpcInvokeFn<'dev-projects-update-package'>;
+  devUninstallPackage: IpcInvokeFn<'dev-projects-uninstall-package'>;
+  devToggleScope: IpcInvokeFn<'dev-projects-toggle-scope'>;
+  devSyncProject: IpcInvokeFn<'dev-projects-sync'>;
+  devSearchPackages: IpcInvokeFn<'dev-projects-search-packages'>;
+  devAuditProject: IpcInvokeFn<'dev-projects-audit'>;
+  devAuditFixProject: IpcInvokeFn<'dev-projects-audit-fix'>;
+  loadDevBundles: IpcInvokeFn<'dev-bundles-load'>;
+  saveDevBundle: IpcInvokeFn<'dev-bundles-save'>;
+  deleteDevBundle: IpcInvokeFn<'dev-bundles-delete'>;
+  duplicateDevBundle: IpcInvokeFn<'dev-bundles-duplicate'>;
+  exportDevBundle: IpcInvokeFn<'dev-bundles-export'>;
+  importDevBundle: IpcInvokeFn<'dev-bundles-import'>;
+  installDevBundle: IpcInvokeFn<'dev-bundles-install'>;
 
-  getAppInfo: () => Promise<AppInfo>;
-  getSettings: () => Promise<AppConfig>;
-  checkArchivePath: (
-    rawPath: string,
-    index?: number
-  ) => Promise<DynamicResponse & { absPath?: string; label?: string; online?: boolean }>;
-  saveSettings: (settings: Partial<AppConfig>) => Promise<IpcResultBase>;
-  saveFavorites: (favorites: string[]) => Promise<IpcResultBase>;
-  saveCatalogViewMode: (viewMode: CatalogViewMode) => Promise<IpcResultBase>;
-  selectDir: (opts?: SelectDirOptions) => Promise<string | null>;
-  selectFile: (filters?: unknown[], returnAbsolute?: boolean) => Promise<string | null>;
-  resetPaths: (type: string) => Promise<IpcResultBase & { count?: number }>;
-  resetLocalVersions: () => Promise<IpcResultBase>;
-  createBackup: () => Promise<IpcResultBase>;
-  restoreBackup: () => Promise<IpcResultBase>;
-  exportDiagnosticBundle: () => Promise<DiagnosticExportResult>;
-  openLogsFolder: () => Promise<IpcResultBase & { dir?: string }>;
+  // Online-Updates & Metadaten
+  checkWebVersions: IpcInvokeFn<'check-web-versions'>;
+  resolveArchiveProviders: IpcInvokeFn<'resolve-archive-providers'>;
+  setPinnedProvider: IpcInvokeFn<'set-pinned-provider'>;
+  confirmProviderBinding: IpcInvokeFn<'confirm-provider-binding'>;
+  rejectProviderBinding: IpcInvokeFn<'reject-provider-binding'>;
+  checkSingleWeb: IpcInvokeFn<'check-single-web'>;
+  searchWinget: IpcInvokeFn<'search-winget'>;
+  downloadWebUpdate: IpcInvokeFn<'download-web-update'>;
+  openVisualScraper: IpcInvokeFn<'open-visual-scraper'>;
+  openVisualLinkPicker: IpcInvokeFn<'open-visual-link-picker'>;
+  fetchSoftwareMetadata: IpcInvokeFn<'fetch-software-metadata'>;
+  fetchChangelog: IpcInvokeFn<'fetch-changelog'>;
 
-  checkAppUpdate: () => Promise<DynamicResponse>;
-  installAppUpdate: (url: string, installKindOrIsPortable?: unknown) => Promise<IpcResultBase>;
-  getAdminSessionStatus: () => Promise<AdminSessionStatus>;
-  startAdminSession: () => Promise<DynamicResponse & { status?: AdminSessionStatus }>;
-  stopAdminSession: () => Promise<DynamicResponse & { status?: AdminSessionStatus }>;
-  onAdminSessionUpdated: (cb: (status: AdminSessionStatus) => void) => () => void;
+  // Einstellungen, Backup & Diagnose
+  getAppInfo: IpcInvokeFn<'get-app-info'>;
+  getSettings: IpcInvokeFn<'get-settings'>;
+  checkArchivePath: IpcInvokeFn<'check-archive-path'>;
+  saveSettings: IpcInvokeFn<'save-settings'>;
+  saveFavorites: IpcInvokeFn<'save-favorites'>;
+  saveCatalogViewMode: IpcInvokeFn<'save-catalog-view-mode'>;
+  selectDir: IpcInvokeFn<'select-dir'>;
+  selectFile: IpcInvokeFn<'select-file'>;
+  resetPaths: IpcInvokeFn<'reset-paths'>;
+  resetLocalVersions: IpcInvokeFn<'reset-local-versions'>;
+  createBackup: IpcInvokeFn<'create-backup'>;
+  restoreBackup: IpcInvokeFn<'restore-backup'>;
+  exportDiagnosticBundle: IpcInvokeFn<'export-diagnostic-bundle'>;
+  openLogsFolder: IpcInvokeFn<'open-logs-folder'>;
 
-  getAuthStatus: () => Promise<AuthStatus>;
-  loginAuth: (username: string, password: string) => Promise<DynamicResponse & { status?: AuthStatus }>;
-  logoutAuth: () => Promise<DynamicResponse & { status?: AuthStatus }>;
-  updateAuthConfig: (payload: DynamicPayload) => Promise<DynamicResponse & { status?: AuthStatus }>;
-  setAuthPolicyPath: (policyPath: string, opts?: DynamicPayload) => Promise<DynamicResponse & { status?: AuthStatus }>;
-  lockAuthPolicyInHklm: (policyPath: string) => Promise<DynamicResponse & { status?: AuthStatus }>;
-  unlockAuthPolicyInHklm: () => Promise<DynamicResponse & { status?: AuthStatus }>;
-  getAccessPolicy: () => Promise<DynamicResponse & { accessPolicy?: Record<string, unknown> }>;
-  updateAccessPolicy: (policy: DynamicPayload) => Promise<DynamicResponse & { status?: AuthStatus }>;
-  exportAccessPolicy: () => Promise<IpcResultBase>;
-  importAccessPolicy: () => Promise<DynamicResponse & { status?: AuthStatus }>;
-  onAuthStatusUpdated: (cb: (status: AuthStatus) => void) => () => void;
+  // App Self-Update & Admin-Sitzung
+  checkAppUpdate: IpcInvokeFn<'check-app-update'>;
+  installAppUpdate: IpcInvokeFn<'install-app-update'>;
+  getAdminSessionStatus: IpcInvokeFn<'admin-session-status'>;
+  startAdminSession: IpcInvokeFn<'admin-session-start'>;
+  stopAdminSession: IpcInvokeFn<'admin-session-stop'>;
+  onAdminSessionUpdated: IpcEventSubscribeFn<'admin-session-updated'>;
 
-  getAutostartStatus: () => Promise<AutostartStatus>;
-  applyAutostart: (payload: DynamicPayload) => Promise<DynamicResponse & { status?: AutostartStatus }>;
-  getBackgroundStatus: () => Promise<BackgroundStatus>;
-  runBackgroundCheckNow: () => Promise<IpcResultBase & { status?: BackgroundStatus; updateCount?: number }>;
-  setAutoUpdatePaused: (paused: boolean) => Promise<BackgroundStatus>;
-  syncTrayUpdateCount: (count: number) => Promise<IpcResultBase & { updateCount?: number }>;
+  // Admin-Authentifizierung & Zugriffsrichtlinien
+  getAuthStatus: IpcInvokeFn<'auth-get-status'>;
+  loginAuth: IpcInvokeFn<'auth-login'>;
+  logoutAuth: IpcInvokeFn<'auth-logout'>;
+  updateAuthConfig: IpcInvokeFn<'auth-update-config'>;
+  setAuthPolicyPath: IpcInvokeFn<'auth-set-policy-path'>;
+  lockAuthPolicyInHklm: IpcInvokeFn<'auth-lock-hklm'>;
+  unlockAuthPolicyInHklm: IpcInvokeFn<'auth-unlock-hklm'>;
+  getAccessPolicy: IpcInvokeFn<'policy-get'>;
+  updateAccessPolicy: IpcInvokeFn<'policy-update'>;
+  exportAccessPolicy: IpcInvokeFn<'policy-export'>;
+  importAccessPolicy: IpcInvokeFn<'policy-import'>;
+  onAuthStatusUpdated: IpcEventSubscribeFn<'auth-status-updated'>;
 
-  getI18nState: () => Promise<DynamicResponse>;
-  setLanguage: (code: string) => Promise<DynamicResponse>;
-  onLanguageChanged: (cb: (state: DynamicResponse) => void) => () => void;
-  onNavigateTab: (cb: (tab: MainTabId) => void) => () => void;
-  onOpenSettings: (cb: (tab: string) => void) => () => void;
-  onBackgroundStatusUpdated: (cb: (status: BackgroundStatus) => void) => () => void;
+  // System-Tray, Autostart & Hintergrund-Updater
+  getAutostartStatus: IpcInvokeFn<'autostart-get-status'>;
+  applyAutostart: IpcInvokeFn<'autostart-apply'>;
+  getBackgroundStatus: IpcInvokeFn<'background-get-status'>;
+  runBackgroundCheckNow: IpcInvokeFn<'background-check-now'>;
+  setAutoUpdatePaused: IpcInvokeFn<'background-set-auto-update-paused'>;
+  syncTrayUpdateCount: IpcInvokeFn<'tray-sync-update-count'>;
+
+  // Mehrsprachigkeit (i18n) & UI-Events
+  getI18nState: IpcInvokeFn<'i18n-get-state'>;
+  setLanguage: IpcInvokeFn<'i18n-set-language'>;
+  onLanguageChanged: IpcEventSubscribeFn<'language-changed'>;
+  onNavigateTab: IpcEventSubscribeFn<'navigate-tab'>;
+  onOpenSettings: IpcEventSubscribeFn<'open-settings'>;
+  onBackgroundStatusUpdated: IpcEventSubscribeFn<'background-status-updated'>;
 }

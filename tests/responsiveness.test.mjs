@@ -7,9 +7,9 @@ import { performance } from 'node:perf_hooks';
 import { afterEach, describe, it } from 'node:test';
 import { createRotatingLogger } from '../src/main/logger-core.js';
 import { readJsonWithBackupAsync, writeJsonAtomicAsync } from '../src/main/safe-json-store.js';
-import { mergeInstalledSoftware } from '../src/shared/installed-merger.js';
-import { clusterInstalledPackages } from '../src/shared/multi-provider-logic.js';
-import { buildUnifiedPackages } from '../src/shared/unified-packages.js';
+import { mergeInstalledSoftware } from '../src/shared/installed-merger.ts';
+import { clusterInstalledPackages } from '../src/shared/multi-provider-logic.ts';
+import { buildUnifiedPackages } from '../src/shared/unified-packages.ts';
 
 const tempDirs = [];
 

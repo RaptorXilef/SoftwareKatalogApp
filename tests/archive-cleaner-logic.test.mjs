@@ -6,7 +6,7 @@ import {
   formatBytes,
   isCleanupCandidateFile,
   selectFilesForCleanup,
-} from '../src/shared/archive-cleaner-logic.js';
+} from '../src/shared/archive-cleaner-logic.ts';
 
 describe('archive-cleaner-logic: Hilfsfunktionen', () => {
   it('begrenzt keepVersions sauber auf mindestens 1 und maximal 50', () => {

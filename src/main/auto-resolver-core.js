@@ -9,8 +9,8 @@ import {
   normalizeProviderBinding,
   normalizeRejectedBindings,
   scoreArchiveCandidateMatch,
-} from '../shared/multi-provider-logic.js';
-import { normalizeProviderId, normalizeProviderPriority } from '../shared/provider-lifecycle-logic.js';
+} from '../shared/multi-provider-logic.ts';
+import { normalizeProviderId, normalizeProviderPriority } from '../shared/provider-lifecycle-logic.ts';
 
 const AUTO_RESOLVER_CACHE_FILE = 'auto-resolver-cache.json';
 export const AUTO_RESOLVER_TTL_MS = 14 * 24 * 60 * 60 * 1000;

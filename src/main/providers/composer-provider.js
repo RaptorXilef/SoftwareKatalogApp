@@ -5,8 +5,8 @@ import {
   parseComposerShowJson,
   parsePackagistSearchJson,
   parsePackagistShowJson,
-} from '../../shared/composer-parser.js';
-import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.js';
+} from '../../shared/composer-parser.ts';
+import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';

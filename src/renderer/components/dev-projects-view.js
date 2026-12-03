@@ -5,7 +5,7 @@ import {
   getProjectFolderBaseName,
   shortenProjectPath,
   summarizeDevProjectScan,
-} from '../../shared/dev-ui-logic.js';
+} from '../../shared/dev-ui-logic.ts';
 import { openNestedDialog } from '../modals/archive-target-modal.js';
 import { ensureAdminAuthenticated } from '../modals/login-modal.js';
 import {

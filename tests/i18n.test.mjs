@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { createI18nService, loadLocalesFromDirs } from '../src/main/i18n-core.js';
-import { formatInstallModeInfo } from '../src/shared/app-update-logic.js';
-import { formatBytes } from '../src/shared/archive-cleaner-logic.js';
-import { evaluateBundleStatus, planBundleExecution } from '../src/shared/bundles-logic.js';
+import { formatInstallModeInfo } from '../src/shared/app-update-logic.ts';
+import { formatBytes } from '../src/shared/archive-cleaner-logic.ts';
+import { evaluateBundleStatus, planBundleExecution } from '../src/shared/bundles-logic.ts';
 import {
   createI18n,
   extractLocaleMeta,
@@ -15,10 +15,10 @@ import {
   normalizeConfiguredLanguage,
   normalizeLocaleCode,
   resolveEffectiveLocale,
-} from '../src/shared/i18n.js';
-import { detectAdwareSignals, detectInstallerFromBuffer } from '../src/shared/installer-logic.js';
-import { evaluatePackagePolicy } from '../src/shared/policy-logic.js';
-import { formatProviderStatusBadge, groupProvidersByUiCategory } from '../src/shared/provider-lifecycle-logic.js';
+} from '../src/shared/i18n.ts';
+import { detectAdwareSignals, detectInstallerFromBuffer } from '../src/shared/installer-logic.ts';
+import { evaluatePackagePolicy } from '../src/shared/policy-logic.ts';
+import { formatProviderStatusBadge, groupProvidersByUiCategory } from '../src/shared/provider-lifecycle-logic.ts';
 
 const ROOT_DIR = process.cwd();
 const BUILTIN_LOCALES_DIR = path.join(ROOT_DIR, 'src', 'locales');

@@ -5,8 +5,8 @@ import {
   matchAppxEntryForPackage,
   mergeInstalledSoftware,
   pickBestDisplayName,
-} from '../src/shared/installed-merger.js';
-import { buildUnifiedPackages, getPackageStatus } from '../src/shared/unified-packages.js';
+} from '../src/shared/installed-merger.ts';
+import { buildUnifiedPackages, getPackageStatus } from '../src/shared/unified-packages.ts';
 
 describe('mergeInstalledSoftware', () => {
   it('löst abgeschnittene Upgrade-IDs über winget export auf und verknüpft Registry + Archiv-Katalog', () => {

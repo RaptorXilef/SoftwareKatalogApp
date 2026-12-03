@@ -69,7 +69,7 @@ const {
   parseBunPmLsOutput,
   mergeBunGlobalPackages,
   parsePnpmListJson,
-} = await import('../src/shared/npm-parser.js');
+} = await import('../src/shared/npm-parser.ts');
 const {
   computeNvmUpgrades,
   isValidNvmVersion,
@@ -77,19 +77,19 @@ const {
   parseNodeDistIndexJson,
   parseNvmListAvailableOutput,
   parseNvmListOutput,
-} = await import('../src/shared/nvm-parser.js');
+} = await import('../src/shared/nvm-parser.ts');
 const {
   isValidComposerPackageName,
   parseComposerOutdatedJson,
   parseComposerShowJson,
   parsePackagistSearchJson,
   parsePackagistShowJson,
-} = await import('../src/shared/composer-parser.js');
-const { mergeInstalledSoftware } = await import('../src/shared/installed-merger.js');
+} = await import('../src/shared/composer-parser.ts');
+const { mergeInstalledSoftware } = await import('../src/shared/installed-merger.ts');
 const { buildUnifiedPackages, getPackageStatus, getProviderBadgeInfo } = await import(
-  '../src/shared/unified-packages.js'
+  '../src/shared/unified-packages.ts'
 );
-const { evaluateBundleStatus, planBundleExecution, sortBundleItems } = await import('../src/shared/bundles-logic.js');
+const { evaluateBundleStatus, planBundleExecution, sortBundleItems } = await import('../src/shared/bundles-logic.ts');
 const { getProvider, isProviderEnabled, listProvidersInfo } = await import('../src/main/providers/registry.js');
 
 after(() => {

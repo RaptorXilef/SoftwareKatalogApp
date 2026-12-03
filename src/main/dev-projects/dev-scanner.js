@@ -27,10 +27,10 @@ import {
   parseUvLock,
   parseVcpkgProjectManifest,
   parseYarnLock,
-} from '../../shared/dev-projects-logic.js';
-import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.js';
-import { normalizePythonPackageName } from '../../shared/python-parser.js';
-import { compareVersions } from '../../shared/version.js';
+} from '../../shared/dev-projects-logic.ts';
+import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
+import { normalizePythonPackageName } from '../../shared/python-parser.ts';
+import { compareVersions } from '../../shared/version.ts';
 import { runDevManagerCli } from './dev-cli.js';
 import { getDevProject, markDevProjectScanned } from './dev-projects-service.js';
 

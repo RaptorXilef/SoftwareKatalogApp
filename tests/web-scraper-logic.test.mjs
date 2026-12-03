@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { extractBetweenAll, extractLinkFromHtml, extractVersionFromHtml } from '../src/shared/web-scraper-logic.js';
+import { extractBetweenAll, extractLinkFromHtml, extractVersionFromHtml } from '../src/shared/web-scraper-logic.ts';
 
 describe('web-scraper-logic: extractVersionFromHtml & extractLinkFromHtml', () => {
   it('prüft alle Präfix/Suffix-Vorkommen und überspringt irrelevante erste Treffer ohne Versionsnummer', () => {

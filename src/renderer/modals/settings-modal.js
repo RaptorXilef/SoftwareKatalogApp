@@ -1,10 +1,10 @@
-import { formatInstallModeInfo } from '../../shared/app-update-logic.js';
+import { formatInstallModeInfo } from '../../shared/app-update-logic.ts';
 import {
   AUTOSTART_TASK_NAME,
   removeAutoUpdateEntry,
   upsertAutoUpdateEntry,
-} from '../../shared/background-update-logic.js';
-import { getArchiveRootLabel, normalizePathKey } from '../../shared/multi-archive-logic.js';
+} from '../../shared/background-update-logic.ts';
+import { getArchiveRootLabel, normalizePathKey } from '../../shared/multi-archive-logic.ts';
 import {
   getPolicyEntryKey,
   hasAccessPolicyChanges,
@@ -12,12 +12,12 @@ import {
   removePolicyEntry,
   updatePolicyEntryExecutionMode,
   upsertPolicyEntry,
-} from '../../shared/policy-logic.js';
+} from '../../shared/policy-logic.ts';
 import {
   formatProviderStatusBadge,
   groupProvidersByUiCategory,
   isIsolatedProvider,
-} from '../../shared/provider-lifecycle-logic.js';
+} from '../../shared/provider-lifecycle-logic.ts';
 import {
   buildSettingsSavePlan,
   createSettingsDraft,
@@ -27,8 +27,8 @@ import {
   reorderDraftProviderPriority,
   SETTINGS_TABS,
   toggleDraftProvider,
-} from '../../shared/settings-draft-logic.js';
-import { buildArchiveFilename } from '../../shared/version.js';
+} from '../../shared/settings-draft-logic.ts';
+import { buildArchiveFilename } from '../../shared/version.ts';
 import { showToast } from '../components/toast.js';
 import { renderAdminSessionButton, renderAuthHeaderControls } from '../components/toolbar.js';
 import { applyAuthStatus, state } from '../state.js';

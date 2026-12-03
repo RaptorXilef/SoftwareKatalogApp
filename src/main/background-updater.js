@@ -1,5 +1,5 @@
 import { Notification } from 'electron';
-import { t } from '../shared/i18n.js';
+import { t } from '../shared/i18n.ts';
 import { getAccessPolicy } from './auth-service.js';
 import { createBackgroundUpdater } from './background-updater-core.js';
 import { loadCatalogWithLiveStatus } from './catalog-service.js';

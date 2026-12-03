@@ -8,7 +8,7 @@ import {
   normalizeArch,
   resolveDataDir,
   selectReleaseAsset,
-} from '../src/shared/app-update-logic.js';
+} from '../src/shared/app-update-logic.ts';
 
 const SAMPLE_RELEASE_ASSETS = [
   {

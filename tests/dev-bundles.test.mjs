@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { createDevActions } from '../src/main/dev-projects/dev-actions.js';
 import { createDevBundlesService } from '../src/main/dev-projects/dev-bundles-service.js';
-import { isProtectedAdminChannel } from '../src/shared/auth-logic.js';
+import { isProtectedAdminChannel } from '../src/shared/auth-logic.ts';
 import {
   buildDevBundleDraftFromProject,
   buildExportDevBundlePayload,
@@ -20,14 +20,14 @@ import {
   resolveImportedDevBundleId,
   validateImportDevBundlePayload,
   validateImportDevBundlesPayload,
-} from '../src/shared/dev-bundles-logic.js';
+} from '../src/shared/dev-bundles-logic.ts';
 import {
   buildDevAuditCommand,
   buildDevAuditFixCommand,
   buildDevBatchInstallSteps,
   parseComposerJsonDirect,
   parsePackageJsonDirect,
-} from '../src/shared/dev-projects-logic.js';
+} from '../src/shared/dev-projects-logic.ts';
 
 const tempDirs = [];
 

@@ -10,7 +10,7 @@ import {
   mergeMultiRootCatalogEntries,
   normalizeArchivePaths,
   resolveBestArchivePath,
-} from '../src/shared/multi-archive-logic.js';
+} from '../src/shared/multi-archive-logic.ts';
 
 describe('multi-archive (Konfiguration, Priorität, Merging & Offline-Resilienz)', () => {
   let tmpBase;

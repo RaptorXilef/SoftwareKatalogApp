@@ -5,13 +5,13 @@ import {
   parseChocoListOutput,
   parseChocoOutdatedOutput,
   parseChocoSearchOutput,
-} from '../../shared/choco-parser.js';
+} from '../../shared/choco-parser.ts';
 import {
   isValidSourceName,
   isValidSourceUrl,
   PROVIDER_SOURCE_TEMPLATES,
   parseChocoSourceListOutput,
-} from '../../shared/provider-sources-parser.js';
+} from '../../shared/provider-sources-parser.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli, runElevatedPowerShell } from './cli-runner.js';
 import { createCliAvailabilityChecker, createPowerShellBootstrapRunner } from './manager-bootstrap.js';

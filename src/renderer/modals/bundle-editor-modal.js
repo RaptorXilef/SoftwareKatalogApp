@@ -8,8 +8,8 @@ import {
   mergeProviderEditorResults,
   moveBundleItem,
   sortBundleItems,
-} from '../../shared/bundles-logic.js';
-import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.js';
+} from '../../shared/bundles-logic.ts';
+import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.ts';
 import { getCachedIconForPackage, queueItemsForIconResolution } from '../components/cards.js';
 import { showToast } from '../components/toast.js';
 import { isProviderUsable, state } from '../state.js';

@@ -11,7 +11,7 @@ import {
   removeIgnoredUpdateEntry,
   upsertIgnoredUpdate,
   validateImportIgnoredUpdatesPayload,
-} from '../shared/ignore-logic.js';
+} from '../shared/ignore-logic.ts';
 import { getAuthStatus } from './auth-service.js';
 import { getDataFolder, getUserDataFolder } from './config.js';
 
@@ -126,7 +126,7 @@ export function addIgnoredUpdate(entryInput) {
       }
     );
     if (!res.success) {
-      return { success: false, error: res.error };
+      return { success: false, error: 'error' in res ? res.error : 'Regel konnte nicht gespeichert werden.' };
     }
 
     writeIgnoredAtomic(filePath, res.entries);
@@ -217,7 +217,10 @@ export function setIgnoredUpdateScope(entryId, targetScopeRaw) {
       }
     );
     if (!upsertedRes.success) {
-      return { success: false, error: upsertedRes.error };
+      return {
+        success: false,
+        error: 'error' in upsertedRes ? upsertedRes.error : 'Regel konnte nicht verschoben werden.',
+      };
     }
 
     writeIgnoredAtomic(destPath, upsertedRes.entries);
@@ -312,7 +315,7 @@ export async function importIgnoredUpdates(opts = {}) {
 
     const validation = validateImportIgnoredUpdatesPayload(parsed);
     if (!validation.valid) {
-      return { success: false, error: validation.error };
+      return { success: false, error: 'error' in validation ? validation.error : 'Ungueltige Ignorierliste.' };
     }
 
     const targetPath = targetScope === 'admin' ? getAdminIgnoredFilePath() : getUserIgnoredFilePath();

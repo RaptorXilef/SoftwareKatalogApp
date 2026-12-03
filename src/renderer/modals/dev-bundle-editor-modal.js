@@ -7,9 +7,9 @@ import {
   getDevBundleRegistryLabel,
   moveDevBundlePackage,
   normalizeDevBundlePkgKey,
-} from '../../shared/dev-bundles-logic.js';
-import { isValidDevPackageName } from '../../shared/dev-projects-logic.js';
-import { getDevManagerMeta } from '../../shared/dev-ui-logic.js';
+} from '../../shared/dev-bundles-logic.ts';
+import { isValidDevPackageName } from '../../shared/dev-projects-logic.ts';
+import { getDevManagerMeta } from '../../shared/dev-ui-logic.ts';
 import { showToast } from '../components/toast.js';
 import { refreshDevBundles, state } from '../state.js';
 import { closestEl, closestInput, qs, qsInput, qsTextarea } from '../utils/dom.js';

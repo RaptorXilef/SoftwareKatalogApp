@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { resolveScannerAppDir } from '../src/shared/scanner-path-logic.js';
+import { resolveScannerAppDir } from '../src/shared/scanner-path-logic.ts';
 
 const ROOT_DIR = process.cwd();
 const BUNDLED_SCANNER_PATH = path.join(ROOT_DIR, 'out', 'scanner', 'scanner.mjs');

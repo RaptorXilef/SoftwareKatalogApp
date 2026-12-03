@@ -8,7 +8,7 @@ import {
   createIconCacheIndex,
   ICON_CACHE_NEGATIVE_TTL_MS,
   ICON_CACHE_POSITIVE_TTL_MS,
-} from '../src/shared/icon-cache-store.js';
+} from '../src/shared/icon-cache-store.ts';
 
 const tempDirs = [];
 

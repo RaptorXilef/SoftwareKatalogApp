@@ -5,7 +5,7 @@ import {
   buildCleanupPlan,
   clampKeepVersions,
   isCleanupCandidateFile,
-} from '../shared/archive-cleaner-logic.js';
+} from '../shared/archive-cleaner-logic.ts';
 
 export function readLiveKeepAllVersions(folderPath, fallbackValue = false) {
   const metaFile = path.join(folderPath, '_metadata', 'meta.json');

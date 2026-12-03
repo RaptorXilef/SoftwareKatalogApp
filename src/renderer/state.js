@@ -1,6 +1,6 @@
-import { normalizeCatalogFilterMode } from '../shared/catalog-filter-logic.js';
-import { createDefaultAccessPolicy, evaluatePackagePolicy, normalizeAccessPolicy } from '../shared/policy-logic.js';
-import { filterUsableProviders, isProviderUsableInUi } from '../shared/provider-lifecycle-logic.js';
+import { normalizeCatalogFilterMode } from '../shared/catalog-filter-logic.ts';
+import { createDefaultAccessPolicy, evaluatePackagePolicy, normalizeAccessPolicy } from '../shared/policy-logic.ts';
+import { filterUsableProviders, isProviderUsableInUi } from '../shared/provider-lifecycle-logic.ts';
 import {
   buildUnifiedPackages,
   computeTabCounts,
@@ -10,7 +10,7 @@ import {
   normalizeCatalogViewMode,
   normalizeDefaultSortModes,
   normalizeUpdateScope,
-} from '../shared/unified-packages.js';
+} from '../shared/unified-packages.ts';
 import { t } from './utils/i18n.js';
 
 export { getBaseName };

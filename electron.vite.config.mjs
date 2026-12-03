@@ -49,7 +49,7 @@ export default defineConfig({
     build: {
       rollupOptions: {
         input: {
-          index: resolve('src/preload/index.js'),
+          index: resolve('src/preload/index.ts'),
         },
         output: {
           // Zwingend CommonJS, weil BrowserWindow mit sandbox: true läuft

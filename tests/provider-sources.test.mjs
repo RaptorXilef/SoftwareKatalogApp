@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DEFAULT_PROVIDER_SETTINGS, normalizeProviderSettings } from '../src/shared/provider-lifecycle-logic.js';
+import { DEFAULT_PROVIDER_SETTINGS, normalizeProviderSettings } from '../src/shared/provider-lifecycle-logic.ts';
 import {
   isValidSourceName,
   isValidSourceUrl,
@@ -11,7 +11,7 @@ import {
   parsePowerShellRepositoriesJson,
   parseScoopBucketListOutput,
   parseWingetSourceListOutput,
-} from '../src/shared/provider-sources-parser.js';
+} from '../src/shared/provider-sources-parser.ts';
 
 describe('provider-sources-parser: winget source list', () => {
   it('parst deutsche und englische Tabellen-Ausgaben inkl. Explicit-Spalte und ANSI-Codes', () => {

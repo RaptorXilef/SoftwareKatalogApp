@@ -10,7 +10,7 @@ import {
   escapeCmdExeArg,
   isWindowsBatchCommand,
   pickBestWindowsExecutable,
-} from '../src/shared/cli-spawn-logic.js';
+} from '../src/shared/cli-spawn-logic.ts';
 
 describe('cli-spawn-logic: Batch-Erkennung, Quoting & sichere Spawn-Specs', () => {
   it('erkennt .cmd und .bat zuverlaessig', () => {

@@ -15,8 +15,8 @@ import {
   removeIgnoredUpdateEntry,
   upsertIgnoredUpdate,
   validateImportIgnoredUpdatesPayload,
-} from '../src/shared/ignore-logic.js';
-import { computeTabCounts, getPackageStatus } from '../src/shared/unified-packages.js';
+} from '../src/shared/ignore-logic.ts';
+import { computeTabCounts, getPackageStatus } from '../src/shared/unified-packages.ts';
 
 describe('ignore-logic: mode "version" & "all"', () => {
   it('unterdrueckt bei mode "version" nur die exakte Zielversion und laesst neuere Versionen wieder erscheinen', () => {

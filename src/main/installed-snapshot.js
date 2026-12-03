@@ -1,6 +1,6 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { buildPersistentIconIndexKeys, createIconCacheIndex } from '../shared/icon-cache-store.js';
+import { buildPersistentIconIndexKeys, createIconCacheIndex } from '../shared/icon-cache-store.ts';
 import { SCHEMA_VERSIONS } from '../shared/schema-validator.ts';
 import { getIconCacheDir, getUserDataFolder } from './config.js';
 import { readJsonWithBackupAsync, writeJsonAtomicAsync } from './safe-json-store.js';

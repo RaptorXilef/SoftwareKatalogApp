@@ -1,4 +1,4 @@
-import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.js';
+import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.ts';
 import { openNestedDialog, pickArchiveTargetFolder } from '../modals/archive-target-modal.js';
 import { evaluateItemPolicy, isProviderUsable, state } from '../state.js';
 import { closestButton, closestEl, qsInput } from '../utils/dom.js';

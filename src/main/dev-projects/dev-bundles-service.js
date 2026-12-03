@@ -9,9 +9,9 @@ import {
   normalizeDevBundlePkgKey,
   resolveImportedDevBundleId,
   validateImportDevBundlesPayload,
-} from '../../shared/dev-bundles-logic.js';
-import { SUPPORTED_DEV_MANAGERS } from '../../shared/dev-projects-logic.js';
-import { sanitizeFileName } from '../../shared/version.js';
+} from '../../shared/dev-bundles-logic.ts';
+import { SUPPORTED_DEV_MANAGERS } from '../../shared/dev-projects-logic.ts';
+import { sanitizeFileName } from '../../shared/version.ts';
 import { devInstallPackagesBatch } from './dev-actions.js';
 import { getDevProject } from './dev-projects-service.js';
 import { scanDevProject } from './dev-scanner.js';

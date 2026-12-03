@@ -10,7 +10,7 @@ import {
   parseVcpkgSearchOutput,
   parseVcpkgUpgradeOutput,
   parseVcpkgVersionOutput,
-} from '../../shared/vcpkg-parser.js';
+} from '../../shared/vcpkg-parser.ts';
 import { getConfig, saveConfig } from '../config.js';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';

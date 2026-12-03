@@ -6,7 +6,7 @@ import {
   matchesCatalogStatusFilter,
   normalizeCatalogFilterMode,
   summarizeUpdateExecutionOptions,
-} from '../src/shared/catalog-filter-logic.js';
+} from '../src/shared/catalog-filter-logic.ts';
 
 describe('catalog-filter-logic: Tab-Filteroptionen & Normalisierung', () => {
   it('steuert verfuegbare Filteroptionen sauber pro Tab', () => {

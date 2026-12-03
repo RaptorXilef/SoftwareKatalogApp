@@ -7,7 +7,7 @@ import {
   normalizeBundle,
   planBundleExecution,
   sortBundleItems,
-} from '../src/shared/bundles-logic.js';
+} from '../src/shared/bundles-logic.ts';
 
 describe('bundles: Sortierung, PC-Abgleich & Silent-vor-Interaktiv-Planung', () => {
   it('sortiert Bündel-Einträge nach order, nummeriert 1..N und unterstützt moveBundleItem', () => {

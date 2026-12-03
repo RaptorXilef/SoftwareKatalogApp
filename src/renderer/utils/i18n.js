@@ -7,8 +7,8 @@ import {
   onI18nChange,
   setI18nState,
   t,
-} from '../../shared/i18n.js';
-import { getProviderBadgeInfo, PROVIDER_DISPLAY_META } from '../../shared/unified-packages.js';
+} from '../../shared/i18n.ts';
+import { getProviderBadgeInfo, PROVIDER_DISPLAY_META } from '../../shared/unified-packages.ts';
 
 export { getAvailableLocales, getConfiguredLanguage, getI18nLocale, onI18nChange, t };
 

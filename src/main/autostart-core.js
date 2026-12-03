@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { AUTOSTART_TASK_NAME, normalizeAutostartMode } from '../shared/background-update-logic.js';
+import { AUTOSTART_TASK_NAME, normalizeAutostartMode } from '../shared/background-update-logic.ts';
 
 function escapePsSingleQuoted(value) {
   return String(value || '').replace(/'/g, "''");

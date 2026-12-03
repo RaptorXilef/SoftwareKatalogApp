@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mergeInstalledSoftware } from '../src/shared/installed-merger.js';
+import { mergeInstalledSoftware } from '../src/shared/installed-merger.ts';
 import {
   clusterInstalledPackages,
   deriveManualBindingsFromItem,
@@ -13,14 +13,14 @@ import {
   normalizePublisherForMatch,
   resolveActiveUpdateProvider,
   scoreArchiveCandidateMatch,
-} from '../src/shared/multi-provider-logic.js';
+} from '../src/shared/multi-provider-logic.ts';
 import {
   isIsolatedProvider,
   normalizeMultiProviderStrategy,
   normalizeProviderId,
   normalizeProviderPriority,
   normalizeStrictOriginLock,
-} from '../src/shared/provider-lifecycle-logic.js';
+} from '../src/shared/provider-lifecycle-logic.ts';
 
 describe('provider-lifecycle-logic: Prioritaet, Strategie & Origin-Lock', () => {
   it('normalisiert Provider-IDs (inkl. choco-Alias) und Prioritaetslisten', () => {

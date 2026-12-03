@@ -7,7 +7,7 @@ import {
   markScanFinished,
   markScanPhaseMerging,
   markScanSourceDone,
-} from '../src/shared/scan-progress-logic.js';
+} from '../src/shared/scan-progress-logic.ts';
 
 describe('scan-progress-logic', () => {
   it('erstellt Initialzustand, dedupliziert Quellen und aktualisiert Fortschritt immutable', () => {

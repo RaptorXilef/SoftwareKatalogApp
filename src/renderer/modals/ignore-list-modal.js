@@ -1,4 +1,4 @@
-import { filterIgnoredEntries, findMatchingPackageForIgnoreEntry } from '../../shared/ignore-logic.js';
+import { filterIgnoredEntries, findMatchingPackageForIgnoreEntry } from '../../shared/ignore-logic.ts';
 import { showToast } from '../components/toast.js';
 import { evaluateItemPolicy, getItemStatus, refreshIgnoredUpdates, state } from '../state.js';
 import { closestButton, qs, qsInput } from '../utils/dom.js';

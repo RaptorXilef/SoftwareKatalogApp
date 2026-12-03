@@ -1,4 +1,4 @@
-import { clampKeepVersions, DEFAULT_KEEP_VERSIONS, formatBytes } from '../../shared/archive-cleaner-logic.js';
+import { clampKeepVersions, DEFAULT_KEEP_VERSIONS, formatBytes } from '../../shared/archive-cleaner-logic.ts';
 import { showToast } from '../components/toast.js';
 import { state } from '../state.js';
 import { closestButton, qsaInputs, qsInput } from '../utils/dom.js';

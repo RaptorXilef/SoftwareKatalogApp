@@ -1,6 +1,6 @@
-import { isValidNpmPackageName, parseNpmSearchJson, parseNpmShowJson } from '../../shared/npm-parser.js';
-import { normalizeSourceUrl } from '../../shared/provider-sources-parser.js';
-import { compareVersions } from '../../shared/version.js';
+import { isValidNpmPackageName, parseNpmSearchJson, parseNpmShowJson } from '../../shared/npm-parser.ts';
+import { normalizeSourceUrl } from '../../shared/provider-sources-parser.ts';
+import { compareVersions } from '../../shared/version.ts';
 import { getWingetCache } from './winget-provider.js';
 
 const REGISTRY_BASE_URL = 'https://registry.npmjs.org';

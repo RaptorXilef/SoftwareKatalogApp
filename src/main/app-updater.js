@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import { buildUpdatePowerShellScript, selectReleaseAsset } from '../shared/app-update-logic.js';
-import { compareVersions } from '../shared/version.js';
+import { buildUpdatePowerShellScript, selectReleaseAsset } from '../shared/app-update-logic.ts';
+import { compareVersions } from '../shared/version.ts';
 import { getAppFolder, getInstallInfo, saveConfig } from './config.js';
 import { createJob } from './jobs.js';
 

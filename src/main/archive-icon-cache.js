@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as electron from 'electron';
-import { extractPngFromIcoBuffer } from '../shared/ico-logic.js';
+import { extractPngFromIcoBuffer } from '../shared/ico-logic.ts';
 import { getIconCacheDir } from './config.js';
 
 const ARCHIVE_ICON_SUBDIR = 'archive';

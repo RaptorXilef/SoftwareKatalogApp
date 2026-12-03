@@ -1,5 +1,5 @@
-import { evaluateDevBundleForProject, getDevManagerEcosystem } from '../../shared/dev-bundles-logic.js';
-import { getDevManagerMeta } from '../../shared/dev-ui-logic.js';
+import { evaluateDevBundleForProject, getDevManagerEcosystem } from '../../shared/dev-bundles-logic.ts';
+import { getDevManagerMeta } from '../../shared/dev-ui-logic.ts';
 import { showToast } from '../components/toast.js';
 import { setDevScanResult, state } from '../state.js';
 import { closestEl, closestInput } from '../utils/dom.js';

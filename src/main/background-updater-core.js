@@ -2,16 +2,16 @@ import {
   computeNotificationDelta,
   filterAutoUpdateCandidates,
   normalizeBackgroundSettings,
-} from '../shared/background-update-logic.js';
-import { evaluatePackagePolicy } from '../shared/policy-logic.js';
-import { isProviderUsableInUi } from '../shared/provider-lifecycle-logic.js';
+} from '../shared/background-update-logic.ts';
+import { evaluatePackagePolicy } from '../shared/policy-logic.ts';
+import { isProviderUsableInUi } from '../shared/provider-lifecycle-logic.ts';
 import {
   buildUnifiedPackages,
   DEFAULT_UPDATE_SCOPE,
   getPackageStatus,
   isPackageVisible,
   matchesUpdateScope,
-} from '../shared/unified-packages.js';
+} from '../shared/unified-packages.ts';
 
 const INITIAL_STARTUP_CHECK_DELAY_MS = 90_000;
 

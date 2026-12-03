@@ -9,7 +9,7 @@ import {
   reorderDraftProviderPriority,
   SETTINGS_TABS,
   toggleDraftProvider,
-} from '../src/shared/settings-draft-logic.js';
+} from '../src/shared/settings-draft-logic.ts';
 
 describe('settings-draft-logic: Tabs & Eingabe-Normalisierung', () => {
   it('stellt alle 7 Einstellungs-Tabs bereit und normalisiert Tab-Namen', () => {

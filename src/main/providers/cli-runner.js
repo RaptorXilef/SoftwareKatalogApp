@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildSafeSpawnSpec, isWindowsBatchCommand, pickBestWindowsExecutable } from '../../shared/cli-spawn-logic.js';
+import { buildSafeSpawnSpec, isWindowsBatchCommand, pickBestWindowsExecutable } from '../../shared/cli-spawn-logic.ts';
 import {
   isAdminSessionActive,
   isProcessElevated,

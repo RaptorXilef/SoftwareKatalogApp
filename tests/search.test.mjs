@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { scoreCatalogItem } from '../src/shared/search.js';
+import { scoreCatalogItem } from '../src/shared/search.ts';
 
 const vlc = {
   name: 'VLC Mediaplayer',

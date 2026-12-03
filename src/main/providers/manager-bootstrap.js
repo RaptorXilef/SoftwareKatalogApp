@@ -1,4 +1,4 @@
-import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.js';
+import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli, runElevatedPowerShell, runPowerShellScript } from './cli-runner.js';
 import { checkProviderAvailability, getProvider } from './registry.js';

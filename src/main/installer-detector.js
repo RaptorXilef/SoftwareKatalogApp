@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { t } from '../shared/i18n.js';
-import { detectAdwareSignals, detectInstallerFromBuffer } from '../shared/installer-logic.js';
+import { t } from '../shared/i18n.ts';
+import { detectAdwareSignals, detectInstallerFromBuffer } from '../shared/installer-logic.ts';
 
 const DEFAULT_HEAD_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TAIL_BYTES = 1024 * 1024;

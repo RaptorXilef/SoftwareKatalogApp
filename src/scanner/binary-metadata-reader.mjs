@@ -6,8 +6,8 @@ import {
   locatePeVersionInfoInRsrcSection,
   parsePeResourceTableLocation,
   parseVsVersionInfoBuffer,
-} from '../shared/binary-metadata-parser.js';
-import { normalizeMsiProductCode } from '../shared/msi-parser.js';
+} from '../shared/binary-metadata-parser.ts';
+import { normalizeMsiProductCode } from '../shared/msi-parser.ts';
 
 const PE_HEADER_PROBE_BYTES = 16 * 1024;
 const RSRC_DIR_PROBE_BYTES = 64 * 1024;

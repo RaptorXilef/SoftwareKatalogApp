@@ -8,7 +8,7 @@ import {
   normalizeConfiguredLanguage,
   normalizeLocaleCode,
   resolveEffectiveLocale,
-} from '../shared/i18n.js';
+} from '../shared/i18n.ts';
 
 function readJsonDir(dirPath, source, localesMap) {
   if (!dirPath) return;
@@ -85,7 +85,7 @@ export function loadLocalesFromDirs({ builtinDir = '', userDir = '' } = {}) {
  *   saveConfigFn?: (patch: Record<string, any>) => void,
  *   getSystemLocaleFn?: () => string,
  *   onLanguageChanged?: (snapshot: Record<string, any>) => void,
- *   i18nInstance?: ReturnType<typeof import('../shared/i18n.js').createI18n>,
+ *   i18nInstance?: ReturnType<typeof import('../shared/i18n.ts').createI18n>,
  * }} [deps]
  */
 export function createI18nService(deps = {}) {

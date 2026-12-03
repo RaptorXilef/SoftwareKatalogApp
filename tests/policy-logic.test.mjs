@@ -10,7 +10,7 @@ import {
   hashPassword,
   isProtectedAdminChannel,
   verifyPolicyIntegrity,
-} from '../src/shared/auth-logic.js';
+} from '../src/shared/auth-logic.ts';
 import {
   buildExportPolicyPayload,
   createDefaultAccessPolicy,
@@ -23,8 +23,8 @@ import {
   updatePolicyEntryExecutionMode,
   upsertPolicyEntry,
   validateImportPolicyPayload,
-} from '../src/shared/policy-logic.js';
-import { computeTabCounts } from '../src/shared/unified-packages.js';
+} from '../src/shared/policy-logic.ts';
+import { computeTabCounts } from '../src/shared/unified-packages.ts';
 
 const tempDirs = [];
 

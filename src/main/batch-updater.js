@@ -1,7 +1,7 @@
-import { resolveUpdateExecutionTarget } from '../shared/multi-provider-logic.js';
-import { isIsolatedProvider, normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
-import { canDownloadOnline, getPackageStatus } from '../shared/unified-packages.js';
-import { extractVersion } from '../shared/version.js';
+import { resolveUpdateExecutionTarget } from '../shared/multi-provider-logic.ts';
+import { isIsolatedProvider, normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
+import { canDownloadOnline, getPackageStatus } from '../shared/unified-packages.ts';
+import { extractVersion } from '../shared/version.ts';
 import { checkArchiveTargetCollision, linkPackageToArchive } from './archive-linker.js';
 import { evaluatePackageAccess } from './auth-service.js';
 import { loadCatalogWithLiveStatus } from './catalog-service.js';

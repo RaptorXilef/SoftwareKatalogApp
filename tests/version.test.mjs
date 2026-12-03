@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildArchiveFilename, compareVersions, extractVersion, sanitizeFileName } from '../src/shared/version.js';
+import { buildArchiveFilename, compareVersions, extractVersion, sanitizeFileName } from '../src/shared/version.ts';
 
 describe('extractVersion', () => {
   it('extrahiert 1-, 2-, 3- und 4-stellige Versionsnummern aus Dateinamen und Texten', () => {

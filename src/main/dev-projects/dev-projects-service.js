@@ -5,7 +5,7 @@ import {
   isSameProjectPath,
   normalizeDevProjectRecord,
   validateDevProjectInput,
-} from '../../shared/dev-projects-logic.js';
+} from '../../shared/dev-projects-logic.ts';
 
 const DEV_PROJECTS_FILENAME = 'dev-projects.json';
 

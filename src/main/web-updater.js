@@ -2,17 +2,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserWindow, dialog, session } from 'electron';
-import { resolveBestArchivePath } from '../shared/multi-archive-logic.js';
+import { resolveBestArchivePath } from '../shared/multi-archive-logic.ts';
 import {
   deriveManualBindingsFromItem,
   mergeProviderBindings,
   normalizeRejectedBindings,
   resolveActiveUpdateProvider,
-} from '../shared/multi-provider-logic.js';
-import { normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
+} from '../shared/multi-provider-logic.ts';
+import { normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
 import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.ts';
-import { buildArchiveFilename, extractVersion } from '../shared/version.js';
-import { extractLinkFromHtml, extractVersionFromHtml } from '../shared/web-scraper-logic.js';
+import { buildArchiveFilename, extractVersion } from '../shared/version.ts';
+import { extractLinkFromHtml, extractVersionFromHtml } from '../shared/web-scraper-logic.ts';
 import { resolveArchiveProviders } from './auto-resolver.js';
 import { persistWebVersion, readCatalogItemsSync, writeCatalogAtomic } from './catalog-service.js';
 import { getConfig } from './config.js';

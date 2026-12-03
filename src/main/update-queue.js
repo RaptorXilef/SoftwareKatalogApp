@@ -1,24 +1,21 @@
 import { BrowserWindow } from 'electron';
-import { resolveUpdateExecutionTarget } from '../shared/multi-provider-logic.js';
-import { isIsolatedProvider, normalizeProviderId } from '../shared/provider-lifecycle-logic.js';
-import { canDownloadOnline } from '../shared/unified-packages.js';
-import { createUpdateQueueManager } from '../shared/update-queue-core.js';
-import { extractVersion } from '../shared/version.js';
+import { resolveUpdateExecutionTarget } from '../shared/multi-provider-logic.ts';
+import { isIsolatedProvider, normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
+import { canDownloadOnline } from '../shared/unified-packages.ts';
+import { createUpdateQueueManager } from '../shared/update-queue-core.ts';
+import { extractVersion } from '../shared/version.ts';
 import { checkArchiveTargetCollision, linkPackageToArchive } from './archive-linker.js';
 import { evaluatePackageAccess } from './auth-service.js';
 import { loadCatalogWithLiveStatus } from './catalog-service.js';
 import { getConfig } from './config.js';
 import { isAdminSessionActive, isProcessElevated, startAdminSession } from './elevated-helper.js';
+import { broadcastIpcEvent } from './ipc-typed.ts';
 import { getProvider } from './providers/registry.js';
 import { downloadWebUpdate } from './web-updater.js';
 import { executeAndVerifyInstaller, uninstallSoftware } from './windows-tools.js';
 
 function broadcastQueueState(snapshot) {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('queue-updated', snapshot);
-    }
-  }
+  broadcastIpcEvent(BrowserWindow.getAllWindows(), 'queue-updated', snapshot);
 }
 
 async function saveUpdatedPackageToArchive(entry, saveSpec, signal) {

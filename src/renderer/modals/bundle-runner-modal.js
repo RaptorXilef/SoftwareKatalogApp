@@ -1,4 +1,4 @@
-import { evaluateBundleStatus, planBundleExecution } from '../../shared/bundles-logic.js';
+import { evaluateBundleStatus, planBundleExecution } from '../../shared/bundles-logic.ts';
 import { renderBundlesView } from '../components/bundles-view.js';
 import { getCachedIconForPackage, queueItemsForIconResolution } from '../components/cards.js';
 import { showToast } from '../components/toast.js';

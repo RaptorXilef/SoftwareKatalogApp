@@ -4,8 +4,8 @@ import {
   buildCatalogTableRowModel,
   getCatalogTableColumns,
   resolveCatalogTableSources,
-} from '../src/shared/catalog-table-logic.js';
-import { getPackageStatus } from '../src/shared/unified-packages.js';
+} from '../src/shared/catalog-table-logic.ts';
+import { getPackageStatus } from '../src/shared/unified-packages.ts';
 
 describe('catalog-table-logic: getCatalogTableColumns', () => {
   it('liefert im Tab Updates standardmaessig Neueste Version und Installiert', () => {

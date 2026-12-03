@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mergeMultiRootCatalogEntries, sortArchiveSetupFiles } from '../src/shared/multi-archive-logic.js';
-import { parseWingetVersionsOutput } from '../src/shared/winget-parser.js';
+import { mergeMultiRootCatalogEntries, sortArchiveSetupFiles } from '../src/shared/multi-archive-logic.ts';
+import { parseWingetVersionsOutput } from '../src/shared/winget-parser.ts';
 
 describe('sortArchiveSetupFiles & mergeMultiRootCatalogEntries', () => {
   it('sorts setup files descending by highest version regardless of extension order', () => {

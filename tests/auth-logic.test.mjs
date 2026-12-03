@@ -16,7 +16,7 @@ import {
   validateCredentialsInput,
   verifyPassword,
   verifyPolicyIntegrity,
-} from '../src/shared/auth-logic.js';
+} from '../src/shared/auth-logic.ts';
 
 const tempDirs = [];
 

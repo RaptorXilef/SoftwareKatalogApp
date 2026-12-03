@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { isValidNpmPackageName, parsePnpmListJson } from '../../shared/npm-parser.js';
+import { isValidNpmPackageName, parsePnpmListJson } from '../../shared/npm-parser.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createConfigSourceManager, getPrimaryCustomRegistryUrl } from './config-sources-helper.js';

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { BrowserWindow } from 'electron';
+import { broadcastIpcEvent } from './ipc-typed.ts';
 import { appLog } from './logger.js';
 
 const activeJobs = new Map();
@@ -25,11 +26,7 @@ function broadcastJobsNow() {
     action: j.action || null, // z. B. { label: 'Status erneut prüfen', itemId }
   }));
 
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('jobs-updated', snapshot);
-    }
-  }
+  broadcastIpcEvent(BrowserWindow.getAllWindows(), 'jobs-updated', snapshot);
 }
 
 function broadcastJobs(immediate = true) {

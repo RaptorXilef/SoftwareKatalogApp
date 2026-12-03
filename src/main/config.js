@@ -2,15 +2,15 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { detectInstallKind, normalizeArch, resolveDataDir } from '../shared/app-update-logic.js';
-import { DEFAULT_BACKGROUND_SETTINGS, normalizeBackgroundSettings } from '../shared/background-update-logic.js';
-import { normalizeConfiguredLanguage } from '../shared/i18n.js';
+import { detectInstallKind, normalizeArch, resolveDataDir } from '../shared/app-update-logic.ts';
+import { DEFAULT_BACKGROUND_SETTINGS, normalizeBackgroundSettings } from '../shared/background-update-logic.ts';
+import { normalizeConfiguredLanguage } from '../shared/i18n.ts';
 import {
   getArchiveRootLabel,
   isNormalizedPathInsideDir,
   normalizeArchivePaths,
   resolvePrimaryReachableRoot,
-} from '../shared/multi-archive-logic.js';
+} from '../shared/multi-archive-logic.ts';
 import {
   DEFAULT_ENABLED_PROVIDERS,
   DEFAULT_MULTI_PROVIDER_STRATEGY,
@@ -22,7 +22,7 @@ import {
   normalizeProviderPriority,
   normalizeProviderSettings,
   normalizeStrictOriginLock,
-} from '../shared/provider-lifecycle-logic.js';
+} from '../shared/provider-lifecycle-logic.ts';
 import { SCHEMA_VERSIONS, validateConfigJson, validateStateJson } from '../shared/schema-validator.ts';
 import {
   DEFAULT_CATALOG_VIEW_MODE,
@@ -30,7 +30,7 @@ import {
   normalizeCatalogViewMode,
   normalizeDefaultSortModes,
   normalizeStartTab,
-} from '../shared/unified-packages.js';
+} from '../shared/unified-packages.ts';
 import { readJsonWithBackupSync, writeJsonAtomicAsync, writeJsonAtomicSync } from './safe-json-store.js';
 
 const CONFIG_MEMORY_CACHE_TTL_MS = 1000;

@@ -3,7 +3,7 @@ import {
   isValidSourceUrl,
   PROVIDER_SOURCE_TEMPLATES,
   parsePowerShellRepositoriesJson,
-} from '../../shared/provider-sources-parser.js';
+} from '../../shared/provider-sources-parser.ts';
 import {
   isValidPsModuleName,
   parsePowerShellVersionOutput,
@@ -11,8 +11,8 @@ import {
   parsePsGalleryODataJson,
   parsePsGalleryShowEntry,
   parsePsInstalledModulesJson,
-} from '../../shared/psgallery-parser.js';
-import { compareVersions } from '../../shared/version.js';
+} from '../../shared/psgallery-parser.ts';
+import { compareVersions } from '../../shared/version.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createWingetBootstrapRunner } from './manager-bootstrap.js';

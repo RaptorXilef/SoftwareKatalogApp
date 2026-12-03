@@ -14,7 +14,7 @@ import {
   isCompatibleDevUpdate,
   shortenProjectPath,
   summarizeDevProjectScan,
-} from '../src/shared/dev-ui-logic.js';
+} from '../src/shared/dev-ui-logic.ts';
 
 describe('dev-ui-logic: path helpers and manager metadata', () => {
   it('extracts folder basenames and shortens long paths cleanly', () => {

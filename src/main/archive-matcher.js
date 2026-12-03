@@ -5,9 +5,9 @@ import {
   buildWingetSearchQuery,
   getUnmatchedArchiveItems,
   matchArchiveWithInstalledWinget,
-} from '../shared/archive-matcher-logic.js';
-import { getI18nLocale } from '../shared/i18n.js';
-import { mergeInstalledSoftware } from '../shared/installed-merger.js';
+} from '../shared/archive-matcher-logic.ts';
+import { getI18nLocale } from '../shared/i18n.ts';
+import { mergeInstalledSoftware } from '../shared/installed-merger.ts';
 import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.ts';
 import { loadCatalogWithLiveStatus } from './catalog-service.js';
 import { isInsideTargetDir } from './config.js';

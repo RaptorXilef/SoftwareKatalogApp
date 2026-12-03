@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { hasTrayStartupArg } from '../shared/background-update-logic.js';
-import { t } from '../shared/i18n.js';
-import { buildExportPolicyPayload, validateImportPolicyPayload } from '../shared/policy-logic.js';
-import { normalizeCatalogViewMode } from '../shared/unified-packages.js';
+import { hasTrayStartupArg } from '../shared/background-update-logic.ts';
+import { t } from '../shared/i18n.ts';
+import { buildExportPolicyPayload, validateImportPolicyPayload } from '../shared/policy-logic.ts';
+import { normalizeCatalogViewMode } from '../shared/unified-packages.ts';
 import { createWindowHibernateController, DEFAULT_TRAY_HIBERNATE_GRACE_MS } from '../shared/window-hibernate-logic.ts';
 import { checkAppUpdate, downloadAndInstallAppUpdate } from './app-updater.js';
 import { executeArchiveCleanup, previewArchiveCleanup, setKeepAllVersions } from './archive-cleaner.js';
@@ -129,7 +129,12 @@ import {
 } from './ignore-service.js';
 import { loadInstalledSnapshotAsync, saveInstalledSnapshotAsync } from './installed-snapshot.js';
 import { detectInstallerFile } from './installer-detector.js';
-import { createTypedIpcRegistrar } from './ipc-typed.ts';
+import {
+  broadcastIpcEvent,
+  createTypedIpcListenerRegistrar,
+  createTypedIpcRegistrar,
+  sendIpcEvent,
+} from './ipc-typed.ts';
 import { cancelJob, createJob, dismissJob, getJobsSnapshot } from './jobs.js';
 import { appLog, flushAppLogsSync } from './logger.js';
 import { registerMediaScheme, setupMediaProtocolHandler } from './media-protocol.js';
@@ -358,15 +363,15 @@ function showMainWindow({ targetTab = null, openSettings = false } = {}) {
       const targetWin = mainWindow;
       targetWin.webContents.once('did-finish-load', () => {
         if (targetWin.isDestroyed()) return;
-        targetWin.webContents.send('jobs-updated', getJobsSnapshot());
-        targetWin.webContents.send('queue-updated', getQueueState());
-        targetWin.webContents.send('background-status-updated', getBackgroundUpdaterStatus());
+        sendIpcEvent(targetWin, 'jobs-updated', getJobsSnapshot());
+        sendIpcEvent(targetWin, 'queue-updated', getQueueState());
+        sendIpcEvent(targetWin, 'background-status-updated', getBackgroundUpdaterStatus());
         if (pendingNavTab) {
-          targetWin.webContents.send('navigate-tab', pendingNavTab);
+          sendIpcEvent(targetWin, 'navigate-tab', pendingNavTab);
           pendingNavTab = null;
         }
         if (pendingOpenSettings) {
-          targetWin.webContents.send('open-settings', 'general');
+          sendIpcEvent(targetWin, 'open-settings', 'general');
           pendingOpenSettings = false;
         }
       });
@@ -382,10 +387,10 @@ function showMainWindow({ targetTab = null, openSettings = false } = {}) {
   }
   mainWindow.focus();
   if (targetTab) {
-    mainWindow.webContents.send('navigate-tab', targetTab);
+    sendIpcEvent(mainWindow, 'navigate-tab', targetTab);
   }
   if (openSettings) {
-    mainWindow.webContents.send('open-settings', 'general');
+    sendIpcEvent(mainWindow, 'open-settings', 'general');
   }
 }
 
@@ -401,6 +406,8 @@ const handleIpc = createTypedIpcRegistrar(ipcMain, {
   checkAccess: checkAdminIpcAccess,
   getDefaultAuthError: () => t('dialogs.authRequiredError'),
 });
+
+const onIpc = createTypedIpcListenerRegistrar(ipcMain);
 
 function registerBundleIpcHandlers() {
   // Paketbündel (zentral in data/bundles.json)
@@ -487,12 +494,12 @@ function registerIpcHandlers() {
     ipcRegistered = true;
 
     // Navigation & System
-    ipcMain.on('open-path', async (_e, folderPath) => {
+    onIpc('open-path', async (_e, folderPath) => {
       const err = await shell.openPath(folderPath);
       if (err) console.error(`Fehler beim Öffnen: ${folderPath}`, err);
     });
 
-    ipcMain.on('open-url', (_e, url) => {
+    onIpc('open-url', (_e, url) => {
       try {
         const parsed = new URL(url);
         if (['http:', 'https:'].includes(parsed.protocol)) {
@@ -503,7 +510,7 @@ function registerIpcHandlers() {
       }
     });
 
-    ipcMain.on('ui-active-tab-changed', (_e, tab) => {
+    onIpc('ui-active-tab-changed', (_e, tab) => {
       windowHibernate.setLastActiveTab(tab);
     });
   }
@@ -570,7 +577,7 @@ function registerIpcHandlers() {
     return res;
   });
   handleIpc('load-installed-snapshot', () => loadInstalledSnapshotAsync());
-  handleIpc('extract-cached-app-icon', (_e, payload) => extractCachedAppIcon(payload || {}));
+  handleIpc('extract-cached-app-icon', (_e, payload) => extractCachedAppIcon(payload || { id: '' }));
   handleIpc('icon-cache-stats', () => getIconCacheStats());
   handleIpc('icon-cache-clear', () => clearIconCache());
   handleIpc('uninstall-software', (_e, payload) => uninstallSoftware(payload || {}));
@@ -866,11 +873,7 @@ if (app.isPackaged && !app.requestSingleInstanceLock()) {
         moduleDir: __dirname,
       }),
     onStatusChange: (status) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) {
-          win.webContents.send('admin-session-updated', status);
-        }
-      }
+      broadcastIpcEvent(BrowserWindow.getAllWindows(), 'admin-session-updated', status);
     },
   });
 
@@ -881,11 +884,7 @@ if (app.isPackaged && !app.requestSingleInstanceLock()) {
     getDataFolderFn: getDataFolder,
     onStatusChange: (status) => {
       updateTrayState({ settingsLocked: isSettingsLockedByAuth(status) });
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) {
-          win.webContents.send('auth-status-updated', status);
-        }
-      }
+      broadcastIpcEvent(BrowserWindow.getAllWindows(), 'auth-status-updated', status);
     },
   });
 
@@ -928,7 +927,7 @@ if (app.isPackaged && !app.requestSingleInstanceLock()) {
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed()) {
           win.setTitle(t('app.title'));
-          win.webContents.send('language-changed', i18nState);
+          sendIpcEvent(win, 'language-changed', i18nState);
         }
       }
     },
@@ -1013,11 +1012,7 @@ if (app.isPackaged && !app.requestSingleInstanceLock()) {
           autoUpdatePaused: status.autoUpdatePaused,
           isElevated: status.isElevated,
         });
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (!win.isDestroyed()) {
-            win.webContents.send('background-status-updated', status);
-          }
-        }
+        broadcastIpcEvent(BrowserWindow.getAllWindows(), 'background-status-updated', status);
       },
       onOpenUpdatesTab: () => showMainWindow({ targetTab: 'updates' }),
     });

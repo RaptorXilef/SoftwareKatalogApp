@@ -1,5 +1,5 @@
-import { isCatalogFilterOptionAvailable } from '../../shared/catalog-filter-logic.js';
-import { isPackageVisible, matchesUpdateScope } from '../../shared/unified-packages.js';
+import { isCatalogFilterOptionAvailable } from '../../shared/catalog-filter-logic.ts';
+import { isPackageVisible, matchesUpdateScope } from '../../shared/unified-packages.ts';
 import {
   getActiveFilterMode,
   getActiveOriginFilter,

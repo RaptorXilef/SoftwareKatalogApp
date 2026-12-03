@@ -6,7 +6,7 @@ import {
   mergeBunGlobalPackages,
   parseBunGlobalPackageJson,
   parseBunPmLsOutput,
-} from '../../shared/npm-parser.js';
+} from '../../shared/npm-parser.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createConfigSourceManager, getPrimaryCustomRegistryUrl } from './config-sources-helper.js';

@@ -3,8 +3,8 @@ import {
   normalizeInstallMode,
   sanitizeInnoInfFileName,
   sanitizeSilentArgs,
-} from '../../shared/installer-logic.js';
-import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.js';
+} from '../../shared/installer-logic.ts';
+import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.ts';
 import { getCachedIconForPackage, queueItemsForIconResolution } from '../components/cards.js';
 import { showToast } from '../components/toast.js';
 import { getBaseName, getCatalogItemById, getItemById, state } from '../state.js';

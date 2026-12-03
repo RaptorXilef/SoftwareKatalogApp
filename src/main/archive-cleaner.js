@@ -6,7 +6,7 @@ import {
   buildCleanupPlan,
   clampKeepVersions,
   formatBytes,
-} from '../shared/archive-cleaner-logic.js';
+} from '../shared/archive-cleaner-logic.ts';
 import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.ts';
 import {
   moveFileSafe,

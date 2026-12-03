@@ -5,8 +5,8 @@ import {
   parseDotnetVersionOutput,
   parseNugetSearchJson,
   parseNugetShowJson,
-} from '../../shared/dotnet-parser.js';
-import { compareVersions } from '../../shared/version.js';
+} from '../../shared/dotnet-parser.ts';
+import { compareVersions } from '../../shared/version.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';

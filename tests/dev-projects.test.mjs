@@ -6,7 +6,7 @@ import { after, describe, it } from 'node:test';
 import { createDevActions } from '../src/main/dev-projects/dev-actions.js';
 import { createDevProjectsService } from '../src/main/dev-projects/dev-projects-service.js';
 import { createDevScanner } from '../src/main/dev-projects/dev-scanner.js';
-import { evaluateAdminAccess, isProtectedAdminChannel } from '../src/shared/auth-logic.js';
+import { evaluateAdminAccess, isProtectedAdminChannel } from '../src/shared/auth-logic.ts';
 import {
   buildDevInstallCommand,
   buildDevSyncCommand,
@@ -36,7 +36,7 @@ import {
   parseUvLock,
   parseVcpkgProjectManifest,
   parseYarnLock,
-} from '../src/shared/dev-projects-logic.js';
+} from '../src/shared/dev-projects-logic.ts';
 
 const tempDirs = [];
 

@@ -1,8 +1,8 @@
-import { buildBundleDraftFromInstalled } from '../shared/bundles-logic.js';
-import { buildIgnoreEntryFromPackage } from '../shared/ignore-logic.js';
-import { executeScanMode, SCAN_MODES } from '../shared/scan-orchestrator-logic.js';
-import { normalizeStartTab } from '../shared/unified-packages.js';
-import { compareVersions } from '../shared/version.js';
+import { buildBundleDraftFromInstalled } from '../shared/bundles-logic.ts';
+import { buildIgnoreEntryFromPackage } from '../shared/ignore-logic.ts';
+import { executeScanMode, SCAN_MODES } from '../shared/scan-orchestrator-logic.ts';
+import { normalizeStartTab } from '../shared/unified-packages.ts';
+import { compareVersions } from '../shared/version.ts';
 import { initBundlesView, renderBundlesView } from './components/bundles-view.js';
 import {
   getPendingArchiveWebUpdateItems,

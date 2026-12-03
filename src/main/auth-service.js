@@ -18,14 +18,14 @@ import {
   validateCredentialsInput,
   verifyPassword,
   verifyPolicyIntegrity,
-} from '../shared/auth-logic.js';
+} from '../shared/auth-logic.ts';
 import {
   cloneAccessPolicy,
   createDefaultAccessPolicy,
   createFailClosedAccessPolicy,
   evaluatePackagePolicy,
   normalizeAccessPolicy,
-} from '../shared/policy-logic.js';
+} from '../shared/policy-logic.ts';
 import {
   isAdminSessionActive,
   isProcessElevated,

@@ -11,7 +11,7 @@ import {
   getProviderBadgeInfo,
   normalizeCatalogViewMode,
   normalizeStartTab,
-} from '../src/shared/unified-packages.js';
+} from '../src/shared/unified-packages.ts';
 
 describe('buildUnifiedPackages', () => {
   it('verknüpft Archiv- und PC-Einträge über archiveItemId, packageId/wingetId, Installationspfad und searchNames', () => {

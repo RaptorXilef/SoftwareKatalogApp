@@ -2,14 +2,14 @@
 
 ## Tech-Stack & Architektur
 
-- Electron 45 + electron-vite + natives JavaScript (ES-Module, KEIN React/Vue/TypeScript/SCSS).
+- Electron 45 + electron-vite + natives JavaScript (ES-Module) sowie striktes TypeScript (.tsmit erasable syntax) `insrc/shared/` (KEIN React/Vue/SCSS).
 - Natives CSS mit `@layer base, layout, components, modals;`, CSS-Nesting und `color-mix()`.
 - KEIN `!important` in CSS und keine absteigende Selektor-Spezifität (`noDescendingSpecificity`).
 - Laufzeitdaten liegen ausschließlich in `data/` (`config.json`, `catalog.json`, `bundles.json`, `scan.lock`), niemals im Projektstamm.
 - Lokaler PC-State und Provider-Cache liegen in `app.getPath('userData')`.
 - Medien im Renderer werden ausschließlich über das `catalog-media://`-Protokoll geladen.
 - Drag & Drop nutzt `window.electronAPI.getFilePath(file)` (via `webUtils.getPathForFile`).
-- Statische Hintergrundprüfung erfolgt über `jsconfig.json` (`checkJs: true`, reines JS, keine `.ts`-Dateien außer `src/renderer/global.d.ts`).
+- Statische Hintergrundprüfung erfolgt über `jsconfig.json` (checkJs: `truefür.js`) sowie `tsconfig.strict.jsonfür.ts`-Dateien in `src/shared/undsrc/renderer/global.d.ts`
 
 ## Sicherheit & UX
 

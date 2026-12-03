@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import { classifyInstallerExitCode } from '../../shared/installer-logic.js';
+import { classifyInstallerExitCode } from '../../shared/installer-logic.ts';
 import {
   mergeWingetShowResults,
   parseWingetExportJson,
@@ -9,7 +9,7 @@ import {
   parseWingetSearchOutput,
   parseWingetShowOutput,
   parseWingetUpgradeOutput,
-} from '../../shared/winget-parser.js';
+} from '../../shared/winget-parser.ts';
 import { createJob } from '../jobs.js';
 import { runCli } from './cli-runner.js';
 import { getWingetCache, wingetProvider } from './winget-provider.js';

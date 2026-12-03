@@ -4,7 +4,7 @@ import {
   normalizeCustomSourcesList,
   normalizeSourceUrl,
   PROVIDER_SOURCE_TEMPLATES,
-} from '../../shared/provider-sources-parser.js';
+} from '../../shared/provider-sources-parser.ts';
 import { getConfig, saveConfig } from '../config.js';
 
 /**
@@ -12,13 +12,18 @@ import { getConfig, saveConfig } from '../config.js';
  * @param {string} providerId
  * @returns {Array<{ name: string, url: string }>}
  */
+function getRawCustomSources(cfg, providerId) {
+  const entry = cfg.providerSettings?.[providerId];
+  return entry && typeof entry === 'object' && 'customSources' in entry ? entry.customSources : undefined;
+}
+
 function getConfiguredCustomSources(providerId) {
   const cleanId = String(providerId || '')
     .trim()
     .toLowerCase();
   if (!cleanId) return [];
   const cfg = getConfig();
-  return normalizeCustomSourcesList(cfg.providerSettings?.[cleanId]?.customSources);
+  return normalizeCustomSourcesList(getRawCustomSources(cfg, cleanId));
 }
 
 /**
@@ -107,7 +112,7 @@ export function createConfigSourceManager({ providerId, defaultSource, templates
       }
 
       const cfg = getConfig();
-      const existing = normalizeCustomSourcesList(cfg.providerSettings?.[cleanId]?.customSources);
+      const existing = normalizeCustomSourcesList(getRawCustomSources(cfg, cleanId));
       const filtered = existing.filter((s) => s.name.toLowerCase() !== cleanName.toLowerCase());
       const nextSources = [{ name: cleanName, url: cleanUrl }, ...filtered];
 
@@ -134,7 +139,7 @@ export function createConfigSourceManager({ providerId, defaultSource, templates
       }
 
       const cfg = getConfig();
-      const existing = normalizeCustomSourcesList(cfg.providerSettings?.[cleanId]?.customSources);
+      const existing = normalizeCustomSourcesList(getRawCustomSources(cfg, cleanId));
       const nextSources = existing.filter((s) => s.name.toLowerCase() !== cleanName.toLowerCase());
       if (nextSources.length === existing.length) {
         return { success: false, error: `Quelle "${cleanName}" wurde nicht gefunden.` };

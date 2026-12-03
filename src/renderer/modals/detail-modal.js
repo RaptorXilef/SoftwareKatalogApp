@@ -1,9 +1,9 @@
-import { isIdLikeDisplayName } from '../../shared/installed-merger.js';
-import { getInstallModeBadge, resolveDetailInstallMode } from '../../shared/installer-logic.js';
-import { formatMultiRootFileLabel, sortArchiveSetupFiles } from '../../shared/multi-archive-logic.js';
-import { filterUsableProviders, normalizeProviderId } from '../../shared/provider-lifecycle-logic.js';
-import { buildRemotePackageItem, canDownloadOnline } from '../../shared/unified-packages.js';
-import { compareVersions, extractVersion } from '../../shared/version.js';
+import { isIdLikeDisplayName } from '../../shared/installed-merger.ts';
+import { getInstallModeBadge, resolveDetailInstallMode } from '../../shared/installer-logic.ts';
+import { formatMultiRootFileLabel, sortArchiveSetupFiles } from '../../shared/multi-archive-logic.ts';
+import { filterUsableProviders, normalizeProviderId } from '../../shared/provider-lifecycle-logic.ts';
+import { buildRemotePackageItem, canDownloadOnline } from '../../shared/unified-packages.ts';
+import { compareVersions, extractVersion } from '../../shared/version.ts';
 import { getCachedIconForPackage, queueItemsForIconResolution } from '../components/cards.js';
 import { openLightbox } from '../components/lightbox.js';
 import { showToast } from '../components/toast.js';

@@ -1,4 +1,4 @@
-import { evaluateBundleStatus } from '../../shared/bundles-logic.js';
+import { evaluateBundleStatus } from '../../shared/bundles-logic.ts';
 import { getUsableProviders, getVisibleBundleItems, getVisibleBundles, state } from '../state.js';
 import { getLocalizedProviderBadge, t } from '../utils/i18n.js';
 import { escapeHTML, toMediaUrl } from '../utils/sanitize.js';

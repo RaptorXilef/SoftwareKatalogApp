@@ -59,7 +59,7 @@ const electronHook = registerHooks({
 });
 
 const { parseScoopExportJson, parseScoopStatusOutput, parseScoopSearchOutput, parseScoopInfoOutput } = await import(
-  '../src/shared/scoop-parser.js'
+  '../src/shared/scoop-parser.ts'
 );
 const {
   isValidChocoPackageId,
@@ -67,7 +67,7 @@ const {
   parseChocoSearchOutput,
   parseChocoOutdatedOutput,
   parseChocoInfoOutput,
-} = await import('../src/shared/choco-parser.js');
+} = await import('../src/shared/choco-parser.ts');
 const {
   normalizeMsiProductCode,
   isMsiProductCode,
@@ -75,16 +75,16 @@ const {
   parseMsiRegistryEntries,
   buildMsiUninstallArgs,
   buildMsiInstallArgs,
-} = await import('../src/shared/msi-parser.js');
+} = await import('../src/shared/msi-parser.ts');
 const { parseWingetSearchOutput, parseWingetUpgradeOutput, parseWingetShowOutput } = await import(
-  '../src/shared/winget-parser.js'
+  '../src/shared/winget-parser.ts'
 );
-const { mergeInstalledSoftware } = await import('../src/shared/installed-merger.js');
+const { mergeInstalledSoftware } = await import('../src/shared/installed-merger.ts');
 const { buildUnifiedPackages, getPackageStatus, getProviderBadgeInfo, matchesProviderFilter } = await import(
-  '../src/shared/unified-packages.js'
+  '../src/shared/unified-packages.ts'
 );
 const { buildBundleDraftFromInstalled, evaluateBundleStatus, planBundleExecution, sortBundleItems } = await import(
-  '../src/shared/bundles-logic.js'
+  '../src/shared/bundles-logic.ts'
 );
 const { getProvider, isProviderEnabled, listProvidersInfo } = await import('../src/main/providers/registry.js');
 

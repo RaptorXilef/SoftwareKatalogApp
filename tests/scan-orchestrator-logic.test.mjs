@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { executeScanMode, SCAN_MODES } from '../src/shared/scan-orchestrator-logic.js';
+import { executeScanMode, SCAN_MODES } from '../src/shared/scan-orchestrator-logic.ts';
 
 function createTrackedDeps() {
   const calls = [];

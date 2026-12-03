@@ -5,7 +5,7 @@ import {
   parsePipListJson,
   parsePipOutdatedJson,
   parsePipVersionOutput,
-} from '../../shared/python-parser.js';
+} from '../../shared/python-parser.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import {

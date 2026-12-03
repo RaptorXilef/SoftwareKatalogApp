@@ -3,7 +3,7 @@ import {
   buildDevBundleDraftFromProject,
   evaluateDevBundleForProject,
   filterDevBundlesForProject,
-} from '../../shared/dev-bundles-logic.js';
+} from '../../shared/dev-bundles-logic.ts';
 import {
   buildDevDependencyGraph,
   buildDevDependencyTree,
@@ -16,7 +16,7 @@ import {
   getOrderedSearchManagers,
   isCompatibleDevUpdate,
   shortenProjectPath,
-} from '../../shared/dev-ui-logic.js';
+} from '../../shared/dev-ui-logic.ts';
 import { openDevAuditModal, openDevBundleEditorModal, openDevBundleRunnerModal } from '../modals/index.js';
 import { ensureAdminAuthenticated } from '../modals/login-modal.js';
 import { getSelectedDevProject, refreshDevBundles, setDevScanResult, state } from '../state.js';

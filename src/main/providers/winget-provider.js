@@ -1,16 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import { classifyInstallerExitCode } from '../../shared/installer-logic.js';
-import { createProviderCache } from '../../shared/provider-cache.js';
-import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.js';
+import { classifyInstallerExitCode } from '../../shared/installer-logic.ts';
+import { createProviderCache } from '../../shared/provider-cache.ts';
+import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
 import {
   isValidSourceName,
   isValidSourceUrl,
   isValidWingetSourceType,
   PROVIDER_SOURCE_TEMPLATES,
   parseWingetSourceListOutput,
-} from '../../shared/provider-sources-parser.js';
+} from '../../shared/provider-sources-parser.ts';
 import {
   mergeWingetExportWithList,
   mergeWingetShowResults,
@@ -20,7 +20,7 @@ import {
   parseWingetShowOutput,
   parseWingetUpgradeOutput,
   parseWingetVersionsOutput,
-} from '../../shared/winget-parser.js';
+} from '../../shared/winget-parser.ts';
 import { isAdminSessionActive } from '../elevated-helper.js';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli, runElevatedPowerShell } from './cli-runner.js';

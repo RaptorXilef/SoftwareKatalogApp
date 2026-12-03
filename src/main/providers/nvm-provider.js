@@ -6,7 +6,7 @@ import {
   parseNodeDistIndexJson,
   parseNvmListAvailableOutput,
   parseNvmListOutput,
-} from '../../shared/nvm-parser.js';
+} from '../../shared/nvm-parser.ts';
 import { createJob } from '../jobs.js';
 import { findBinaryPath, runCli, runElevatedPowerShell } from './cli-runner.js';
 import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';

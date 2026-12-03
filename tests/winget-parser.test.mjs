@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createProviderCache, DEFAULT_CACHE_TTL_MS } from '../src/shared/provider-cache.js';
+import { createProviderCache, DEFAULT_CACHE_TTL_MS } from '../src/shared/provider-cache.ts';
 import {
   cleanCliLines,
   mergeWingetExportWithList,
@@ -13,7 +13,7 @@ import {
   parseWingetSearchOutput,
   parseWingetShowOutput,
   parseWingetUpgradeOutput,
-} from '../src/shared/winget-parser.js';
+} from '../src/shared/winget-parser.ts';
 
 describe('cleanCliLines', () => {
   it('bereinigt ANSI-Sequenzen und Spinner-Fragmente mit Wagenrücklauf', () => {

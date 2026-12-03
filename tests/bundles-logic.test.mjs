@@ -18,7 +18,7 @@ import {
   sortBundleItems,
   validateImportBundlePayload,
   validateImportBundlesPayload,
-} from '../src/shared/bundles-logic.js';
+} from '../src/shared/bundles-logic.ts';
 
 describe('bundles-logic: Schema, Sortierung & Export/Import', () => {
   it('sortiert Bündel-Items nach order aufsteigend, dedupliziert und nummeriert 1..N sauber durch', () => {

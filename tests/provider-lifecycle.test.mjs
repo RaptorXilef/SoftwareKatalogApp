@@ -77,7 +77,7 @@ const {
   unregisterProvider,
 } = await import('../src/main/providers/registry.js');
 const { filterUsableProviders, formatProviderStatusBadge, groupProvidersByUiCategory } = await import(
-  '../src/shared/provider-lifecycle-logic.js'
+  '../src/shared/provider-lifecycle-logic.ts'
 );
 
 const customRegisteredIds = new Set();

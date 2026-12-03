@@ -12,7 +12,7 @@ import {
   resolvePackageIcon,
   scoreExecutableCandidate,
   selectBestAppxLogoFile,
-} from '../src/shared/icon-logic.js';
+} from '../src/shared/icon-logic.ts';
 
 describe('icon-logic: parseDisplayIcon & Pfadbereinigung', () => {
   it('bereinigt DisplayIcon mit ,0, negativen Indizes, Anführungszeichen und %ENV%-Variablen', () => {

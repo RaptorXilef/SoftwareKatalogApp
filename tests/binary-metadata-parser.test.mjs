@@ -6,7 +6,7 @@ import {
   parsePeResourceTableLocation,
   parsePeVersionInfoBuffer,
   parseVsVersionInfoBuffer,
-} from '../src/shared/binary-metadata-parser.js';
+} from '../src/shared/binary-metadata-parser.ts';
 
 function align4(n) {
   return (n + 3) & ~3;
