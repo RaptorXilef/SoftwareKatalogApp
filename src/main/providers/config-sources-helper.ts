@@ -1,23 +1,52 @@
+import type { ProviderSettings } from '../../shared/provider-lifecycle-logic.ts';
 import {
+  type CustomSourceEntry,
   isValidSourceName,
   isValidSourceUrl,
   normalizeCustomSourcesList,
   normalizeSourceUrl,
   PROVIDER_SOURCE_TEMPLATES,
+  type ProviderSourceTemplateMap,
 } from '../../shared/provider-sources-parser.ts';
-import { getConfig, saveConfig } from '../config.ts';
+import { getConfig, type ResolvedAppConfig, saveConfig } from '../config.ts';
+import type { ProviderActionResult, ProviderSourceSpec, ProviderSourcesResponse } from './registry.ts';
+
+interface SourceTemplateItem {
+  name: string;
+  url: string;
+  description?: string;
+}
+
+interface ConfigSourceManagerOptions {
+  providerId: string;
+  defaultSource: { name: string; url: string; description?: string };
+  templates?: ReadonlyArray<SourceTemplateItem> | null;
+  hint?: string;
+}
+
+interface ConfigSourceManager {
+  listSources: () => Promise<ProviderSourcesResponse>;
+  addSource: (sourceSpec?: ProviderSourceSpec) => Promise<ProviderActionResult>;
+  removeSource: (name: string) => Promise<ProviderActionResult>;
+}
+
+function getTemplatesForProvider(providerId: string): ReadonlyArray<SourceTemplateItem> {
+  const templatesMap = PROVIDER_SOURCE_TEMPLATES as ProviderSourceTemplateMap;
+  if (Object.hasOwn(templatesMap, providerId)) {
+    return templatesMap[providerId as keyof ProviderSourceTemplateMap] || [];
+  }
+  return [];
+}
 
 /**
  * Liefert alle konfigurierten Custom-Registry-Quellen fuer einen Provider (`providerSettings.<id>.customSources`).
- * @param {string} providerId
- * @returns {Array<{ name: string, url: string }>}
  */
-function getRawCustomSources(cfg, providerId) {
+function getRawCustomSources(cfg: ResolvedAppConfig, providerId: string): unknown {
   const entry = cfg.providerSettings?.[providerId];
   return entry && typeof entry === 'object' && 'customSources' in entry ? entry.customSources : undefined;
 }
 
-function getConfiguredCustomSources(providerId) {
+function getConfiguredCustomSources(providerId: string): CustomSourceEntry[] {
   const cleanId = String(providerId || '')
     .trim()
     .toLowerCase();
@@ -28,19 +57,15 @@ function getConfiguredCustomSources(providerId) {
 
 /**
  * Liefert die primaere benutzerdefinierte Registry-URL (erster Eintrag in `customSources`) oder `''`.
- * @param {string} providerId
- * @returns {string}
  */
-export function getPrimaryCustomRegistryUrl(providerId) {
+export function getPrimaryCustomRegistryUrl(providerId: string): string {
   return getConfiguredCustomSources(providerId)[0]?.url || '';
 }
 
 /**
  * Liefert zusaetzliche benutzerdefinierte Registry-URLs (ab dem zweiten Eintrag).
- * @param {string} providerId
- * @returns {string[]}
  */
-export function getAdditionalCustomRegistryUrls(providerId) {
+export function getAdditionalCustomRegistryUrls(providerId: string): string[] {
   return getConfiguredCustomSources(providerId)
     .slice(1)
     .map((entry) => entry.url);
@@ -49,24 +74,23 @@ export function getAdditionalCustomRegistryUrls(providerId) {
 /**
  * Erstellt `listSources`, `addSource` und `removeSource` fuer Config-basierte Registry-Provider
  * (`npm`, `bun`, `pnpm`, `pip`, `uv`).
- * @param {{
- *   providerId: string,
- *   defaultSource: { name: string, url: string, description?: string },
- *   templates?: ReadonlyArray<{ name: string, url: string, description?: string }>,
- *   hint?: string,
- * }} options
  */
-export function createConfigSourceManager({ providerId, defaultSource, templates = null, hint = '' }) {
+export function createConfigSourceManager({
+  providerId,
+  defaultSource,
+  templates = null,
+  hint = '',
+}: ConfigSourceManagerOptions): ConfigSourceManager {
   const cleanId = String(providerId || '')
     .trim()
     .toLowerCase();
-  const resolvedTemplates = templates || PROVIDER_SOURCE_TEMPLATES[cleanId] || [];
+  const resolvedTemplates: ReadonlyArray<SourceTemplateItem> = templates || getTemplatesForProvider(cleanId);
 
   return {
-    async listSources() {
+    async listSources(): Promise<ProviderSourcesResponse> {
       const customSources = getConfiguredCustomSources(cleanId);
       const hasCustom = customSources.length > 0;
-      const sources = [
+      const sources: Array<Record<string, unknown>> = [
         ...customSources.map((src, idx) => ({
           name: src.name,
           url: src.url,
@@ -88,14 +112,14 @@ export function createConfigSourceManager({ providerId, defaultSource, templates
         mode: 'config',
         requiresAdmin: false,
         sources,
-        templates: resolvedTemplates,
+        templates: resolvedTemplates.map((t) => ({ ...t })),
         hint:
           hint ||
           'Die oberste benutzerdefinierte Quelle wird bei Suche, Detail-Abruf und Installation bevorzugt verwendet.',
       };
     },
 
-    async addSource({ name = '', url = '' } = {}) {
+    async addSource({ name = '', url = '' }: ProviderSourceSpec = {}): Promise<ProviderActionResult> {
       const cleanName = String(name || '').trim();
       const cleanUrl = normalizeSourceUrl(url);
       if (!isValidSourceName(cleanName)) {
@@ -116,23 +140,21 @@ export function createConfigSourceManager({ providerId, defaultSource, templates
       const filtered = existing.filter((s) => s.name.toLowerCase() !== cleanName.toLowerCase());
       const nextSources = [{ name: cleanName, url: cleanUrl }, ...filtered];
 
-      const currentProviderEntry =
-        cfg.providerSettings?.[cleanId] && typeof cfg.providerSettings[cleanId] === 'object'
-          ? { ...cfg.providerSettings[cleanId] }
-          : {};
+      const currentRaw = cfg.providerSettings?.[cleanId];
+      const currentProviderEntry: Record<string, unknown> =
+        currentRaw && typeof currentRaw === 'object' ? { ...(currentRaw as Record<string, unknown>) } : {};
       currentProviderEntry.customSources = nextSources;
 
-      saveConfig({
-        providerSettings: {
-          ...(cfg.providerSettings || {}),
-          [cleanId]: currentProviderEntry,
-        },
-      });
+      const nextProviderSettings: ProviderSettings = {
+        ...cfg.providerSettings,
+        [cleanId]: currentProviderEntry,
+      };
+      saveConfig({ providerSettings: nextProviderSettings });
 
       return { success: true, source: { name: cleanName, url: cleanUrl } };
     },
 
-    async removeSource(name) {
+    async removeSource(name: string): Promise<ProviderActionResult> {
       const cleanName = String(name || '').trim();
       if (!cleanName) {
         return { success: false, error: 'Kein Quellenname angegeben.' };
@@ -145,11 +167,10 @@ export function createConfigSourceManager({ providerId, defaultSource, templates
         return { success: false, error: `Quelle "${cleanName}" wurde nicht gefunden.` };
       }
 
-      const nextProviderSettings = { ...(cfg.providerSettings || {}) };
-      const currentEntry =
-        nextProviderSettings[cleanId] && typeof nextProviderSettings[cleanId] === 'object'
-          ? { ...nextProviderSettings[cleanId] }
-          : {};
+      const nextProviderSettings: ProviderSettings = { ...cfg.providerSettings };
+      const currentRaw = nextProviderSettings[cleanId];
+      const currentEntry: Record<string, unknown> =
+        currentRaw && typeof currentRaw === 'object' ? { ...(currentRaw as Record<string, unknown>) } : {};
 
       if (nextSources.length > 0) {
         currentEntry.customSources = nextSources;

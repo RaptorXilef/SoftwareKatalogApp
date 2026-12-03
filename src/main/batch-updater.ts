@@ -10,8 +10,8 @@ import { getConfig } from './config.ts';
 import { isAdminSessionActive, isProcessElevated, startAdminSession } from './elevated-helper.ts';
 import { createJob } from './jobs.ts';
 import { getProvider } from './providers/registry.ts';
-import { downloadWebUpdate } from './web-updater.js';
-import { executeAndVerifyInstaller } from './windows-tools.js';
+import { downloadWebUpdate } from './web-updater.ts';
+import { executeAndVerifyInstaller } from './windows-installer-runner.ts';
 
 interface BatchDownloadItemResult {
   id: string;

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findBinaryPath, runCli } from '../providers/cli-runner.js';
+import { findBinaryPath, runCli } from '../providers/cli-runner.ts';
 
 const DEFAULT_TIMEOUT_MS = 60000;
 

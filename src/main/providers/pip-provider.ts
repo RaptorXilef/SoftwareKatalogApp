@@ -6,15 +6,31 @@ import {
   parsePipOutdatedJson,
   parsePipVersionOutput,
 } from '../../shared/python-parser.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runCli } from './cli-runner.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { type CliResult, findBinaryPath, runCli } from './cli-runner.ts';
 import {
   createConfigSourceManager,
   getAdditionalCustomRegistryUrls,
   getPrimaryCustomRegistryUrl,
-} from './config-sources-helper.js';
-import { createWingetBootstrapRunner } from './manager-bootstrap.js';
-import { listPyPiPackageVersions, searchPyPiPackages, showPyPiPackage } from './pypi-client.js';
+} from './config-sources-helper.ts';
+import { createWingetBootstrapRunner } from './manager-bootstrap.ts';
+import { listPyPiPackageVersions, searchPyPiPackages, showPyPiPackage } from './pypi-client.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListInstalledResponse,
+  ProviderListUpgradesOptions,
+  ProviderListUpgradesResponse,
+  ProviderListVersionsOptions,
+  ProviderListVersionsResponse,
+  ProviderSearchOptions,
+  ProviderShowOptions,
+  ProviderShowResponse,
+  ProviderUninstallOptions,
+} from './registry.ts';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 20 * 60 * 1000;
@@ -23,8 +39,16 @@ const pipSourceManager = createConfigSourceManager({
   defaultSource: { name: 'pypi', url: 'https://pypi.org/simple' },
 });
 
-function getPythonExtraPaths() {
-  const candidates = [];
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function getPythonExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.LOCALAPPDATA) {
     const pyRoot = path.join(process.env.LOCALAPPDATA, 'Programs', 'Python');
     try {
@@ -41,12 +65,12 @@ function getPythonExtraPaths() {
   return candidates;
 }
 
-function getPyLauncherExtraPaths() {
+function getPyLauncherExtraPaths(): string[] {
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
   return [path.join(systemRoot, 'py.exe')];
 }
 
-function buildPythonEnv() {
+function buildPythonEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
     PYTHONUTF8: '1',
@@ -54,7 +78,9 @@ function buildPythonEnv() {
   };
 }
 
-async function resolvePipCommand(signal = null) {
+async function resolvePipCommand(
+  signal: AbortSignal | null = null
+): Promise<{ executable: string | null; checkRes: CliResult }> {
   const pythonBin = await findBinaryPath('python.exe', {
     signal,
     timeoutMs: 5000,
@@ -97,7 +123,10 @@ async function resolvePipCommand(signal = null) {
   };
 }
 
-async function runPip(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function runPip(
+  args: readonly string[],
+  { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<CliResult> {
   const resolved = await resolvePipCommand(signal);
   if (!resolved.executable || resolved.checkRes.notFound) {
     return {
@@ -141,7 +170,7 @@ export const pipProvider = {
     manageSources: true,
   },
 
-  async checkAvailability({ signal = null } = {}) {
+  async checkAvailability({ signal = null }: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
     try {
       const { executable, checkRes } = await resolvePipCommand(signal);
       if (!executable || checkRes.notFound || checkRes.code !== 0) {
@@ -158,18 +187,18 @@ export const pipProvider = {
         binaryPath: executable,
         error: null,
       };
-    } catch (err) {
+    } catch (err: unknown) {
       return {
         available: false,
         version: null,
         binaryPath: null,
-        error: err?.message || 'Fehler beim Pruefen von pip.',
+        error: getErrorMessage(err, 'Fehler beim Pruefen von pip.'),
       };
     }
   },
 
-  async isAvailable(opts = {}) {
-    return this.checkAvailability(opts);
+  async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+    return pipProvider.checkAvailability(opts);
   },
 
   installManager: createWingetBootstrapRunner({
@@ -184,7 +213,7 @@ export const pipProvider = {
     name: 'Python 3.13 (pip)',
   }),
 
-  async search(query, { limit = 25, signal = null } = {}) {
+  async search(query: string, { limit = 25, signal = null }: ProviderSearchOptions = {}) {
     return searchPyPiPackages(query, {
       limit,
       signal,
@@ -193,7 +222,7 @@ export const pipProvider = {
     });
   },
 
-  async listInstalled({ signal = null } = {}) {
+  async listInstalled({ signal = null }: ProviderListInstalledOptions = {}): Promise<ProviderListInstalledResponse> {
     const res = await runPip(['list', '--format=json'], { signal, timeoutMs: 60000 });
     if (res.aborted) return { success: false, packages: [], canceled: true };
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
@@ -208,7 +237,7 @@ export const pipProvider = {
     return { success: true, packages };
   },
 
-  async listUpgrades({ signal = null } = {}) {
+  async listUpgrades({ signal = null }: ProviderListUpgradesOptions = {}): Promise<ProviderListUpgradesResponse> {
     const primaryIndex = getPrimaryCustomRegistryUrl('pip');
     const extraIndices = getAdditionalCustomRegistryUrls('pip');
     const args = ['list', '--outdated', '--format=json'];
@@ -229,7 +258,10 @@ export const pipProvider = {
     return { success: true, upgrades };
   },
 
-  async show(packageId, { forceRefresh = false, signal = null } = {}) {
+  async show(
+    packageId: string,
+    { forceRefresh = false, signal = null }: ProviderShowOptions = {}
+  ): Promise<ProviderShowResponse> {
     return showPyPiPackage(packageId, {
       packageManager: 'pip',
       forceRefresh,
@@ -238,7 +270,10 @@ export const pipProvider = {
     });
   },
 
-  async listVersions(packageId, { forceRefresh = false, signal = null } = {}) {
+  async listVersions(
+    packageId: string,
+    { forceRefresh = false, signal = null }: ProviderListVersionsOptions = {}
+  ): Promise<ProviderListVersionsResponse> {
     return listPyPiPackageVersions(packageId, {
       indexUrl: getPrimaryCustomRegistryUrl('pip'),
       forceRefresh,
@@ -246,7 +281,10 @@ export const pipProvider = {
     });
   },
 
-  async install(packageId, { upgrade = false, version = '', itemName = '', signal = null, useJob = true } = {}) {
+  async install(
+    packageId: string,
+    { upgrade = false, version = '', itemName = '', signal = null, useJob = true }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!isValidPythonPackageName(cleanId)) {
       return { success: false, error: 'Ungueltiger Python-Paketname angegeben.' };
@@ -265,7 +303,7 @@ export const pipProvider = {
     for (const extra of extraIndices) args.push('--extra-index-url', extra);
     args.push(spec);
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: upgrade ? 'pip-upgrade' : 'pip-install',
@@ -303,17 +341,20 @@ export const pipProvider = {
     return { success: false, exitCode: res.code, error: errMsg };
   },
 
-  async upgrade(packageId, opts = {}) {
-    return this.install(packageId, { ...opts, upgrade: true });
+  async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
+    return pipProvider.install(packageId, { ...opts, upgrade: true });
   },
 
-  async uninstall(packageId, { itemName = '', signal = null, useJob = true } = {}) {
+  async uninstall(
+    packageId: string,
+    { itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!isValidPythonPackageName(cleanId)) {
       return { success: false, error: 'Ungueltiger Python-Paketname angegeben.' };
     }
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'pip-uninstall',
@@ -341,4 +382,4 @@ export const pipProvider = {
   },
 
   ...pipSourceManager,
-};
+} satisfies PackageProvider;

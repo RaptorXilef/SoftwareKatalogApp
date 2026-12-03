@@ -1,8 +1,9 @@
 import path from 'node:path';
-import { createPowerShellGalleryProvider } from './ps-gallery-common.js';
+import { createPowerShellGalleryProvider } from './ps-gallery-common.ts';
+import type { PackageProvider } from './registry.ts';
 
-function getPwsh7ExtraPaths() {
-  const candidates = [];
+function getPwsh7ExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.ProgramFiles) {
     candidates.push(path.join(process.env.ProgramFiles, 'PowerShell', '7', 'pwsh.exe'));
   }
@@ -12,7 +13,7 @@ function getPwsh7ExtraPaths() {
   return candidates;
 }
 
-export const pwsh7Provider = createPowerShellGalleryProvider({
+export const pwsh7Provider: PackageProvider = createPowerShellGalleryProvider({
   id: 'pwsh7',
   name: 'PowerShell 7',
   description: 'PowerShell 7.x Module (PSResourceGet / PowerShellGet via pwsh.exe)',

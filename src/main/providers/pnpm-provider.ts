@@ -1,15 +1,31 @@
 import path from 'node:path';
 import { isValidNpmPackageName, parsePnpmListJson } from '../../shared/npm-parser.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runCli } from './cli-runner.js';
-import { createConfigSourceManager, getPrimaryCustomRegistryUrl } from './config-sources-helper.js';
-import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { type CliResult, findBinaryPath, runCli } from './cli-runner.ts';
+import { createConfigSourceManager, getPrimaryCustomRegistryUrl } from './config-sources-helper.ts';
+import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.ts';
 import {
   checkNpmRegistryUpdates,
   listNpmRegistryVersions,
   searchNpmRegistry,
   showNpmRegistryPackage,
-} from './npm-registry-client.js';
+} from './npm-registry-client.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListInstalledResponse,
+  ProviderListUpgradesOptions,
+  ProviderListUpgradesResponse,
+  ProviderListVersionsOptions,
+  ProviderListVersionsResponse,
+  ProviderSearchOptions,
+  ProviderShowOptions,
+  ProviderShowResponse,
+  ProviderUninstallOptions,
+} from './registry.ts';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 20 * 60 * 1000;
@@ -18,8 +34,20 @@ const pnpmSourceManager = createConfigSourceManager({
   defaultSource: { name: 'npmjs', url: 'https://registry.npmjs.org' },
 });
 
-function getPnpmExtraPaths() {
-  const candidates = [];
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'name' in err && err.name === 'AbortError');
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function getPnpmExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.PNPM_HOME) {
     candidates.push(path.join(process.env.PNPM_HOME, 'pnpm.exe'));
     candidates.push(path.join(process.env.PNPM_HOME, 'pnpm.cmd'));
@@ -33,7 +61,10 @@ function getPnpmExtraPaths() {
   return candidates;
 }
 
-async function runPnpm(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function runPnpm(
+  args: readonly string[],
+  { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<CliResult> {
   const pnpmBin = await findBinaryPath('pnpm', {
     signal,
     timeoutMs: 5000,
@@ -75,8 +106,8 @@ export const pnpmProvider = {
     notFoundMessage: 'pnpm ist auf diesem PC nicht installiert.',
   }),
 
-  async isAvailable(opts = {}) {
-    return this.checkAvailability(opts);
+  async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+    return pnpmProvider.checkAvailability(opts);
   },
 
   installManager: createWingetBootstrapRunner({
@@ -91,7 +122,7 @@ export const pnpmProvider = {
     name: 'pnpm',
   }),
 
-  async search(query, { limit = 25, signal = null } = {}) {
+  async search(query: string, { limit = 25, signal = null }: ProviderSearchOptions = {}) {
     try {
       return await searchNpmRegistry(query, {
         limit,
@@ -99,15 +130,15 @@ export const pnpmProvider = {
         packageManager: 'pnpm',
         registryUrl: getPrimaryCustomRegistryUrl('pnpm'),
       });
-    } catch (err) {
-      if (signal?.aborted || err?.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (signal?.aborted || isAbortError(err)) {
         return { success: false, results: [], canceled: true };
       }
-      return { success: false, results: [], error: err?.message || 'pnpm-Suche fehlgeschlagen.' };
+      return { success: false, results: [], error: getErrorMessage(err, 'pnpm-Suche fehlgeschlagen.') };
     }
   },
 
-  async listInstalled({ signal = null } = {}) {
+  async listInstalled({ signal = null }: ProviderListInstalledOptions = {}): Promise<ProviderListInstalledResponse> {
     const res = await runPnpm(['list', '-g', '--depth=0', '--json'], { signal, timeoutMs: 60000 });
     if (res.aborted) return { success: false, packages: [], canceled: true };
     if (res.notFound) {
@@ -125,12 +156,12 @@ export const pnpmProvider = {
     return { success: true, packages };
   },
 
-  async listUpgrades({ signal = null } = {}) {
-    const installed = await this.listInstalled({ signal });
+  async listUpgrades({ signal = null }: ProviderListUpgradesOptions = {}): Promise<ProviderListUpgradesResponse> {
+    const installed = await pnpmProvider.listInstalled({ signal });
     if (installed.canceled) return { success: false, upgrades: [], canceled: true };
     if (!installed.success) return { success: false, upgrades: [], error: installed.error };
 
-    const upgrades = await checkNpmRegistryUpdates(installed.packages, {
+    const upgrades = await checkNpmRegistryUpdates(installed.packages || [], {
       packageManager: 'pnpm',
       signal,
       registryUrl: getPrimaryCustomRegistryUrl('pnpm'),
@@ -139,7 +170,10 @@ export const pnpmProvider = {
     return { success: true, upgrades };
   },
 
-  async show(packageId, { forceRefresh = false, signal = null } = {}) {
+  async show(
+    packageId: string,
+    { forceRefresh = false, signal = null }: ProviderShowOptions = {}
+  ): Promise<ProviderShowResponse> {
     return showNpmRegistryPackage(packageId, {
       packageManager: 'pnpm',
       forceRefresh,
@@ -148,7 +182,10 @@ export const pnpmProvider = {
     });
   },
 
-  async listVersions(packageId, { forceRefresh = false, signal = null } = {}) {
+  async listVersions(
+    packageId: string,
+    { forceRefresh = false, signal = null }: ProviderListVersionsOptions = {}
+  ): Promise<ProviderListVersionsResponse> {
     return listNpmRegistryVersions(packageId, {
       registryUrl: getPrimaryCustomRegistryUrl('pnpm'),
       forceRefresh,
@@ -156,7 +193,10 @@ export const pnpmProvider = {
     });
   },
 
-  async install(packageId, { upgrade = false, version = '', itemName = '', signal = null, useJob = true } = {}) {
+  async install(
+    packageId: string,
+    { upgrade = false, version = '', itemName = '', signal = null, useJob = true }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!isValidNpmPackageName(cleanId)) {
       return { success: false, error: 'Ungültiger pnpm-Paketname angegeben.' };
@@ -168,7 +208,7 @@ export const pnpmProvider = {
     }
     const spec = cleanVer ? `${cleanId}@${cleanVer}` : `${cleanId}@latest`;
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: upgrade ? 'pnpm-upgrade' : 'pnpm-install',
@@ -208,17 +248,20 @@ export const pnpmProvider = {
     return { success: false, exitCode: res.code, error: errMsg };
   },
 
-  async upgrade(packageId, opts = {}) {
-    return this.install(packageId, { ...opts, upgrade: true });
+  async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
+    return pnpmProvider.install(packageId, { ...opts, upgrade: true });
   },
 
-  async uninstall(packageId, { itemName = '', signal = null, useJob = true } = {}) {
+  async uninstall(
+    packageId: string,
+    { itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!isValidNpmPackageName(cleanId)) {
       return { success: false, error: 'Ungültiger pnpm-Paketname angegeben.' };
     }
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'pnpm-uninstall',
@@ -246,4 +289,4 @@ export const pnpmProvider = {
   },
 
   ...pnpmSourceManager,
-};
+} satisfies PackageProvider;

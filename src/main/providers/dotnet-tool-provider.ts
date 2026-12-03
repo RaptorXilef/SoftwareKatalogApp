@@ -1,5 +1,6 @@
 import path from 'node:path';
 import {
+  type DotnetShowResult,
   isValidDotnetToolId,
   parseDotnetToolListOutput,
   parseDotnetVersionOutput,
@@ -7,18 +8,47 @@ import {
   parseNugetShowJson,
 } from '../../shared/dotnet-parser.ts';
 import { compareVersions } from '../../shared/version.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runCli } from './cli-runner.js';
-import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';
-import { fetchRegistryJson } from './npm-registry-client.js';
-import { getWingetCache } from './winget-provider.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { type CliResult, findBinaryPath, runCli } from './cli-runner.ts';
+import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.ts';
+import { fetchRegistryJson } from './npm-registry-client.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderBootstrapOptions,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListInstalledResponse,
+  ProviderListUpgradesOptions,
+  ProviderListUpgradesResponse,
+  ProviderSearchOptions,
+  ProviderShowOptions,
+  ProviderShowPackage,
+  ProviderShowResponse,
+  ProviderUninstallOptions,
+  ProviderUpgradeEntry,
+} from './registry.ts';
+import { getWingetCache } from './winget-provider.ts';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 20 * 60 * 1000;
 const NUGET_SEARCH_URL = 'https://azuresearch-usnc.nuget.org/query';
 
-function getDotnetExtraPaths() {
-  const candidates = [];
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'name' in err && err.name === 'AbortError');
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function getDotnetExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.ProgramFiles) {
     candidates.push(path.join(process.env.ProgramFiles, 'dotnet', 'dotnet.exe'));
   }
@@ -28,7 +58,10 @@ function getDotnetExtraPaths() {
   return candidates;
 }
 
-async function runDotnet(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function runDotnet(
+  args: readonly string[],
+  { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<CliResult> {
   const dotnetExe = await findBinaryPath('dotnet.exe', {
     signal,
     timeoutMs: 5000,
@@ -37,7 +70,10 @@ async function runDotnet(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }
   return runCli(dotnetExe || 'dotnet', args, { signal, timeoutMs, windowsHide: true });
 }
 
-async function fetchNugetShowFresh(packageId, { signal = null } = {}) {
+async function fetchNugetShowFresh(
+  packageId: string,
+  { signal = null }: { signal?: AbortSignal | null } = {}
+): Promise<ProviderShowPackage> {
   const cleanId = String(packageId || '').trim();
   if (!isValidDotnetToolId(cleanId)) {
     throw new Error(`Ungueltige .NET Tool-ID: "${cleanId}".`);
@@ -45,7 +81,7 @@ async function fetchNugetShowFresh(packageId, { signal = null } = {}) {
 
   const url = `${NUGET_SEARCH_URL}?q=packageid:${encodeURIComponent(cleanId)}&packageType=DotnetTool&take=5`;
   const data = await fetchRegistryJson(url, { signal });
-  let parsed = parseNugetShowJson(data, cleanId);
+  let parsed: DotnetShowResult | null = parseNugetShowJson(data, cleanId);
 
   if (!parsed) {
     const fallbackUrl = `${NUGET_SEARCH_URL}?q=${encodeURIComponent(cleanId)}&packageType=DotnetTool&take=10`;
@@ -56,7 +92,7 @@ async function fetchNugetShowFresh(packageId, { signal = null } = {}) {
   if (!parsed) {
     throw new Error(`.NET Tool "${cleanId}" wurde auf NuGet nicht gefunden.`);
   }
-  return parsed;
+  return { ...parsed };
 }
 
 const installSdk10 = createWingetBootstrapRunner({
@@ -109,25 +145,25 @@ export const dotnetToolProvider = {
     notFoundMessage: '.NET SDK ist auf diesem PC nicht installiert.',
   }),
 
-  async isAvailable(opts = {}) {
-    return this.checkAvailability(opts);
+  async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+    return dotnetToolProvider.checkAvailability(opts);
   },
 
-  async installManager(opts = {}) {
+  async installManager(opts: ProviderBootstrapOptions = {}): Promise<ProviderActionResult> {
     const res10 = await installSdk10(opts);
     if (res10?.success || res10?.canceled) return res10;
     opts.onProgress?.(null, 'Microsoft.DotNet.SDK.10 nicht verfuegbar - versuche Fallback .NET SDK 9...');
     return installSdk9(opts);
   },
 
-  async uninstallManager(opts = {}) {
+  async uninstallManager(opts: ProviderBootstrapOptions = {}): Promise<ProviderActionResult> {
     const res10 = await uninstallSdk10(opts);
     if (res10?.success || res10?.canceled) return res10;
     opts.onProgress?.(null, 'Versuche Deinstallation von .NET SDK 9...');
     return uninstallSdk9(opts);
   },
 
-  async search(query, { limit = 25, signal = null } = {}) {
+  async search(query: string, { limit = 25, signal = null }: ProviderSearchOptions = {}) {
     const cleanQuery = String(query || '').trim();
     if (cleanQuery.length < 2) {
       return { success: false, results: [], error: 'Bitte mindestens 2 Zeichen eingeben.' };
@@ -144,15 +180,15 @@ export const dotnetToolProvider = {
         results,
         hint: results.length === 0 ? 'Keine .NET Global Tools auf NuGet gefunden.' : '',
       };
-    } catch (err) {
-      if (signal?.aborted || err?.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (signal?.aborted || isAbortError(err)) {
         return { success: false, results: [], canceled: true };
       }
-      return { success: false, results: [], error: err?.message || 'NuGet-Suche fehlgeschlagen.' };
+      return { success: false, results: [], error: getErrorMessage(err, 'NuGet-Suche fehlgeschlagen.') };
     }
   },
 
-  async listInstalled({ signal = null } = {}) {
+  async listInstalled({ signal = null }: ProviderListInstalledOptions = {}): Promise<ProviderListInstalledResponse> {
     const res = await runDotnet(['tool', 'list', '-g'], { signal, timeoutMs: 45000 });
     if (res.aborted) return { success: false, packages: [], canceled: true };
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
@@ -167,31 +203,33 @@ export const dotnetToolProvider = {
     return { success: true, packages };
   },
 
-  async listUpgrades({ signal = null } = {}) {
-    const installed = await this.listInstalled({ signal });
+  async listUpgrades({ signal = null }: ProviderListUpgradesOptions = {}): Promise<ProviderListUpgradesResponse> {
+    const installed = await dotnetToolProvider.listInstalled({ signal });
     if (installed.canceled) return { success: false, upgrades: [], canceled: true };
     if (!installed.success) return { success: false, upgrades: [], error: installed.error };
 
-    const list = installed.packages.filter((p) => isValidDotnetToolId(p.packageId));
+    const list = (installed.packages || []).filter((p) => p.packageId && isValidDotnetToolId(p.packageId));
     if (list.length === 0) return { success: true, upgrades: [] };
 
-    const upgrades = [];
-    const executing = new Set();
+    const upgrades: ProviderUpgradeEntry[] = [];
+    const executing = new Set<Promise<void>>();
     const concurrency = 6;
 
     for (const pkg of list) {
       if (signal?.aborted) break;
-      const task = (async () => {
+      const pkgId = String(pkg.packageId || '');
+      if (!pkgId) continue;
+      const task = (async (): Promise<void> => {
         try {
-          const latest = await fetchNugetShowFresh(pkg.packageId, { signal });
+          const latest = await fetchNugetShowFresh(pkgId, { signal });
           if (!latest?.version) return;
           const isOutdated = pkg.version ? compareVersions(latest.version, pkg.version, 4) > 0 : false;
           if (isOutdated) {
             upgrades.push({
               packageManager: 'dotnet',
-              packageId: pkg.packageId,
-              id: pkg.packageId,
-              name: pkg.name || pkg.packageId,
+              packageId: pkgId,
+              id: pkgId,
+              name: pkg.name || pkgId,
               installedVersion: pkg.version,
               availableVersion: latest.version,
               source: 'dotnet',
@@ -214,7 +252,10 @@ export const dotnetToolProvider = {
     return { success: true, upgrades };
   },
 
-  async show(packageId, { forceRefresh = false, signal = null } = {}) {
+  async show(
+    packageId: string,
+    { forceRefresh = false, signal = null }: ProviderShowOptions = {}
+  ): Promise<ProviderShowResponse> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) {
       return {
@@ -222,14 +263,16 @@ export const dotnetToolProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: 'Keine .NET Tool-ID angegeben.',
       };
     }
 
     const cacheKey = `dotnet:show:${cleanId.toLowerCase()}`;
     const cache = getWingetCache();
-    const res = await cache.getOrFetch(cacheKey, () => fetchNugetShowFresh(cleanId, { signal }), { forceRefresh });
+    const res = await cache.getOrFetch<ProviderShowPackage>(cacheKey, () => fetchNugetShowFresh(cleanId, { signal }), {
+      forceRefresh,
+    });
 
     if (!res.data) {
       return {
@@ -237,7 +280,7 @@ export const dotnetToolProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: res.error || `.NET Tool "${cleanId}" nicht gefunden.`,
       };
     }
@@ -247,12 +290,15 @@ export const dotnetToolProvider = {
       package: res.data,
       fromCache: res.fromCache,
       isStale: res.isStale,
-      updatedAt: res.updatedAt,
-      error: res.error,
+      updatedAt: res.updatedAt ?? undefined,
+      error: res.error || undefined,
     };
   },
 
-  async install(packageId, { upgrade = false, version = '', itemName = '', signal = null, useJob = true } = {}) {
+  async install(
+    packageId: string,
+    { upgrade = false, version = '', itemName = '', signal = null, useJob = true }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!isValidDotnetToolId(cleanId)) {
       return { success: false, error: 'Ungueltige .NET Tool-ID angegeben.' };
@@ -268,7 +314,7 @@ export const dotnetToolProvider = {
       args.push('--version', cleanVer);
     }
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: upgrade ? 'dotnet-upgrade' : 'dotnet-install',
@@ -308,17 +354,20 @@ export const dotnetToolProvider = {
     return { success: false, exitCode: res.code, error: errMsg };
   },
 
-  async upgrade(packageId, opts = {}) {
-    return this.install(packageId, { ...opts, upgrade: true });
+  async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
+    return dotnetToolProvider.install(packageId, { ...opts, upgrade: true });
   },
 
-  async uninstall(packageId, { itemName = '', signal = null, useJob = true } = {}) {
+  async uninstall(
+    packageId: string,
+    { itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!isValidDotnetToolId(cleanId)) {
       return { success: false, error: 'Ungueltige .NET Tool-ID angegeben.' };
     }
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'dotnet-uninstall',
@@ -344,4 +393,4 @@ export const dotnetToolProvider = {
     job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
     return { success: false, exitCode: res.code, error: errMsg };
   },
-};
+} satisfies PackageProvider;

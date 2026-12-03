@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BrowserWindow, dialog, session } from 'electron';
+import { BrowserWindow, type DownloadItem, dialog, session } from 'electron';
+import type { CatalogItem, ProviderBinding } from '../shared/ipc-contract.ts';
 import { resolveBestArchivePath } from '../shared/multi-archive-logic.ts';
 import {
   deriveManualBindingsFromItem,
@@ -16,24 +17,201 @@ import { extractLinkFromHtml, extractVersionFromHtml } from '../shared/web-scrap
 import { resolveArchiveProviders } from './auto-resolver.ts';
 import { persistWebVersion, readCatalogItemsSync, writeCatalogAtomic } from './catalog-service.ts';
 import { getConfig } from './config.ts';
-import { createJob } from './jobs.ts';
-import { getProvider } from './providers/registry.ts';
-import { wingetProvider } from './providers/winget-provider.js';
+import { createJob, type JobHandle } from './jobs.ts';
+import { getProvider, type ProviderSearchOptions, type ProviderShowPackage } from './providers/registry.ts';
+import { wingetProvider } from './providers/winget-provider.ts';
 import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.ts';
 import { scanSingleFolder } from './scanner-bridge.ts';
-import { getFileVersion } from './windows-tools.js';
+import { getFileVersion } from './windows-process-runner.ts';
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
 const DIRECT_EXTS = new Set(['exe', 'msi', 'msix', 'zip', '7z', 'rar', 'tar', 'gz']);
 
+interface GitHubReleaseAsset {
+  name?: string;
+  browser_download_url?: string;
+}
+
+interface GitHubReleasePayload {
+  tag_name?: string;
+  name?: string;
+  html_url?: string;
+  published_at?: string;
+  body?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: GitHubReleaseAsset[];
+}
+
+interface GitHubRepoPayload {
+  name?: string;
+  description?: string;
+  html_url?: string;
+  homepage?: string;
+  topics?: unknown[];
+}
+
+export interface WebSourceCheckParams {
+  itemId?: string | null;
+  sourceType?: string;
+  packageManager?: string;
+  packageId?: string;
+  wingetId?: string;
+  githubAssetPattern?: string;
+  url?: string;
+  prefix?: string;
+  suffix?: string;
+  persist?: boolean;
+}
+
+export interface WebSourceCheckResult {
+  success: boolean;
+  version?: string;
+  downloadUrl?: string;
+  sha256?: string;
+  isDirectAsset?: boolean;
+  package?: ProviderShowPackage;
+  fromCache?: boolean;
+  isStale?: boolean;
+  canceled?: boolean;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface CheckAllWebVersionsResult {
+  success: boolean;
+  count?: number;
+  alreadyRunning?: boolean;
+  canceled?: boolean;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface VisualScraperResult {
+  success: boolean;
+  prefix?: string;
+  suffix?: string;
+  version?: string;
+  canceled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface VisualLinkPickerResult {
+  success: boolean;
+  mode?: 'template' | 'direct-intercept' | 'html-link';
+  url?: string;
+  prefix?: string;
+  suffix?: string;
+  interceptedOriginal?: string;
+  canceled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface DownloadWebUpdateOptions {
+  saveIntoLastFolder?: boolean;
+  useJob?: boolean;
+  signal?: AbortSignal | null;
+  onProgress?: ((pct: number | null, detail: string) => void) | null;
+  version?: string;
+}
+
+export interface DownloadWebUpdateResult {
+  success: boolean;
+  filePath?: string;
+  version?: string;
+  alreadyRunning?: boolean;
+  canceled?: boolean;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface SoftwareMetadataParams {
+  sourceType?: string;
+  packageManager?: string;
+  packageId?: string;
+  wingetId?: string;
+  url?: string;
+}
+
+export interface SoftwareMetadataResult {
+  success: boolean;
+  sourceLabel?: string;
+  metadata?: {
+    name: string;
+    description: string;
+    tags: string[];
+    links: Record<string, string>;
+    version: string;
+  };
+  error?: string;
+  [key: string]: unknown;
+}
+
+interface ChangelogEntry {
+  version: string;
+  title: string;
+  date: string;
+  body: string;
+  url: string;
+  prerelease: boolean;
+}
+
+export interface ChangelogResult {
+  success: boolean;
+  source?: string;
+  entries?: ChangelogEntry[];
+  externalUrl?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
+interface ResolvedDownloadTarget {
+  url: string;
+  version: string;
+  sha256: string;
+}
+
+interface WingetIdSource {
+  packageManager?: string;
+  packageId?: string;
+  wingetId?: string;
+  providerBindings?: ProviderBinding[];
+  rejectedBindings?: CatalogItem['rejectedBindings'];
+}
+
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'name' in err && err.name === 'AbortError');
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function getOptionalString(item: CatalogItem, key: string): string {
+  const val = item[key];
+  return typeof val === 'string' ? val : '';
+}
+
+function toRecordObject(val: unknown): Record<string, unknown> {
+  return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : {};
+}
+
 /**
- * Lädt eine Webseite unsichtbar in einem isolierten BrowserWindow und liefert `document.body.innerHTML`
- * (Fallback für JS-gerenderte Webseiten und abweichende DOM-Serialisierung).
- * @param {string} url
- * @param {{ signal?: AbortSignal | null, timeoutMs?: number, settleMs?: number }} [options]
- * @returns {Promise<string | null>}
+ * Laedt eine Webseite unsichtbar in einem isolierten BrowserWindow und liefert `document.body.innerHTML`
+ * (Fallback fuer JS-gerenderte Webseiten und abweichende DOM-Serialisierung).
  */
-function fetchRenderedBodyHtml(url, { signal = null, timeoutMs = 15000, settleMs = 1200 } = {}) {
+function fetchRenderedBodyHtml(
+  url: string,
+  {
+    signal = null,
+    timeoutMs = 15000,
+    settleMs = 1200,
+  }: { signal?: AbortSignal | null; timeoutMs?: number; settleMs?: number } = {}
+): Promise<string | null> {
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve(null);
@@ -53,9 +231,10 @@ function fetchRenderedBodyHtml(url, { signal = null, timeoutMs = 15000, settleMs
     });
 
     let settled = false;
-    let settleTimer = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const cleanup = () => {
+    const cleanup = (): void => {
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (settleTimer) clearTimeout(settleTimer);
       if (signal) signal.removeEventListener('abort', onAbort);
@@ -68,26 +247,26 @@ function fetchRenderedBodyHtml(url, { signal = null, timeoutMs = 15000, settleMs
       }
     };
 
-    const finish = (html) => {
+    const finish = (html: string | null): void => {
       if (settled) return;
       settled = true;
       cleanup();
       resolve(html);
     };
 
-    const onAbort = () => finish(null);
+    const onAbort = (): void => finish(null);
     if (signal) {
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    const timeoutTimer = setTimeout(() => finish(null), timeoutMs);
+    timeoutTimer = setTimeout(() => finish(null), timeoutMs);
 
     win.webContents.once('did-finish-load', () => {
       if (settled) return;
       settleTimer = setTimeout(async () => {
         if (settled || win.isDestroyed()) return;
         try {
-          const html = await win.webContents.executeJavaScript(
+          const html: unknown = await win.webContents.executeJavaScript(
             'document.body ? document.body.innerHTML : (document.documentElement ? document.documentElement.innerHTML : "")'
           );
           finish(typeof html === 'string' && html.length > 0 ? html : null);
@@ -107,9 +286,9 @@ function fetchRenderedBodyHtml(url, { signal = null, timeoutMs = 15000, settleMs
 }
 
 // ==========================================
-// WINGET INTEGRATION (über Winget-Provider)
+// WINGET INTEGRATION (ueber Winget-Provider)
 // ==========================================
-function getEffectiveWingetId(item) {
+function getEffectiveWingetId(item: WingetIdSource | null | undefined): string {
   if (!item) return '';
   if (item.packageManager === 'winget' && item.packageId) return item.packageId.trim();
   if (item.wingetId) return String(item.wingetId).trim();
@@ -134,20 +313,24 @@ function getEffectiveWingetId(item) {
   return '';
 }
 
-export async function searchWinget(query, opts = {}) {
+export async function searchWinget(query: string, opts: ProviderSearchOptions = {}) {
   return wingetProvider.search(query, opts);
 }
 
-async function fetchWingetInfo(wingetId, signal = null, version = '') {
+async function fetchWingetInfo(
+  wingetId: string,
+  signal: AbortSignal | null = null,
+  version = ''
+): Promise<WebSourceCheckResult> {
   const res = await wingetProvider.show(wingetId, { preferGerman: true, version, signal });
   if (!res.success || !res.package) {
     return { success: false, error: res.error || `Winget-Paket "${wingetId}" nicht gefunden.` };
   }
   return {
     success: true,
-    version: res.package.version,
-    downloadUrl: res.package.downloadUrl,
-    sha256: res.package.sha256,
+    version: res.package.version || '',
+    downloadUrl: res.package.downloadUrl || '',
+    sha256: res.package.sha256 || '',
     package: res.package,
     fromCache: res.fromCache,
     isStale: res.isStale,
@@ -157,7 +340,11 @@ async function fetchWingetInfo(wingetId, signal = null, version = '') {
 // ==========================================
 // GITHUB HELPER
 // ==========================================
-async function fetchGitHubRelease(url, assetPattern = '', signal = null) {
+async function fetchGitHubRelease(
+  url: string,
+  assetPattern = '',
+  signal: AbortSignal | null = null
+): Promise<WebSourceCheckResult> {
   const repoMatch = url.match(/github\.com\/([^/]+\/[^/?#]+)/i);
   if (!repoMatch) return { success: false, error: 'Ungültige GitHub-Repository-URL.' };
 
@@ -169,8 +356,9 @@ async function fetchGitHubRelease(url, assetPattern = '', signal = null) {
 
   if (!res.ok) return { success: false, error: `GitHub API Fehler (${res.status})` };
 
-  const data = await res.json();
-  const version = extractVersion(data.tag_name || data.name || '');
+  const rawData: unknown = await res.json();
+  const data = toRecordObject(rawData) as GitHubReleasePayload;
+  const version = extractVersion(String(data.tag_name || data.name || ''));
   if (!version) return { success: false, error: 'Keine Versionsnummer im GitHub-Release gefunden.' };
 
   // Direktes Asset suchen, falls Pattern angegeben oder eindeutige Windows-Setup-Datei vorhanden
@@ -179,23 +367,41 @@ async function fetchGitHubRelease(url, assetPattern = '', signal = null) {
 
   if (assetPattern) {
     const patternLower = assetPattern.toLowerCase();
-    const matched = assets.find((a) => a.name.toLowerCase().includes(patternLower));
-    if (matched) directUrl = matched.browser_download_url;
+    const matched = assets.find((a) => typeof a?.name === 'string' && a.name.toLowerCase().includes(patternLower));
+    if (matched?.browser_download_url) directUrl = matched.browser_download_url;
   } else {
-    const winSetup = assets.find((a) => /\.(exe|msi)$/i.test(a.name) && !/arm64/i.test(a.name));
-    if (winSetup) directUrl = winSetup.browser_download_url;
+    const winSetup = assets.find(
+      (a) => typeof a?.name === 'string' && /\.(exe|msi)$/i.test(a.name) && !/arm64/i.test(a.name)
+    );
+    if (winSetup?.browser_download_url) directUrl = winSetup.browser_download_url;
   }
 
   return {
     success: true,
     version,
-    downloadUrl: directUrl || data.html_url || '',
+    downloadUrl: directUrl || (typeof data.html_url === 'string' ? data.html_url : ''),
     isDirectAsset: Boolean(directUrl),
   };
 }
 
+function mapGitHubReleaseEntries(releases: unknown): ChangelogEntry[] {
+  if (!Array.isArray(releases)) return [];
+  return releases
+    .filter((entry): entry is GitHubReleasePayload =>
+      Boolean(entry && typeof entry === 'object' && !(entry as GitHubReleasePayload).draft)
+    )
+    .map((r) => ({
+      version: extractVersion(String(r.tag_name || r.name || '')) || String(r.tag_name || ''),
+      title: String(r.name || r.tag_name || 'Release'),
+      date: typeof r.published_at === 'string' ? r.published_at.slice(0, 10) : '',
+      body: String(r.body || '').trim(),
+      url: String(r.html_url || ''),
+      prerelease: Boolean(r.prerelease),
+    }));
+}
+
 // ==========================================
-// EINZELNE & GLOBALE ONLINE-PRÜFUNG
+// EINZELNE & GLOBALE ONLINE-PRUEFUNG
 // ==========================================
 export async function checkSingleWebSource(
   {
@@ -209,9 +415,9 @@ export async function checkSingleWebSource(
     prefix = '',
     suffix = '',
     persist = false,
-  },
-  signal = null
-) {
+  }: WebSourceCheckParams,
+  signal: AbortSignal | null = null
+): Promise<WebSourceCheckResult> {
   try {
     const resolvedPm = String(packageManager || '')
       .trim()
@@ -238,8 +444,7 @@ export async function checkSingleWebSource(
               ? 'web'
               : 'none');
 
-    /** @type {any} */
-    let result = { success: false, error: 'Keine Online-Quelle konfiguriert.' };
+    let result: WebSourceCheckResult = { success: false, error: 'Keine Online-Quelle konfiguriert.' };
 
     if (effectiveType === 'winget') {
       if (!resolvedWingetId) return { success: false, error: 'Keine Winget-ID angegeben.' };
@@ -251,7 +456,7 @@ export async function checkSingleWebSource(
         result = await fetchWingetInfo(resolvedPkgId, signal);
       } else {
         const prov = getProvider(resolvedPm);
-        if (!prov?.capabilities?.show) {
+        if (!prov?.capabilities?.show || typeof prov.show !== 'function') {
           return { success: false, error: 'Provider unterstützt keine Online-Versionsprüfung.' };
         }
         const res = await prov.show(resolvedPkgId, { forceRefresh: true, signal });
@@ -274,7 +479,7 @@ export async function checkSingleWebSource(
         return { success: false, error: 'Bitte nutze "Version auf Seite markieren" oder gib ein Präfix an.' };
       }
 
-      let version = null;
+      let version: string | null = null;
       let httpError = '';
 
       try {
@@ -285,12 +490,12 @@ export async function checkSingleWebSource(
         } else {
           httpError = `HTTP Fehler ${res.status}`;
         }
-      } catch (fetchErr) {
-        if (fetchErr?.name === 'AbortError') throw fetchErr;
-        httpError = fetchErr?.message || '';
+      } catch (fetchErr: unknown) {
+        if (isAbortError(fetchErr)) throw fetchErr;
+        httpError = getErrorMessage(fetchErr, '');
       }
 
-      // Fallback für JS-gerenderte Webseiten / Chromium-DOM-Abweichungen
+      // Fallback fuer JS-gerenderte Webseiten / Chromium-DOM-Abweichungen
       if (!version && !signal?.aborted) {
         const renderedHtml = await fetchRenderedBodyHtml(url, { signal });
         if (renderedHtml) {
@@ -307,22 +512,28 @@ export async function checkSingleWebSource(
         : { success: false, error: httpError || 'Keine Versionsnummer an dieser Stelle gefunden.' };
     }
 
-    if (result.success && persist && itemId) {
+    if (result.success && result.version && persist && itemId) {
       persistWebVersion(itemId, result.version);
     }
     return result;
-  } catch (e) {
-    if (e.name === 'AbortError') return { success: false, canceled: true };
-    return { success: false, error: e.message };
+  } catch (e: unknown) {
+    if (isAbortError(e)) return { success: false, canceled: true };
+    return { success: false, error: getErrorMessage(e, 'Online-Prüfung fehlgeschlagen.') };
   }
 }
 
-export async function checkAllWebVersions({ silent = false, runAutoResolve = true } = {}) {
+export async function checkAllWebVersions({
+  silent = false,
+  runAutoResolve = true,
+}: {
+  silent?: boolean;
+  runAutoResolve?: boolean;
+} = {}): Promise<CheckAllWebVersionsResult> {
   const cfg = getConfig();
   const { absJsonPath, appFolder } = cfg;
   if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
 
-  let job = null;
+  let job: JobHandle | null = null;
   if (!silent) {
     job = createJob({
       type: 'web-versions',
@@ -346,7 +557,7 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
     const enabledSet = new Set((cfg.enabledProviders || []).map((id) => normalizeProviderId(id)));
     const catData = readCatalogItemsSync();
 
-    const getCheckableBindings = (item) => {
+    const getCheckableBindings = (item: CatalogItem): ProviderBinding[] => {
       const rejected = normalizeRejectedBindings(item.rejectedBindings);
       const merged = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
         rejectedBindings: rejected,
@@ -377,8 +588,8 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
     let updatedCount = 0;
     let bindingsDirty = false;
     const cliProviderIds = new Set(['winget', 'msstore', 'scoop', 'chocolatey', 'vcpkg', 'pwsh7', 'pwsh5']);
-    const cliItems = [];
-    const httpItems = [];
+    const cliItems: CatalogItem[] = [];
+    const httpItems: CatalogItem[] = [];
 
     for (const item of itemsToCheck) {
       const bindings = getCheckableBindings(item);
@@ -392,7 +603,7 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
       else httpItems.push(item);
     }
 
-    const processItem = async (item) => {
+    const processItem = async (item: CatalogItem): Promise<void> => {
       if (signal?.aborted) return;
       const now = Date.now();
       const rejected = normalizeRejectedBindings(item.rejectedBindings);
@@ -400,7 +611,7 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
         rejectedBindings: rejected,
       });
       const checkableBindings = getCheckableBindings(item);
-      const updatedBindings = [];
+      const updatedBindings: ProviderBinding[] = [];
 
       // Alle aktiven Provider-Bindings pruefen
       for (const binding of checkableBindings) {
@@ -425,7 +636,7 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
       }
 
       // Optional Custom-Web / GitHub URL pruefen
-      let customWebVersion = null;
+      let customWebVersion: string | null = null;
       const hasCustomUrl = Boolean(
         item.webVersionUrl && (item.webSourceType === 'web' || item.webSourceType === 'github')
       );
@@ -433,10 +644,10 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
         const webRes = await checkSingleWebSource(
           {
             sourceType: item.webSourceType,
-            githubAssetPattern: item.githubAssetPattern,
+            githubAssetPattern: getOptionalString(item, 'githubAssetPattern'),
             url: item.webVersionUrl,
-            prefix: item.webVersionPrefix,
-            suffix: item.webVersionSuffix,
+            prefix: getOptionalString(item, 'webVersionPrefix'),
+            suffix: getOptionalString(item, 'webVersionSuffix'),
             persist: false,
           },
           signal
@@ -483,28 +694,28 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
         updatedCount++;
       }
 
-      if (versionChanged || updatedBindings.length > 0) {
+      if ((versionChanged || updatedBindings.length > 0) && item.path) {
+        const itemName = String(item.name || '');
         const metaPath = path.join(appFolder, item.path, '_metadata', 'meta.json');
         if (fs.existsSync(metaPath) || fs.existsSync(`${metaPath}.bak`)) {
           try {
-            const readRes = readJsonWithBackupSync(metaPath, {
-              fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: item.name },
-              validator: (parsed) => validateMetaJson(parsed, item.name),
+            const readRes = readJsonWithBackupSync<Record<string, unknown>>(metaPath, {
+              fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: itemName },
+              validator: (parsed) => validateMetaJson(parsed, itemName),
             });
-            /** @type {Record<string, any>} */
-            const meta = { ...(readRes.data || {}), schemaVersion: SCHEMA_VERSIONS.meta };
+            const meta: Record<string, unknown> = { ...(readRes.data || {}), schemaVersion: SCHEMA_VERSIONS.meta };
             if (versionChanged) meta.webVersion = resolvedVersion;
             if (updatedBindings.length > 0) meta.providerBindings = nextBindings;
             writeJsonAtomicSync(metaPath, meta);
-          } catch (e) {
-            console.warn(`meta.json Update fehlgeschlagen für ${item.name}:`, e);
+          } catch (e: unknown) {
+            console.warn(`meta.json Update fehlgeschlagen für ${itemName}:`, e);
           }
         }
       }
     };
 
-    const runPool = async (list, concurrency) => {
-      const executing = new Set();
+    const runPool = async (list: CatalogItem[], concurrency: number): Promise<void> => {
+      const executing = new Set<Promise<void>>();
       for (const item of list) {
         if (signal?.aborted) break;
         const p = Promise.resolve().then(() => processItem(item));
@@ -529,16 +740,17 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
 
     job?.finish('done', updatedCount > 0 ? `${updatedCount} neue Online-Versionen gefunden.` : 'Alles aktuell.');
     return { success: true, count: updatedCount };
-  } catch (e) {
-    job?.finish('error', e.message, { autoRemoveMs: 5000 });
-    return { success: false, error: e.message };
+  } catch (e: unknown) {
+    const errMsg = getErrorMessage(e, 'Online-Prüfung fehlgeschlagen.');
+    job?.finish('error', errMsg, { autoRemoveMs: 5000 });
+    return { success: false, error: errMsg };
   }
 }
 
 // ==========================================
 // VISUELLER VERSION-HIGHLIGHTER (ISOLIERTE SESSION)
 // ==========================================
-export function openVisualScraper(url) {
+export function openVisualScraper(url: string): Promise<VisualScraperResult> {
   return new Promise((resolve) => {
     const partition = `scraper-${Date.now()}`;
     const win = new BrowserWindow({
@@ -593,20 +805,22 @@ export function openVisualScraper(url) {
             });
           }
         `;
-        const result = await win.webContents.executeJavaScript(code);
-        if (result?.success && !isResolved) {
+        const rawResult: unknown = await win.webContents.executeJavaScript(code);
+        const result = toRecordObject(rawResult);
+        if (result.success && !isResolved) {
           isResolved = true;
           win.close();
-          const parsedVer = extractVersion(result.rawText || '') || String(result.rawText || '').trim();
+          const rawText = typeof result.rawText === 'string' ? result.rawText : '';
+          const parsedVer = extractVersion(rawText) || rawText.trim();
           resolve({
             success: true,
-            prefix: result.prefix || '',
-            suffix: result.suffix || '',
+            prefix: typeof result.prefix === 'string' ? result.prefix : '',
+            suffix: typeof result.suffix === 'string' ? result.suffix : '',
             version: parsedVer,
           });
         }
       } catch {
-        // Navigation läuft
+        // Navigation laeuft
       }
     });
 
@@ -622,7 +836,7 @@ export function openVisualScraper(url) {
 // ==========================================
 // VISUELLER LINK-PICKER (MIT NAVIGIEREN-MODUS & WILL-DOWNLOAD-ABFANGNETZ)
 // ==========================================
-export function openVisualLinkPicker(url, knownVersion = '') {
+export function openVisualLinkPicker(url: string, knownVersion = ''): Promise<VisualLinkPickerResult> {
   return new Promise((resolve) => {
     const partition = `picker-${Date.now()}`;
     const pickerSession = session.fromPartition(partition);
@@ -637,7 +851,7 @@ export function openVisualLinkPicker(url, knownVersion = '') {
 
     let isResolved = false;
 
-    const finish = (payload) => {
+    const finish = (payload: VisualLinkPickerResult): void => {
       if (isResolved) return;
       isResolved = true;
       if (!win.isDestroyed()) win.close();
@@ -645,8 +859,8 @@ export function openVisualLinkPicker(url, knownVersion = '') {
     };
 
     // Abfangnetz: Wenn ein JS-Button trotz Blockade einen Download startet,
-    // brechen wir den Download SOFORT ab und übernehmen die echte Ziel-URL!
-    const onWillDownload = (_dlEvent, item) => {
+    // brechen wir den Download SOFORT ab und uebernehmen die echte Ziel-URL!
+    const onWillDownload = (_dlEvent: Electron.Event, item: DownloadItem): void => {
       const interceptedUrl = item.getURL();
       item.cancel();
 
@@ -743,17 +957,24 @@ export function openVisualLinkPicker(url, knownVersion = '') {
                   resolveJS({ success: true, mode: 'html-link', url: window.location.href, prefix, suffix });
                 }
                 // Wenn es ein <button> ohne href ist, lassen wir das Klick-Event durch ->
-                // Electrons will-download Abfangnetz fängt die echte URL sauber ab!
+                // Electrons will-download Abfangnetz faengt die echte URL sauber ab!
               }, { capture: true });
             });
           }
         `;
-        const result = await win.webContents.executeJavaScript(code);
-        if (result?.success) {
-          finish(result);
+        const rawResult: unknown = await win.webContents.executeJavaScript(code);
+        const result = toRecordObject(rawResult);
+        if (result.success) {
+          finish({
+            success: true,
+            mode: 'html-link',
+            url: typeof result.url === 'string' ? result.url : '',
+            prefix: typeof result.prefix === 'string' ? result.prefix : '',
+            suffix: typeof result.suffix === 'string' ? result.suffix : '',
+          });
         }
       } catch {
-        // Navigation läuft
+        // Navigation laeuft
       }
     });
 
@@ -770,62 +991,69 @@ export function openVisualLinkPicker(url, knownVersion = '') {
 // ==========================================
 // DOWNLOAD INS ARCHIV (AUTO-BENENNUNG, SHA256, ABBRECHBAR)
 // ==========================================
-async function resolveDownloadUrl(item, signal, { version = '' } = {}) {
+async function resolveDownloadUrl(
+  item: CatalogItem,
+  signal: AbortSignal | null,
+  { version = '' }: { version?: string } = {}
+): Promise<ResolvedDownloadTarget> {
   // 1. Winget liefert immer die frischeste direkte Installer-URL + SHA256
   const resolvedWingetId = getEffectiveWingetId(item);
   const pinnedPm = normalizeProviderId(item.pinnedProvider || '');
   const wingetAllowed = !pinnedPm || pinnedPm === 'winget';
+  const itemDownloadUrl = getOptionalString(item, 'downloadUrl');
   if (
     wingetAllowed &&
     resolvedWingetId &&
     (item.webSourceType === 'winget' ||
       item.packageManager === 'winget' ||
-      (!item.downloadUrl && item.webSourceType !== 'github' && item.webSourceType !== 'web'))
+      (!itemDownloadUrl && item.webSourceType !== 'github' && item.webSourceType !== 'web'))
   ) {
     const wg = await fetchWingetInfo(resolvedWingetId, signal, version);
     if (!wg.success || !wg.downloadUrl) {
       throw new Error(wg.error || 'Winget liefert keine direkte Download-URL.');
     }
-    return { url: wg.downloadUrl, version: wg.version, sha256: wg.sha256 };
+    return { url: wg.downloadUrl, version: wg.version || '', sha256: wg.sha256 || '' };
   }
 
   // 2. GitHub ohne manuelle Download-URL (oder mit Release-Link): Asset direkt ermitteln
   if (
     item.webSourceType === 'github' &&
     item.webVersionUrl &&
-    (!item.downloadUrl || item.downloadUrl.includes('/releases'))
+    (!itemDownloadUrl || itemDownloadUrl.includes('/releases'))
   ) {
-    const gh = await fetchGitHubRelease(item.webVersionUrl, item.githubAssetPattern, signal);
+    const gh = await fetchGitHubRelease(item.webVersionUrl, getOptionalString(item, 'githubAssetPattern'), signal);
     if (gh.success && gh.downloadUrl) {
-      return { url: gh.downloadUrl, version: gh.version, sha256: '' };
+      return { url: gh.downloadUrl, version: gh.version || '', sha256: '' };
     }
   }
 
-  let finalUrl = item.downloadUrl || '';
+  let finalUrl = itemDownloadUrl;
   if (!finalUrl) throw new Error('Keine Download-URL hinterlegt.');
 
-  // 3. URL-Vorlage mit {version} auflösen
+  // 3. URL-Vorlage mit {version} aufloesen
   if (finalUrl.includes('{version}') && item.webVersion) {
     finalUrl = finalUrl.split('{version}').join(item.webVersion);
   }
 
   // 4. Dynamische Link-Extraktion per Prefix/Suffix (mit BrowserWindow-Fallback)
-  if (item.dlPrefix) {
-    let extracted = null;
+  const dlPrefix = getOptionalString(item, 'dlPrefix');
+  const dlSuffix = getOptionalString(item, 'dlSuffix');
+  if (dlPrefix) {
+    let extracted: string | null = null;
     try {
       const res = await fetch(finalUrl, { headers: { 'User-Agent': USER_AGENT }, signal });
       if (res.ok) {
         const html = await res.text();
-        extracted = extractLinkFromHtml(html, item.dlPrefix, item.dlSuffix);
+        extracted = extractLinkFromHtml(html, dlPrefix, dlSuffix);
       }
-    } catch (fetchErr) {
-      if (fetchErr?.name === 'AbortError') throw fetchErr;
+    } catch (fetchErr: unknown) {
+      if (isAbortError(fetchErr)) throw fetchErr;
     }
 
     if (!extracted && !signal?.aborted) {
       const renderedHtml = await fetchRenderedBodyHtml(finalUrl, { signal });
       if (renderedHtml) {
-        extracted = extractLinkFromHtml(renderedHtml, item.dlPrefix, item.dlSuffix);
+        extracted = extractLinkFromHtml(renderedHtml, dlPrefix, dlSuffix);
       }
     }
 
@@ -838,7 +1066,7 @@ async function resolveDownloadUrl(item, signal, { version = '' } = {}) {
   return { url: finalUrl, version: item.webVersion || '', sha256: '' };
 }
 
-async function computeSha256(filePath) {
+async function computeSha256(filePath: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
     const stream = fs.createReadStream(filePath);
@@ -848,20 +1076,16 @@ async function computeSha256(filePath) {
   });
 }
 
-/**
- * @param {import('../shared/ipc-contract.ts').CatalogItem} item
- * @param {{
- *   saveIntoLastFolder?: boolean,
- *   useJob?: boolean,
- *   signal?: AbortSignal | null,
- *   onProgress?: ((pct: number | null, detail: string) => void) | null,
- *   version?: string,
- * }} [options]
- */
 export async function downloadWebUpdate(
-  item,
-  { saveIntoLastFolder = false, useJob = true, signal = null, onProgress = null, version = '' } = {}
-) {
+  item: CatalogItem,
+  {
+    saveIntoLastFolder = false,
+    useJob = true,
+    signal = null,
+    onProgress = null,
+    version = '',
+  }: DownloadWebUpdateOptions = {}
+): Promise<DownloadWebUpdateResult> {
   const cfg = getConfig();
   const targetSoftwareDir = resolveBestArchivePath(item, {
     archiveRoots: cfg.absArchivePaths,
@@ -876,11 +1100,12 @@ export async function downloadWebUpdate(
   const baseTargetDir = saveIntoLastFolder ? path.join(targetSoftwareDir, '_last') : targetSoftwareDir;
   if (!fs.existsSync(baseTargetDir)) fs.mkdirSync(baseTargetDir, { recursive: true });
 
-  let partFilePath = null;
-  let activeDownloadItem = null;
-  let activeBrowserWin = null;
+  const softwareName = String(item.name || 'Software');
+  let partFilePath: string | null = null;
+  let activeDownloadItem: DownloadItem | null = null;
+  let activeBrowserWin: BrowserWindow | null = null;
 
-  const cleanupOnAbort = () => {
+  const cleanupOnAbort = (): void => {
     if (activeDownloadItem) {
       try {
         activeDownloadItem.cancel();
@@ -904,12 +1129,12 @@ export async function downloadWebUpdate(
     }
   };
 
-  let job = null;
+  let job: JobHandle | null = null;
   if (useJob) {
     job = createJob({
       type: 'web-download',
-      title: `Download: ${item.name}`,
-      dedupeKey: `dl:${item.id}`,
+      title: `Download: ${softwareName}`,
+      dedupeKey: `dl:${String(item.id || softwareName)}`,
       cancelable: true,
       onCancel: cleanupOnAbort,
     });
@@ -917,7 +1142,7 @@ export async function downloadWebUpdate(
   }
 
   const activeSignal = job ? job.signal : signal;
-  const reportProgress = (pct, detail) => {
+  const reportProgress = (pct: number | null, detail: string): void => {
     job?.update(pct, detail);
     onProgress?.(pct, detail);
   };
@@ -937,13 +1162,13 @@ export async function downloadWebUpdate(
     const finalUrl = resolved.url;
     const knownVersion = resolved.version || item.webVersion || '';
 
-    const urlExt = finalUrl.split('?')[0].toLowerCase().split('.').pop();
+    const urlExt = finalUrl.split('?')[0].toLowerCase().split('.').pop() || '';
     const isDirect = DIRECT_EXTS.has(urlExt) || item.webSourceType === 'winget' || item.packageManager === 'winget';
 
     if (isDirect) {
-      const rawName = decodeURIComponent(finalUrl.split('/').pop().split('?')[0] || 'setup.exe');
+      const rawName = decodeURIComponent(finalUrl.split('/').pop()?.split('?')[0] || 'setup.exe');
       const suggestedName = buildArchiveFilename({
-        softwareName: item.name,
+        softwareName,
         version: knownVersion,
         originalFilename: rawName,
         pattern: cfg.filenamePattern,
@@ -974,27 +1199,37 @@ export async function downloadWebUpdate(
         signal: activeSignal,
       });
       if (!res.ok) throw new Error(`HTTP Fehler ${res.status}`);
+      if (!res.body) throw new Error('Leere Server-Antwort beim Download.');
 
       const total = parseInt(res.headers.get('content-length') || '0', 10);
       let received = 0;
 
       const fileStream = fs.createWriteStream(partFilePath);
+      const reader = res.body.getReader();
       try {
-        for await (const chunk of res.body) {
-          if (activeSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
-          fileStream.write(chunk);
-          received += chunk.length;
+        while (true) {
+          if (activeSignal?.aborted) {
+            await reader.cancel().catch(() => {});
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          fileStream.write(value);
+          received += value.length;
           const pct = total > 0 ? Math.round((received / total) * 100) : null;
           reportProgress(pct, `Lade ${path.basename(finalPath)} (${(received / 1024 / 1024).toFixed(1)} MB)...`);
         }
-        await new Promise((r) => fileStream.end(r));
-      } catch (streamErr) {
+        await new Promise<void>((resolveEnd) => fileStream.end(() => resolveEnd()));
+      } catch (streamErr: unknown) {
         fileStream.destroy();
         if (fs.existsSync(partFilePath)) fs.unlinkSync(partFilePath);
         throw streamErr;
+      } finally {
+        reader.releaseLock();
       }
 
-      // Optional: SHA-256 Prüfung (bei Winget)
+      // Optional: SHA-256 Pruefung (bei Winget)
       if (resolved.sha256) {
         reportProgress(96, 'Prüfe SHA-256 Prüfsumme...');
         const actualHash = await computeSha256(partFilePath);
@@ -1010,7 +1245,7 @@ export async function downloadWebUpdate(
         const detectedVer = await getFileVersion(partFilePath);
         if (detectedVer) {
           const renamed = buildArchiveFilename({
-            softwareName: item.name,
+            softwareName,
             version: detectedVer,
             originalFilename: path.basename(finalPath),
             pattern: cfg.filenamePattern,
@@ -1029,19 +1264,22 @@ export async function downloadWebUpdate(
         const metaPath = path.join(targetSoftwareDir, '_metadata', 'meta.json');
         if (fs.existsSync(metaPath) || fs.existsSync(`${metaPath}.bak`)) {
           try {
-            const readRes = readJsonWithBackupSync(metaPath, {
-              fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: item.name },
-              validator: (parsed) => validateMetaJson(parsed, item.name),
+            const readRes = readJsonWithBackupSync<Record<string, unknown>>(metaPath, {
+              fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: softwareName },
+              validator: (parsed) => validateMetaJson(parsed, softwareName),
             });
-            /** @type {Record<string, any>} */
-            const meta = { ...(readRes.data || {}), schemaVersion: SCHEMA_VERSIONS.meta };
-            meta.fileHashes = {
-              ...(meta.fileHashes && typeof meta.fileHashes === 'object' ? meta.fileHashes : {}),
-              [path.basename(targetFinalPath)]: resolved.sha256.toLowerCase(),
-            };
+            const meta: Record<string, unknown> = { ...(readRes.data || {}), schemaVersion: SCHEMA_VERSIONS.meta };
+            const existingHashes: Record<string, string> = {};
+            if (meta.fileHashes && typeof meta.fileHashes === 'object' && !Array.isArray(meta.fileHashes)) {
+              for (const [fileName, hashVal] of Object.entries(meta.fileHashes as Record<string, unknown>)) {
+                if (typeof hashVal === 'string') existingHashes[fileName] = hashVal;
+              }
+            }
+            existingHashes[path.basename(targetFinalPath)] = resolved.sha256.toLowerCase();
+            meta.fileHashes = existingHashes;
             writeJsonAtomicSync(metaPath, meta);
-          } catch (e) {
-            console.warn(`Konnte SHA-256-Hash nicht in meta.json speichern (${item.name}):`, e);
+          } catch (e: unknown) {
+            console.warn(`Konnte SHA-256-Hash nicht in meta.json speichern (${softwareName}):`, e);
           }
         }
       }
@@ -1053,20 +1291,20 @@ export async function downloadWebUpdate(
     }
 
     // Fall 2: In-App Browser (mit komplett isolierter Session -> kein Listener-Leak!)
-    return await new Promise((resolve) => {
+    return await new Promise<DownloadWebUpdateResult>((resolve) => {
       const partition = `dl-${Date.now()}`;
       const dlSession = session.fromPartition(partition);
       const dlWin = new BrowserWindow({
         width: 1050,
         height: 760,
-        title: `Download: ${item.name} (Bitte auf Herunterladen klicken)`,
+        title: `Download: ${softwareName} (Bitte auf Herunterladen klicken)`,
         autoHideMenuBar: true,
         webPreferences: { nodeIntegration: false, contextIsolation: true, partition },
       });
       activeBrowserWin = dlWin;
 
       let settled = false;
-      const done = (res) => {
+      const done = (res: DownloadWebUpdateResult): void => {
         if (settled) return;
         settled = true;
         dlSession.off('will-download', onWillDownload);
@@ -1075,10 +1313,10 @@ export async function downloadWebUpdate(
         resolve(res);
       };
 
-      const onWillDownload = (_dlEvent, dlItem) => {
+      const onWillDownload = (_dlEvent: Electron.Event, dlItem: DownloadItem): void => {
         activeDownloadItem = dlItem;
         const suggested = buildArchiveFilename({
-          softwareName: item.name,
+          softwareName,
           version: knownVersion,
           originalFilename: dlItem.getFilename(),
           pattern: cfg.filenamePattern,
@@ -1127,12 +1365,13 @@ export async function downloadWebUpdate(
         }
       });
     });
-  } catch (e) {
-    if (e.name === 'AbortError' || activeSignal?.aborted) {
+  } catch (e: unknown) {
+    if (isAbortError(e) || activeSignal?.aborted) {
       return { success: false, canceled: true };
     }
-    job?.finish('error', e.message, { autoRemoveMs: 6000 });
-    return { success: false, error: e.message };
+    const errMsg = getErrorMessage(e, 'Download fehlgeschlagen.');
+    job?.finish('error', errMsg, { autoRemoveMs: 6000 });
+    return { success: false, error: errMsg };
   } finally {
     if (onExternalAbort && activeSignal) {
       activeSignal.removeEventListener('abort', onExternalAbort);
@@ -1149,7 +1388,7 @@ export async function fetchSoftwareMetadata({
   packageId = '',
   wingetId = '',
   url = '',
-}) {
+}: SoftwareMetadataParams): Promise<SoftwareMetadataResult> {
   try {
     const resolvedPm = String(packageManager || '')
       .trim()
@@ -1178,8 +1417,7 @@ export async function fetchSoftwareMetadata({
       if (!res.success || !res.package) return { success: false, error: res.error || 'Winget-Paket nicht gefunden.' };
 
       const p = res.package;
-      /** @type {Record<string, string>} */
-      const links = {};
+      const links: Record<string, string> = {};
       if (p.homepage) links.Homepage = p.homepage;
       if (p.releaseNotesUrl) links.Changelog = p.releaseNotesUrl;
 
@@ -1187,11 +1425,11 @@ export async function fetchSoftwareMetadata({
         success: true,
         sourceLabel: p.locale === 'de-DE' ? 'Winget (Deutsch)' : 'Winget (Standard/EN)',
         metadata: {
-          name: p.name,
-          description: p.description,
+          name: p.name || '',
+          description: p.description || '',
           tags: (p.tags || []).slice(0, 10),
           links,
-          version: p.version,
+          version: p.version || '',
         },
       };
     }
@@ -1201,7 +1439,7 @@ export async function fetchSoftwareMetadata({
         return { success: false, error: 'Bitte zuerst einen Paketmanager und eine Paket-ID auswaehlen.' };
       }
       const prov = getProvider(resolvedPm);
-      if (!prov?.capabilities?.show) {
+      if (!prov?.capabilities?.show || typeof prov.show !== 'function') {
         return { success: false, error: `Provider "${resolvedPm}" unterstuetzt keinen Metadaten-Abruf.` };
       }
       const res = await prov.show(resolvedPkgId, { preferGerman: true });
@@ -1210,8 +1448,7 @@ export async function fetchSoftwareMetadata({
       }
 
       const p = res.package;
-      /** @type {Record<string, string>} */
-      const links = {};
+      const links: Record<string, string> = {};
       if (p.homepage) links.Homepage = p.homepage;
       if (p.repositoryUrl && p.repositoryUrl !== p.homepage) links.Repository = p.repositoryUrl;
       if (p.releaseNotesUrl) links.Changelog = p.releaseNotesUrl;
@@ -1239,18 +1476,23 @@ export async function fetchSoftwareMetadata({
       });
       if (!res.ok) return { success: false, error: `GitHub API Fehler (${res.status})` };
 
-      const data = await res.json();
-      /** @type {Record<string, string>} */
-      const links = { GitHub: data.html_url };
-      if (data.homepage) links.Homepage = data.homepage;
+      const rawData: unknown = await res.json();
+      const data = toRecordObject(rawData) as GitHubRepoPayload;
+      const links: Record<string, string> = {};
+      if (typeof data.html_url === 'string' && data.html_url) links.GitHub = data.html_url;
+      if (typeof data.homepage === 'string' && data.homepage) links.Homepage = data.homepage;
+
+      const topics = Array.isArray(data.topics)
+        ? data.topics.filter((t): t is string => typeof t === 'string').slice(0, 10)
+        : [];
 
       return {
         success: true,
         sourceLabel: 'GitHub Repository',
         metadata: {
-          name: data.name || '',
-          description: data.description || '',
-          tags: Array.isArray(data.topics) ? data.topics.slice(0, 10) : [],
+          name: typeof data.name === 'string' ? data.name : '',
+          description: typeof data.description === 'string' ? data.description : '',
+          tags: topics,
           links,
           version: '',
         },
@@ -1266,8 +1508,7 @@ export async function fetchSoftwareMetadata({
       const metaDesc = html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i)?.[1];
       const desc = (ogDesc || metaDesc || '').trim();
 
-      /** @type {Record<string, string>} */
-      const links = { Webseite: new URL(url).origin };
+      const links: Record<string, string> = { Webseite: new URL(url).origin };
 
       return {
         success: true,
@@ -1286,18 +1527,18 @@ export async function fetchSoftwareMetadata({
       success: false,
       error: 'Bitte zuerst im Tab "Online-Updates" eine Quelle (Winget, GitHub oder Webseite) wählen.',
     };
-  } catch (e) {
-    return { success: false, error: e.message };
+  } catch (e: unknown) {
+    return { success: false, error: getErrorMessage(e, 'Metadaten konnten nicht abgerufen werden.') };
   }
 }
 
 // ==========================================
 // CHANGELOGS ("WAS IST NEU?") MIT RAM-CACHE
 // ==========================================
-const changelogCache = new Map();
+const changelogCache = new Map<string, { ts: number; data: ChangelogResult }>();
 const CHANGELOG_TTL_MS = 30 * 60 * 1000;
 
-export async function fetchChangelog(item) {
+export async function fetchChangelog(item: CatalogItem): Promise<ChangelogResult> {
   const resolvedPm = String(item.packageManager || '')
     .trim()
     .toLowerCase();
@@ -1314,15 +1555,14 @@ export async function fetchChangelog(item) {
             ? 'github'
             : 'none';
 
-  const cacheKey = `${item.id}:${sourceType}:${resolvedPm}:${resolvedWingetId || resolvedPkgId || item.webVersionUrl || ''}`;
+  const cacheKey = `${String(item.id || '')}:${sourceType}:${resolvedPm}:${resolvedWingetId || resolvedPkgId || item.webVersionUrl || ''}`;
   const cached = changelogCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < CHANGELOG_TTL_MS) {
     return cached.data;
   }
 
   try {
-    /** @type {any} */
-    let payload = { success: false, error: 'Für diese Quelle sind keine Changelogs verfügbar.' };
+    let payload: ChangelogResult = { success: false, error: 'Für diese Quelle sind keine Changelogs verfügbar.' };
 
     if (sourceType === 'github' && item.webVersionUrl) {
       const repoMatch = item.webVersionUrl.match(/github\.com\/([^/]+\/[^/?#]+)/i);
@@ -1333,17 +1573,8 @@ export async function fetchChangelog(item) {
         });
         if (!res.ok) return { success: false, error: `GitHub API Fehler (${res.status})` };
 
-        const releases = await res.json();
-        const entries = (Array.isArray(releases) ? releases : [])
-          .filter((r) => !r.draft)
-          .map((r) => ({
-            version: extractVersion(r.tag_name || r.name || '') || r.tag_name || '',
-            title: r.name || r.tag_name || 'Release',
-            date: r.published_at ? r.published_at.slice(0, 10) : '',
-            body: (r.body || '').trim(),
-            url: r.html_url || '',
-            prerelease: Boolean(r.prerelease),
-          }));
+        const releases: unknown = await res.json();
+        const entries = mapGitHubReleaseEntries(releases);
 
         payload = {
           success: true,
@@ -1357,12 +1588,13 @@ export async function fetchChangelog(item) {
       if (!res.success || !res.package) return { success: false, error: res.error || 'Winget-Paket nicht gefunden.' };
 
       const p = res.package;
-      const entries =
+      const version = p.version || '';
+      const entries: ChangelogEntry[] =
         p.releaseNotes || p.releaseNotesUrl
           ? [
               {
-                version: p.version,
-                title: `Version ${p.version}`,
+                version,
+                title: `Version ${version}`,
                 date: '',
                 body: p.releaseNotes || 'Kein direkter Text hinterlegt - nutze den externen Changelog-Link.',
                 url: p.releaseNotesUrl || '',
@@ -1379,7 +1611,7 @@ export async function fetchChangelog(item) {
       };
     } else if (sourceType === 'provider' && resolvedPm && resolvedPkgId) {
       const prov = getProvider(resolvedPm);
-      if (prov?.capabilities?.show) {
+      if (prov?.capabilities?.show && typeof prov.show === 'function') {
         const res = await prov.show(resolvedPkgId, { preferGerman: true });
         if (!res.success || !res.package) {
           return { success: false, error: res.error || 'Paketinformationen konnten nicht geladen werden.' };
@@ -1393,17 +1625,8 @@ export async function fetchChangelog(item) {
             headers: { 'User-Agent': 'SoftwareKatalogApp' },
           });
           if (ghRes.ok) {
-            const releases = await ghRes.json();
-            const entries = (Array.isArray(releases) ? releases : [])
-              .filter((r) => !r.draft)
-              .map((r) => ({
-                version: extractVersion(r.tag_name || r.name || '') || r.tag_name || '',
-                title: r.name || r.tag_name || 'Release',
-                date: r.published_at ? r.published_at.slice(0, 10) : '',
-                body: (r.body || '').trim(),
-                url: r.html_url || '',
-                prerelease: Boolean(r.prerelease),
-              }));
+            const releases: unknown = await ghRes.json();
+            const entries = mapGitHubReleaseEntries(releases);
             payload = {
               success: true,
               source: `${prov.name || resolvedPm} / GitHub`,
@@ -1413,7 +1636,7 @@ export async function fetchChangelog(item) {
           }
         }
         if (!payload.success) {
-          const entries =
+          const entries: ChangelogEntry[] =
             p.releaseNotes || p.releaseNotesUrl
               ? [
                   {
@@ -1440,7 +1663,7 @@ export async function fetchChangelog(item) {
       changelogCache.set(cacheKey, { ts: Date.now(), data: payload });
     }
     return payload;
-  } catch (e) {
-    return { success: false, error: e.message };
+  } catch (e: unknown) {
+    return { success: false, error: getErrorMessage(e, 'Changelog konnte nicht geladen werden.') };
   }
 }

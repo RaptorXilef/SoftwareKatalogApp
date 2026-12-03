@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { classifyInstallerExitCode } from '../../shared/installer-logic.ts';
+import type { CatalogItem } from '../../shared/ipc-contract.ts';
 import {
   buildMsiInstallArgs,
   buildMsiUninstallArgs,
@@ -13,16 +14,76 @@ import { checkArchiveTargetCollision, linkPackageToArchive } from '../archive-li
 import { evaluatePackageAccess } from '../auth-service.ts';
 import { verifyInstallerBinary } from '../binary-integrity.ts';
 import { isAdminSessionActive, runStartProcessElevated } from '../elevated-helper.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runPowerShellScript } from './cli-runner.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { findBinaryPath, runPowerShellScript } from './cli-runner.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListInstalledResponse,
+  ProviderUninstallOptions,
+} from './registry.ts';
 
 const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
 
-function escapeSingleQuotedPs(value) {
+interface MsiExecResult extends ProviderActionResult {
+  exitCode?: number;
+  rebootRequired?: boolean;
+  rebootInitiated?: boolean;
+  rebootHint?: string;
+}
+
+export interface MsiFileMetadataResult {
+  success: boolean;
+  filePath?: string;
+  fileName?: string;
+  name?: string;
+  version?: string;
+  publisher?: string;
+  productCode?: string;
+  upgradeCode?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface InstallLocalMsiOptions {
+  filePath?: string;
+  silent?: boolean;
+  itemName?: string;
+  saveToArchive?: boolean;
+  targetDir?: string;
+  collisionMode?: string;
+}
+
+export interface InstallLocalMsiResult extends ProviderActionResult {
+  exitCode?: number;
+  rebootRequired?: boolean;
+  rebootInitiated?: boolean;
+  rebootHint?: string;
+  integrityBlocked?: boolean;
+  integrityReason?: string;
+  integrityDowngraded?: boolean;
+  integrityWarning?: string;
+  archived?: boolean;
+  archiveItem?: CatalogItem | null;
+  archiveError?: string | null;
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function escapeSingleQuotedPs(value: string): string {
   return String(value || '').replace(/'/g, "''");
 }
 
-function formatMsiExecArgumentString(args) {
+function formatMsiExecArgumentString(args: readonly string[]): string {
   return args
     .map((arg) => {
       const s = String(arg || '');
@@ -34,7 +95,10 @@ function formatMsiExecArgumentString(args) {
     .join(' ');
 }
 
-async function runMsiExec(args, { signal = null, timeoutMs = INSTALL_TIMEOUT_MS } = {}) {
+async function runMsiExec(
+  args: readonly string[],
+  { signal = null, timeoutMs = INSTALL_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<MsiExecResult> {
   const argString = formatMsiExecArgumentString(args);
   if (isAdminSessionActive()) {
     const elevRes = await runStartProcessElevated('msiexec.exe', argString, { signal, timeoutMs });
@@ -118,9 +182,8 @@ async function runMsiExec(args, { signal = null, timeoutMs = INSTALL_TIMEOUT_MS 
 
 /**
  * Liest Metadaten (ProductName, ProductVersion, Manufacturer, ProductCode) einer lokalen `.msi`-Datei aus.
- * @param {string} msiFilePath
  */
-export async function readMsiFileMetadata(msiFilePath) {
+export async function readMsiFileMetadata(msiFilePath: string): Promise<MsiFileMetadataResult> {
   const cleanPath = String(msiFilePath || '').trim();
   if (!cleanPath || !fs.existsSync(cleanPath)) {
     return { success: false, error: 'MSI-Datei nicht gefunden.' };
@@ -148,20 +211,25 @@ export async function readMsiFileMetadata(msiFilePath) {
 
   try {
     const res = await runPowerShellScript(psScript, { timeoutMs: 12000, asTempFile: true });
-    let props = {};
+    let props: Record<string, unknown> = {};
     if (res.code === 0 && res.stdout) {
-      props = JSON.parse(res.stdout);
+      const parsed: unknown = JSON.parse(res.stdout);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        props = parsed as Record<string, unknown>;
+      }
     }
+    const rawProductVersion = typeof props.ProductVersion === 'string' ? props.ProductVersion : '';
     return {
       success: true,
       filePath: cleanPath,
       fileName,
-      name: String(props.ProductName || fallbackName).trim(),
-      version:
-        extractVersion(String(props.ProductVersion || '')) || String(props.ProductVersion || fallbackVersion).trim(),
-      publisher: String(props.Manufacturer || '').trim(),
-      productCode: normalizeMsiProductCode(props.ProductCode || ''),
-      upgradeCode: normalizeMsiProductCode(props.UpgradeCode || ''),
+      name: String(
+        typeof props.ProductName === 'string' && props.ProductName ? props.ProductName : fallbackName
+      ).trim(),
+      version: extractVersion(rawProductVersion) || String(rawProductVersion || fallbackVersion).trim(),
+      publisher: String(typeof props.Manufacturer === 'string' ? props.Manufacturer : '').trim(),
+      productCode: normalizeMsiProductCode(typeof props.ProductCode === 'string' ? props.ProductCode : ''),
+      upgradeCode: normalizeMsiProductCode(typeof props.UpgradeCode === 'string' ? props.UpgradeCode : ''),
     };
   } catch {
     return {
@@ -179,7 +247,6 @@ export async function readMsiFileMetadata(msiFilePath) {
 
 /**
  * Installiert eine lokale `.msi`-Datei via `msiexec /i` und legt sie auf Wunsch im Archiv ab.
- * @param {{ filePath?: string, silent?: boolean, itemName?: string, saveToArchive?: boolean, targetDir?: string, collisionMode?: string }} [options]
  */
 export async function installLocalMsi({
   filePath = '',
@@ -188,7 +255,7 @@ export async function installLocalMsi({
   saveToArchive = false,
   targetDir = '',
   collisionMode = 'create',
-} = {}) {
+}: InstallLocalMsiOptions = {}): Promise<InstallLocalMsiResult> {
   const cleanPath = String(filePath || '').trim();
   if (!cleanPath || !fs.existsSync(cleanPath)) {
     return { success: false, error: 'Die ausgewählte .msi-Datei existiert nicht.' };
@@ -254,11 +321,11 @@ export async function installLocalMsi({
 
   if (saveToArchive && targetDir) {
     const collision = checkArchiveTargetCollision(targetDir);
-    if (!collision.valid) {
+    if (!collision.valid || !collision.targetDir) {
       return {
         ...installRes,
         archived: false,
-        archiveError: collision.error,
+        archiveError: collision.error || 'Ungültiger Archiv-Zielordner.',
       };
     }
 
@@ -290,11 +357,11 @@ export async function installLocalMsi({
         archiveItem: linkRes?.item || null,
         archiveError: linkRes?.success ? null : linkRes?.error || 'Archiv-Verknüpfung fehlgeschlagen.',
       };
-    } catch (err) {
+    } catch (err: unknown) {
       return {
         ...installRes,
         archived: false,
-        archiveError: err?.message || 'MSI-Datei konnte nicht ins Archiv kopiert werden.',
+        archiveError: getErrorMessage(err, 'MSI-Datei konnte nicht ins Archiv kopiert werden.'),
       };
     }
   }
@@ -321,7 +388,7 @@ export const msiProvider = {
     supportsArchiveDownload: true,
   },
 
-  async checkAvailability({ signal = null } = {}) {
+  async checkAvailability({ signal = null }: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
     if (process.platform !== 'win32') {
       return {
         available: false,
@@ -347,8 +414,8 @@ export const msiProvider = {
       };
     }
 
-    // Niemals `msiexec /?` aufrufen (würde GUI-Dialog öffnen) -> Dateiversion per FileVersionInfo lesen
-    let version = null;
+    // Niemals `msiexec /?` aufrufen (wuerde GUI-Dialog oeffnen) -> Dateiversion per FileVersionInfo lesen
+    let version: string | null = null;
     try {
       const verRes = await runPowerShellScript(
         `(Get-Item -LiteralPath '${escapeSingleQuotedPs(binaryPath)}').VersionInfo.ProductVersion`,
@@ -370,19 +437,22 @@ export const msiProvider = {
     };
   },
 
-  async isAvailable(opts = {}) {
-    return this.checkAvailability(opts);
+  async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+    return msiProvider.checkAvailability(opts);
   },
 
-  async installManager() {
+  async installManager(): Promise<ProviderActionResult> {
     return { success: false, error: 'Windows Installer (msiexec.exe) ist eine feste Windows-Systemkomponente.' };
   },
 
-  async uninstallManager() {
+  async uninstallManager(): Promise<ProviderActionResult> {
     return { success: false, error: 'Windows Installer (msiexec.exe) ist eine feste Windows-Systemkomponente.' };
   },
 
-  async listInstalled({ includeSystemComponents = false, signal = null } = {}) {
+  async listInstalled({
+    includeSystemComponents = false,
+    signal = null,
+  }: ProviderListInstalledOptions = {}): Promise<ProviderListInstalledResponse> {
     const psScript = `
       $ErrorActionPreference = 'SilentlyContinue'
       $paths = @(
@@ -418,16 +488,19 @@ export const msiProvider = {
     }
 
     try {
-      const parsed = res.stdout.trim() ? JSON.parse(res.stdout) : [];
+      const parsed: unknown = res.stdout.trim() ? JSON.parse(res.stdout) : [];
       const rawEntries = Array.isArray(parsed) ? parsed : [parsed];
       const packages = parseMsiRegistryEntries(rawEntries, { includeSystemComponents });
       return { success: true, packages };
-    } catch (err) {
-      return { success: false, packages: [], error: err?.message || 'MSI-Registry-Daten ungültig.' };
+    } catch (err: unknown) {
+      return { success: false, packages: [], error: getErrorMessage(err, 'MSI-Registry-Daten ungültig.') };
     }
   },
 
-  async install(msiFilePath, { silent = false, itemName = '', signal = null, useJob = true } = {}) {
+  async install(
+    msiFilePath: string,
+    { silent = false, itemName = '', signal = null, useJob = true }: ProviderInstallOptions = {}
+  ): Promise<MsiExecResult> {
     const cleanPath = String(msiFilePath || '').trim();
     const args = buildMsiInstallArgs(cleanPath, { silent: Boolean(silent) });
     if (!args || !fs.existsSync(cleanPath)) {
@@ -435,7 +508,7 @@ export const msiProvider = {
     }
 
     const displayName = itemName || path.basename(cleanPath);
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'msi-install',
@@ -467,7 +540,10 @@ export const msiProvider = {
     return res;
   },
 
-  async uninstall(productCode, { silent = false, itemName = '', signal = null, useJob = true } = {}) {
+  async uninstall(
+    productCode: string,
+    { silent = false, itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+  ): Promise<MsiExecResult> {
     const normalizedCode = normalizeMsiProductCode(productCode);
     const args = buildMsiUninstallArgs(normalizedCode, { silent: Boolean(silent) });
     if (!args) {
@@ -475,7 +551,7 @@ export const msiProvider = {
     }
 
     const displayName = itemName || normalizedCode;
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'msi-uninstall',
@@ -507,4 +583,4 @@ export const msiProvider = {
     job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
     return res;
   },
-};
+} satisfies PackageProvider;

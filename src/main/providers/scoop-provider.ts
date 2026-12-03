@@ -12,18 +12,36 @@ import {
   parseScoopInfoOutput,
   parseScoopSearchOutput,
   parseScoopStatusOutput,
+  type ScoopInfoResult,
 } from '../../shared/scoop-parser.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runCli } from './cli-runner.js';
-import { createCliAvailabilityChecker, createPowerShellBootstrapRunner } from './manager-bootstrap.js';
-import { getWingetCache } from './winget-provider.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { type CliResult, findBinaryPath, runCli } from './cli-runner.ts';
+import { createCliAvailabilityChecker, createPowerShellBootstrapRunner } from './manager-bootstrap.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListInstalledResponse,
+  ProviderListUpgradesOptions,
+  ProviderListUpgradesResponse,
+  ProviderSearchOptions,
+  ProviderShowOptions,
+  ProviderShowPackage,
+  ProviderShowResponse,
+  ProviderSourceSpec,
+  ProviderSourcesResponse,
+  ProviderUninstallOptions,
+} from './registry.ts';
+import { getWingetCache } from './winget-provider.ts';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
 const VALID_SCOOP_ID_RE = /^[A-Za-z0-9._+/-]+$/;
 
-function getScoopExtraPaths() {
-  const candidates = [];
+function getScoopExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.SCOOP) {
     candidates.push(path.join(process.env.SCOOP, 'shims', 'scoop.cmd'));
   }
@@ -31,7 +49,7 @@ function getScoopExtraPaths() {
   return candidates;
 }
 
-function parseScoopVersionOutput(stdout) {
+function parseScoopVersionOutput(stdout: string): string | null {
   const clean = String(stdout || '').trim();
   if (!clean) return null;
   for (const line of clean.split(/\r?\n/)) {
@@ -43,7 +61,10 @@ function parseScoopVersionOutput(stdout) {
   return null;
 }
 
-async function runScoop(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function runScoop(
+  args: readonly string[],
+  { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<CliResult> {
   const scoopCmd = await findBinaryPath('scoop.cmd', {
     signal,
     timeoutMs: 5000,
@@ -68,7 +89,7 @@ async function runScoop(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } 
   });
 }
 
-function normalizeScoopPackageRef(packageId, bucket = '') {
+function normalizeScoopPackageRef(packageId: string, bucket = ''): string {
   const cleanId = String(packageId || '').trim();
   if (!cleanId || !VALID_SCOOP_ID_RE.test(cleanId)) return '';
   const cleanBucket = String(bucket || '').trim();
@@ -78,7 +99,10 @@ function normalizeScoopPackageRef(packageId, bucket = '') {
   return cleanId;
 }
 
-async function fetchScoopShowFresh(packageId, { signal = null } = {}) {
+async function fetchScoopShowFresh(
+  packageId: string,
+  { signal = null }: { signal?: AbortSignal | null } = {}
+): Promise<ProviderShowPackage> {
   const cleanId = String(packageId || '').trim();
   if (!cleanId || !VALID_SCOOP_ID_RE.test(cleanId)) {
     throw new Error('Ungültige Scoop-Paket-ID angegeben.');
@@ -90,13 +114,13 @@ async function fetchScoopShowFresh(packageId, { signal = null } = {}) {
     throw new Error('Scoop ist auf diesem PC nicht verfügbar.');
   }
 
-  const parsed = parseScoopInfoOutput(res.stdout, cleanId);
+  const parsed: ScoopInfoResult = parseScoopInfoOutput(res.stdout, cleanId);
   if (res.code !== 0 || (!parsed.version && !parsed.description && !parsed.homepage)) {
     const errMsg = res.stderr || res.stdout || `Scoop-Paket "${cleanId}" konnte nicht abgerufen werden.`;
     throw new Error(errMsg.trim());
   }
 
-  return parsed;
+  return { ...parsed };
 }
 
 export const scoopProvider = {
@@ -129,8 +153,8 @@ export const scoopProvider = {
     notFoundMessage: 'Scoop ist auf diesem PC nicht installiert.',
   }),
 
-  async isAvailable(opts = {}) {
-    return this.checkAvailability(opts);
+  async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+    return scoopProvider.checkAvailability(opts);
   },
 
   installManager: createPowerShellBootstrapRunner({
@@ -146,7 +170,7 @@ export const scoopProvider = {
     label: 'Deinstalliere Scoop inkl. Scoop-Apps...',
   }),
 
-  async search(query, { limit = 25, signal = null } = {}) {
+  async search(query: string, { limit = 25, signal = null }: ProviderSearchOptions = {}) {
     const cleanQuery = String(query || '').trim();
     if (cleanQuery.length < 2) {
       return { success: false, results: [], error: 'Bitte mindestens 2 Zeichen eingeben.' };
@@ -170,7 +194,7 @@ export const scoopProvider = {
     };
   },
 
-  async listInstalled({ signal = null } = {}) {
+  async listInstalled({ signal = null }: ProviderListInstalledOptions = {}): Promise<ProviderListInstalledResponse> {
     const res = await runScoop(['export'], { signal, timeoutMs: 60000 });
     if (res.aborted) return { success: false, packages: [], canceled: true };
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
@@ -181,7 +205,10 @@ export const scoopProvider = {
     return { success: true, packages };
   },
 
-  async listUpgrades({ signal = null, refreshBuckets = false } = {}) {
+  async listUpgrades({
+    signal = null,
+    refreshBuckets = false,
+  }: ProviderListUpgradesOptions = {}): Promise<ProviderListUpgradesResponse> {
     if (refreshBuckets) {
       const upd = await runScoop(['update'], { signal, timeoutMs: 120000 });
       if (upd.aborted) return { success: false, upgrades: [], canceled: true };
@@ -201,7 +228,10 @@ export const scoopProvider = {
     return { success: true, upgrades };
   },
 
-  async show(packageId, { forceRefresh = false, signal = null } = {}) {
+  async show(
+    packageId: string,
+    { forceRefresh = false, signal = null }: ProviderShowOptions = {}
+  ): Promise<ProviderShowResponse> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) {
       return {
@@ -209,7 +239,7 @@ export const scoopProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: 'Keine Scoop-Paket-ID angegeben.',
       };
     }
@@ -226,7 +256,7 @@ export const scoopProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: res.error || `Scoop-Paket "${cleanId}" nicht gefunden.`,
       };
     }
@@ -236,15 +266,22 @@ export const scoopProvider = {
       package: res.data,
       fromCache: res.fromCache,
       isStale: res.isStale,
-      updatedAt: res.updatedAt,
-      error: res.error,
+      updatedAt: res.updatedAt ?? undefined,
+      error: res.error || undefined,
     };
   },
 
   async install(
-    packageId,
-    { upgrade = false, version = '', bucket = '', itemName = '', signal = null, useJob = true } = {}
-  ) {
+    packageId: string,
+    {
+      upgrade = false,
+      version = '',
+      bucket = '',
+      itemName = '',
+      signal = null,
+      useJob = true,
+    }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     const cleanVer = String(version || '').trim();
     const targetRef = normalizeScoopPackageRef(cleanId, bucket);
@@ -255,7 +292,7 @@ export const scoopProvider = {
     const pkgSpec = cleanVer ? `${targetRef}@${cleanVer}` : targetRef;
     const args = upgrade && !cleanVer ? ['update', cleanId.split('/').pop() || cleanId] : ['install', pkgSpec];
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: upgrade ? 'scoop-upgrade' : 'scoop-install',
@@ -295,18 +332,21 @@ export const scoopProvider = {
     return { success: false, exitCode: res.code, error: errMsg };
   },
 
-  async upgrade(packageId, opts = {}) {
-    return this.install(packageId, { ...opts, upgrade: true });
+  async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
+    return scoopProvider.install(packageId, { ...opts, upgrade: true });
   },
 
-  async uninstall(packageId, { itemName = '', signal = null, useJob = true } = {}) {
+  async uninstall(
+    packageId: string,
+    { itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId || !VALID_SCOOP_ID_RE.test(cleanId)) {
       return { success: false, error: 'Ungültige Scoop-Paket-ID angegeben.' };
     }
     const pkgName = cleanId.split('/').pop() || cleanId;
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'scoop-uninstall',
@@ -334,14 +374,14 @@ export const scoopProvider = {
     return { success: false, exitCode: res.code, error: errMsg };
   },
 
-  async listSources({ signal = null } = {}) {
+  async listSources({ signal = null }: { signal?: AbortSignal | null } = {}): Promise<ProviderSourcesResponse> {
     const res = await runScoop(['bucket', 'list'], { signal, timeoutMs: 30000 });
     if (res.aborted) return { success: false, canceled: true, sources: [] };
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
       return {
         success: false,
         sources: [],
-        templates: PROVIDER_SOURCE_TEMPLATES.scoop,
+        templates: (PROVIDER_SOURCE_TEMPLATES.scoop || []).map((t) => ({ ...t })),
         requiresAdmin: false,
         mode: 'cli',
         error: res.error || res.stderr || 'Scoop-Buckets konnten nicht abgerufen werden.',
@@ -357,12 +397,15 @@ export const scoopProvider = {
       mode: 'cli',
       requiresAdmin: false,
       sources,
-      templates: PROVIDER_SOURCE_TEMPLATES.scoop,
+      templates: (PROVIDER_SOURCE_TEMPLATES.scoop || []).map((t) => ({ ...t })),
       hint: 'Bekannte Scoop-Buckets wie "extras" oder "versions" koennen ohne URL per Klick hinzugefuegt werden.',
     };
   },
 
-  async addSource({ name = '', url = '' } = {}, { signal = null } = {}) {
+  async addSource(
+    { name = '', url = '' }: ProviderSourceSpec = {},
+    { signal = null }: { signal?: AbortSignal | null } = {}
+  ): Promise<ProviderActionResult> {
     const cleanName = String(name || '').trim();
     const cleanUrl = String(url || '').trim();
     if (!isValidSourceName(cleanName)) {
@@ -390,7 +433,10 @@ export const scoopProvider = {
     };
   },
 
-  async removeSource(name, { signal = null } = {}) {
+  async removeSource(
+    name: string,
+    { signal = null }: { signal?: AbortSignal | null } = {}
+  ): Promise<ProviderActionResult> {
     const cleanName = String(name || '').trim();
     if (!isValidSourceName(cleanName)) {
       return { success: false, error: 'Ungueltiger Bucket-Name.' };
@@ -409,4 +455,4 @@ export const scoopProvider = {
       ).trim(),
     };
   },
-};
+} satisfies PackageProvider;

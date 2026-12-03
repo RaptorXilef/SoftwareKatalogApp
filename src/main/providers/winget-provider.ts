@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import { classifyInstallerExitCode } from '../../shared/installer-logic.ts';
-import { createProviderCache } from '../../shared/provider-cache.ts';
+import { createProviderCache, type ProviderCache } from '../../shared/provider-cache.ts';
 import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
 import {
   isValidSourceName,
@@ -20,18 +20,38 @@ import {
   parseWingetShowOutput,
   parseWingetUpgradeOutput,
   parseWingetVersionsOutput,
+  type WingetShowResult,
 } from '../../shared/winget-parser.ts';
 import { isAdminSessionActive } from '../elevated-helper.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runCli, runElevatedPowerShell } from './cli-runner.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { type CliResult, findBinaryPath, runCli, runElevatedPowerShell } from './cli-runner.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListInstalledResponse,
+  ProviderListUpgradesOptions,
+  ProviderListUpgradesResponse,
+  ProviderListVersionsOptions,
+  ProviderListVersionsResponse,
+  ProviderSearchOptions,
+  ProviderShowOptions,
+  ProviderShowPackage,
+  ProviderShowResponse,
+  ProviderSourceSpec,
+  ProviderSourcesResponse,
+  ProviderUninstallOptions,
+} from './registry.ts';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
 const VERSIONS_CACHE_TTL_MS = 15 * 60 * 1000;
 
-let cacheInstance = null;
+let cacheInstance: ProviderCache | null = null;
 
-export function getWingetCache() {
+export function getWingetCache(): ProviderCache {
   if (!cacheInstance) {
     cacheInstance = createProviderCache({
       filePath: path.join(app.getPath('userData'), 'provider-cache.json'),
@@ -40,15 +60,33 @@ export function getWingetCache() {
   return cacheInstance;
 }
 
-function escapeSingleQuotedPs(value) {
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function escapeSingleQuotedPs(value: string): string {
   return String(value || '').replace(/'/g, "''");
 }
 
-function runWinget(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS, preferElevated = false } = {}) {
+function runWinget(
+  args: readonly string[],
+  {
+    signal = null,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    preferElevated = false,
+  }: { signal?: AbortSignal | null; timeoutMs?: number; preferElevated?: boolean } = {}
+): Promise<CliResult> {
   return runCli('winget', args, { signal, timeoutMs, windowsHide: true, preferElevated });
 }
 
-async function runWingetWithUacFallback(args, { signal = null } = {}) {
+async function runWingetWithUacFallback(
+  args: readonly string[],
+  { signal = null }: { signal?: AbortSignal | null } = {}
+): Promise<ProviderActionResult> {
   if (isAdminSessionActive()) {
     const elevRes = await runWinget(args, { signal, timeoutMs: 2 * 60 * 1000, preferElevated: true });
     if (signal?.aborted || elevRes.aborted) {
@@ -97,7 +135,16 @@ async function runWingetWithUacFallback(args, { signal = null } = {}) {
   return { success: false, error: errMsg };
 }
 
-async function fetchShowFresh(packageId, { preferGerman = true, version = '', signal = null } = {}) {
+type WingetShowPackage = WingetShowResult & ProviderShowPackage & { locale: string };
+
+async function fetchShowFresh(
+  packageId: string,
+  {
+    preferGerman = true,
+    version = '',
+    signal = null,
+  }: { preferGerman?: boolean; version?: string; signal?: AbortSignal | null } = {}
+): Promise<WingetShowPackage> {
   const cleanId = String(packageId || '').trim();
   if (!cleanId) {
     throw new Error('Keine Winget-Paket-ID angegeben.');
@@ -109,7 +156,7 @@ async function fetchShowFresh(packageId, { preferGerman = true, version = '', si
     baseArgs.push('--version', cleanVersion);
   }
   baseArgs.push('--source', 'winget', '--accept-source-agreements');
-  let deParsed = null;
+  let deParsed: WingetShowResult | null = null;
 
   if (preferGerman) {
     const deRes = await runWinget([...baseArgs, '--locale', 'de-DE'], { signal });
@@ -125,7 +172,7 @@ async function fetchShowFresh(packageId, { preferGerman = true, version = '', si
   const fallbackRes = await runWinget(baseArgs, { signal });
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
-  let defaultParsed = null;
+  let defaultParsed: WingetShowResult | null = null;
   if (fallbackRes.code === 0 && fallbackRes.stdout) {
     defaultParsed = parseWingetShowOutput(fallbackRes.stdout, cleanId);
   }
@@ -163,7 +210,7 @@ export const wingetProvider = {
     manageSources: true,
   },
 
-  async checkAvailability({ signal = null } = {}) {
+  async checkAvailability({ signal = null }: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
     const binaryPath = await findBinaryPath('winget', { signal, timeoutMs: 5000 });
     const res = await runWinget(['--version'], { signal, timeoutMs: 8000 });
     if (res.notFound || res.code !== 0) {
@@ -182,23 +229,19 @@ export const wingetProvider = {
     };
   },
 
-  async isAvailable(opts = {}) {
-    return this.checkAvailability(opts);
+  async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+    return wingetProvider.checkAvailability(opts);
   },
 
-  async installManager() {
+  async installManager(): Promise<ProviderActionResult> {
     return { success: false, error: 'Winget wird über den Microsoft Store (App-Installer) verwaltet.' };
   },
 
-  async uninstallManager() {
+  async uninstallManager(): Promise<ProviderActionResult> {
     return { success: false, error: 'Winget wird über den Microsoft Store (App-Installer) verwaltet.' };
   },
 
-  /**
-   * @param {string} query
-   * @param {{ limit?: number, signal?: AbortSignal | null }} [options]
-   */
-  async search(query, { limit = 25, signal = null } = {}) {
+  async search(query: string, { limit = 25, signal = null }: ProviderSearchOptions = {}) {
     if (!query || query.trim().length < 2) {
       return { success: false, results: [], error: 'Bitte mindestens 2 Zeichen eingeben.' };
     }
@@ -220,10 +263,10 @@ export const wingetProvider = {
     };
   },
 
-  /**
-   * @param {{ signal?: AbortSignal | null, online?: boolean }} [options]
-   */
-  async listInstalled({ signal = null, online = true } = {}) {
+  async listInstalled({
+    signal = null,
+    online = true,
+  }: ProviderListInstalledOptions = {}): Promise<ProviderListInstalledResponse> {
     const tempFile = path.join(
       app.getPath('temp'),
       `sk_winget_export_${Date.now()}_${Math.random().toString(36).slice(2)}.json`
@@ -285,18 +328,18 @@ export const wingetProvider = {
         };
       }
       return { success: true, packages };
-    } catch (e) {
-      return { success: false, packages: [], error: e.message };
+    } catch (e: unknown) {
+      return { success: false, packages: [], error: getErrorMessage(e, 'winget export fehlgeschlagen.') };
     } finally {
       try {
         if (fs.existsSync(tempFile)) await fs.promises.unlink(tempFile);
       } catch {
-        // Temp-Datei konnte nicht sofort gelöscht werden
+        // Temp-Datei konnte nicht sofort geloescht werden
       }
     }
   },
 
-  async listUpgrades({ signal = null } = {}) {
+  async listUpgrades({ signal = null }: ProviderListUpgradesOptions = {}): Promise<ProviderListUpgradesResponse> {
     const { code, stdout, stderr } = await runWinget(['upgrade', '--accept-source-agreements'], {
       signal,
       timeoutMs: 60000,
@@ -311,7 +354,10 @@ export const wingetProvider = {
     return { success: true, upgrades };
   },
 
-  async show(packageId, { preferGerman = true, version = '', forceRefresh = false, signal = null } = {}) {
+  async show(
+    packageId: string,
+    { preferGerman = true, version = '', forceRefresh = false, signal = null }: ProviderShowOptions = {}
+  ): Promise<ProviderShowResponse> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) {
       return {
@@ -319,7 +365,7 @@ export const wingetProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: 'Keine Paket-ID angegeben.',
       };
     }
@@ -329,7 +375,7 @@ export const wingetProvider = {
       ? `winget:show:${cleanId.toLowerCase()}@${cleanVer.toLowerCase()}`
       : `winget:show:${cleanId.toLowerCase()}`;
     const cache = getWingetCache();
-    const res = await cache.getOrFetch(
+    const res = await cache.getOrFetch<WingetShowPackage>(
       cacheKey,
       () => fetchShowFresh(cleanId, { preferGerman, version: cleanVer, signal }),
       {
@@ -343,7 +389,7 @@ export const wingetProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: res.error || `Winget-Paket "${cleanId}" nicht gefunden.`,
       };
     }
@@ -353,12 +399,15 @@ export const wingetProvider = {
       package: res.data,
       fromCache: res.fromCache,
       isStale: res.isStale,
-      updatedAt: res.updatedAt,
-      error: res.error,
+      updatedAt: res.updatedAt ?? undefined,
+      error: res.error || undefined,
     };
   },
 
-  async listVersions(packageId, { forceRefresh = false, signal = null } = {}) {
+  async listVersions(
+    packageId: string,
+    { forceRefresh = false, signal = null }: ProviderListVersionsOptions = {}
+  ): Promise<ProviderListVersionsResponse> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) {
       return { success: false, versions: [], error: 'Keine Winget-Paket-ID angegeben.' };
@@ -367,7 +416,7 @@ export const wingetProvider = {
     const cacheKey = `winget:versions:${cleanId.toLowerCase()}`;
     const cache = getWingetCache();
     if (!forceRefresh) {
-      const cached = cache.get(cacheKey);
+      const cached = cache.get<string[]>(cacheKey);
       if (
         cached?.data &&
         Array.isArray(cached.data) &&
@@ -385,7 +434,7 @@ export const wingetProvider = {
       return { success: false, versions: [], canceled: true };
     }
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
-      const fallback = cache.get(cacheKey);
+      const fallback = cache.get<string[]>(cacheKey);
       if (fallback?.data && Array.isArray(fallback.data)) {
         return { success: true, versions: fallback.data, fromCache: true, isStale: true };
       }
@@ -404,9 +453,17 @@ export const wingetProvider = {
   },
 
   async install(
-    packageId,
-    { silent = false, version = '', upgrade = false, scope = '', itemName = '', signal = null, useJob = true } = {}
-  ) {
+    packageId: string,
+    {
+      silent = false,
+      version = '',
+      upgrade = false,
+      scope = '',
+      itemName = '',
+      signal = null,
+      useJob = true,
+    }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) return { success: false, error: 'Keine Winget-Paket-ID angegeben.' };
     const cleanVer = String(version || '').trim();
@@ -427,7 +484,7 @@ export const wingetProvider = {
     if (cleanVer) args.push('--version', cleanVer);
     if (scope === 'user' || scope === 'machine') args.push('--scope', scope);
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: upgrade ? 'winget-upgrade' : 'winget-install',
@@ -477,11 +534,14 @@ export const wingetProvider = {
     return { success: false, exitCode: code, error: errMsg };
   },
 
-  async upgrade(packageId, opts = {}) {
-    return this.install(packageId, { ...opts, upgrade: true });
+  async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
+    return wingetProvider.install(packageId, { ...opts, upgrade: true });
   },
 
-  async uninstall(packageId, { silent = false, itemName = '', signal = null, useJob = true } = {}) {
+  async uninstall(
+    packageId: string,
+    { silent = false, itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) return { success: false, error: 'Keine Winget-Paket-ID angegeben.' };
 
@@ -495,7 +555,7 @@ export const wingetProvider = {
       silent === true ? '--silent' : '--interactive',
     ];
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'winget-uninstall',
@@ -531,14 +591,14 @@ export const wingetProvider = {
     return { success: false, exitCode: code, error: errMsg };
   },
 
-  async listSources({ signal = null } = {}) {
+  async listSources({ signal = null }: { signal?: AbortSignal | null } = {}): Promise<ProviderSourcesResponse> {
     const res = await runWinget(['source', 'list'], { signal, timeoutMs: 30000 });
     if (res.aborted) return { success: false, canceled: true, sources: [] };
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
       return {
         success: false,
         sources: [],
-        templates: PROVIDER_SOURCE_TEMPLATES.winget,
+        templates: (PROVIDER_SOURCE_TEMPLATES.winget || []).map((t) => ({ ...t })),
         requiresAdmin: true,
         mode: 'cli',
         error: res.error || res.stderr || 'Winget-Quellen konnten nicht abgerufen werden.',
@@ -554,12 +614,15 @@ export const wingetProvider = {
       mode: 'cli',
       requiresAdmin: true,
       sources,
-      templates: PROVIDER_SOURCE_TEMPLATES.winget,
+      templates: (PROVIDER_SOURCE_TEMPLATES.winget || []).map((t) => ({ ...t })),
       hint: 'Das Hinzufuegen oder Entfernen von Winget-Quellen erfordert unter Windows ggf. Administratorrechte (UAC).',
     };
   },
 
-  async addSource({ name = '', url = '', type = '' } = {}, { signal = null } = {}) {
+  async addSource(
+    { name = '', url = '', type = '' }: ProviderSourceSpec = {},
+    { signal = null }: { signal?: AbortSignal | null } = {}
+  ): Promise<ProviderActionResult> {
     const cleanName = String(name || '').trim();
     const cleanUrl = String(url || '').trim();
     const cleanType = String(type || '').trim();
@@ -581,11 +644,14 @@ export const wingetProvider = {
     return runWingetWithUacFallback(args, { signal });
   },
 
-  async removeSource(name, { signal = null } = {}) {
+  async removeSource(
+    name: string,
+    { signal = null }: { signal?: AbortSignal | null } = {}
+  ): Promise<ProviderActionResult> {
     const cleanName = String(name || '').trim();
     if (!isValidSourceName(cleanName)) {
       return { success: false, error: 'Ungueltiger Quellenname.' };
     }
     return runWingetWithUacFallback(['source', 'remove', '--name', cleanName], { signal });
   },
-};
+} satisfies PackageProvider;

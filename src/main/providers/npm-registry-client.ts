@@ -1,29 +1,51 @@
-import { isValidNpmPackageName, parseNpmSearchJson, parseNpmShowJson } from '../../shared/npm-parser.ts';
+import {
+  isValidNpmPackageName,
+  type NpmShowResult,
+  parseNpmSearchJson,
+  parseNpmShowJson,
+} from '../../shared/npm-parser.ts';
 import { normalizeSourceUrl } from '../../shared/provider-sources-parser.ts';
 import { compareVersions } from '../../shared/version.ts';
-import { getWingetCache } from './winget-provider.js';
+import type {
+  ProviderInstalledPackage,
+  ProviderListVersionsResponse,
+  ProviderSearchItem,
+  ProviderShowPackage,
+  ProviderShowResponse,
+  ProviderUpgradeEntry,
+} from './registry.ts';
+import { getWingetCache } from './winget-provider.ts';
 
 const REGISTRY_BASE_URL = 'https://registry.npmjs.org';
 const DEFAULT_FETCH_TIMEOUT_MS = 15000;
 
-function resolveRegistryBaseUrl(registryUrl) {
-  const clean = normalizeSourceUrl(registryUrl);
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function resolveRegistryBaseUrl(registryUrl?: string): string {
+  const clean = normalizeSourceUrl(registryUrl || '');
   return clean || REGISTRY_BASE_URL;
 }
 
 /**
- * Lädt JSON mit AbortSignal-Unterstützung und festem Timeout.
- * @param {string} url
- * @param {{ signal?: AbortSignal | null, timeoutMs?: number }} [options]
+ * Laedt JSON mit AbortSignal-Unterstuetzung und festem Timeout.
  */
-export async function fetchRegistryJson(url, { signal = null, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
+export async function fetchRegistryJson(
+  url: string,
+  { signal = null, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<unknown> {
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
 
   const controller = new AbortController();
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  const onExternalAbort = () => controller.abort();
+  const onExternalAbort = (): void => controller.abort();
   if (signal) {
     signal.addEventListener('abort', onExternalAbort, { once: true });
   }
@@ -48,13 +70,16 @@ export async function fetchRegistryJson(url, { signal = null, timeoutMs = DEFAUL
 
 /**
  * Durchsucht die npm-Registry (`/-/v1/search`).
- * @param {string} query
- * @param {{ limit?: number, signal?: AbortSignal | null, packageManager?: string, registryUrl?: string }} [options]
  */
 export async function searchNpmRegistry(
-  query,
-  { limit = 25, signal = null, packageManager = 'npm', registryUrl = '' } = {}
-) {
+  query: string,
+  {
+    limit = 25,
+    signal = null,
+    packageManager = 'npm',
+    registryUrl = '',
+  }: { limit?: number; signal?: AbortSignal | null; packageManager?: string; registryUrl?: string } = {}
+): Promise<{ success: boolean; results: ProviderSearchItem[]; hint?: string; error?: string }> {
   const cleanQuery = String(query || '').trim();
   if (cleanQuery.length < 2) {
     return { success: false, results: [], error: 'Bitte mindestens 2 Zeichen eingeben.' };
@@ -75,11 +100,16 @@ export async function searchNpmRegistry(
 
 /**
  * Ruft aktuelle Paketmetadaten direkt von `registry.npmjs.org` (oder Custom-Registry) ab.
- * Für Scoped-Pakete (`@scope/pkg`) wird das volle Packument geladen, da `/latest` dort oft HTTP 405 liefert.
- * @param {string} packageId
- * @param {{ signal?: AbortSignal | null, packageManager?: string, registryUrl?: string }} [options]
+ * Fuer Scoped-Pakete (`@scope/pkg`) wird das volle Packument geladen, da `/latest` dort oft HTTP 405 liefert.
  */
-async function fetchNpmPackageLatest(packageId, { signal = null, packageManager = 'npm', registryUrl = '' } = {}) {
+async function fetchNpmPackageLatest(
+  packageId: string,
+  {
+    signal = null,
+    packageManager = 'npm',
+    registryUrl = '',
+  }: { signal?: AbortSignal | null; packageManager?: string; registryUrl?: string } = {}
+): Promise<NpmShowResult> {
   const cleanId = String(packageId || '').trim();
   if (!isValidNpmPackageName(cleanId)) {
     throw new Error(`Ungültiger Paketname: "${cleanId}".`);
@@ -99,13 +129,15 @@ async function fetchNpmPackageLatest(packageId, { signal = null, packageManager 
 
 /**
  * Laedt verfuegbare Versionen eines Pakets aus der npm-Registry (absteigend sortiert).
- * @param {string} packageId
- * @param {{ registryUrl?: string, forceRefresh?: boolean, signal?: AbortSignal | null }} [options]
  */
 export async function listNpmRegistryVersions(
-  packageId,
-  { registryUrl = '', forceRefresh = false, signal = null } = {}
-) {
+  packageId: string,
+  {
+    registryUrl = '',
+    forceRefresh = false,
+    signal = null,
+  }: { registryUrl?: string; forceRefresh?: boolean; signal?: AbortSignal | null } = {}
+): Promise<ProviderListVersionsResponse> {
   const cleanId = String(packageId || '').trim();
   if (!isValidNpmPackageName(cleanId)) {
     return { success: false, versions: [], error: `Ungültiger Paketname: "${cleanId}".` };
@@ -115,7 +147,7 @@ export async function listNpmRegistryVersions(
   const cacheKey = `npm-registry:versions:${base.toLowerCase()}:${cleanId.toLowerCase()}`;
   const cache = getWingetCache();
   if (!forceRefresh) {
-    const cached = cache.get(cacheKey);
+    const cached = cache.get<string[]>(cacheKey);
     if (cached?.data && Array.isArray(cached.data) && Date.now() - Number(cached.updatedAt || 0) < 15 * 60 * 1000) {
       return { success: true, versions: cached.data, fromCache: true };
     }
@@ -124,9 +156,16 @@ export async function listNpmRegistryVersions(
   try {
     const encoded = encodeURIComponent(cleanId);
     const payload = await fetchRegistryJson(`${base}/${encoded}`, { signal });
-    const rawVersions = payload?.versions && typeof payload.versions === 'object' ? Object.keys(payload.versions) : [];
-    const stable = [];
-    const pre = [];
+    const rawVersions =
+      payload &&
+      typeof payload === 'object' &&
+      'versions' in payload &&
+      payload.versions &&
+      typeof payload.versions === 'object'
+        ? Object.keys(payload.versions as Record<string, unknown>)
+        : [];
+    const stable: string[] = [];
+    const pre: string[] = [];
     for (const v of rawVersions) {
       if (v.includes('-')) pre.push(v);
       else stable.push(v);
@@ -136,20 +175,23 @@ export async function listNpmRegistryVersions(
     const versions = [...stable, ...pre];
     if (versions.length > 0) cache.set(cacheKey, versions);
     return { success: true, versions, fromCache: false };
-  } catch (err) {
-    return { success: false, versions: [], error: err?.message || 'Versionen konnten nicht abgerufen werden.' };
+  } catch (err: unknown) {
+    return { success: false, versions: [], error: getErrorMessage(err, 'Versionen konnten nicht abgerufen werden.') };
   }
 }
 
 /**
- * Liefert Paketdetails über den 7-Tage-Offline-Cache (`userData/provider-cache.json`).
- * @param {string} packageId
- * @param {{ packageManager?: string, forceRefresh?: boolean, signal?: AbortSignal | null, registryUrl?: string }} [options]
+ * Liefert Paketdetails ueber den 7-Tage-Offline-Cache (`userData/provider-cache.json`).
  */
 export async function showNpmRegistryPackage(
-  packageId,
-  { packageManager = 'npm', forceRefresh = false, signal = null, registryUrl = '' } = {}
-) {
+  packageId: string,
+  {
+    packageManager = 'npm',
+    forceRefresh = false,
+    signal = null,
+    registryUrl = '',
+  }: { packageManager?: string; forceRefresh?: boolean; signal?: AbortSignal | null; registryUrl?: string } = {}
+): Promise<ProviderShowResponse> {
   const cleanId = String(packageId || '').trim();
   if (!cleanId) {
     return {
@@ -157,7 +199,7 @@ export async function showNpmRegistryPackage(
       package: null,
       fromCache: false,
       isStale: false,
-      updatedAt: null,
+      updatedAt: undefined,
       error: 'Keine Paket-ID angegeben.',
     };
   }
@@ -168,7 +210,7 @@ export async function showNpmRegistryPackage(
       ? `npm-registry:show:${cleanId.toLowerCase()}`
       : `npm-registry:show:${base.toLowerCase()}:${cleanId.toLowerCase()}`;
   const cache = getWingetCache();
-  const res = await cache.getOrFetch(
+  const res = await cache.getOrFetch<NpmShowResult>(
     cacheKey,
     () => fetchNpmPackageLatest(cleanId, { signal, packageManager: 'npm', registryUrl: base }),
     { forceRefresh }
@@ -180,36 +222,40 @@ export async function showNpmRegistryPackage(
       package: null,
       fromCache: false,
       isStale: false,
-      updatedAt: null,
+      updatedAt: undefined,
       error: res.error || `Paket "${cleanId}" nicht gefunden.`,
     };
   }
 
+  const pkg: ProviderShowPackage = { ...res.data, packageManager };
   return {
     success: true,
-    package: { ...res.data, packageManager },
+    package: pkg,
     fromCache: res.fromCache,
     isStale: res.isStale,
-    updatedAt: res.updatedAt,
-    error: res.error,
+    updatedAt: res.updatedAt ?? undefined,
+    error: res.error || undefined,
   };
 }
 
 /**
- * Prüft installierte globale Pakete parallel (mit begrenzter Nebenläufigkeit) gegen die npm-Registry.
- * @param {Array<{ packageId?: string, id?: string, name?: string, version?: string }>} installedPackages
- * @param {{ packageManager?: string, signal?: AbortSignal | null, concurrency?: number, registryUrl?: string }} [options]
+ * Prueft installierte globale Pakete parallel (mit begrenzter Nebenlaeufigkeit) gegen die npm-Registry.
  */
 export async function checkNpmRegistryUpdates(
-  installedPackages = [],
-  { packageManager = 'bun', signal = null, concurrency = 6, registryUrl = '' } = {}
-) {
+  installedPackages: ReadonlyArray<ProviderInstalledPackage> = [],
+  {
+    packageManager = 'bun',
+    signal = null,
+    concurrency = 6,
+    registryUrl = '',
+  }: { packageManager?: string; signal?: AbortSignal | null; concurrency?: number; registryUrl?: string } = {}
+): Promise<ProviderUpgradeEntry[]> {
   const list = Array.isArray(installedPackages) ? installedPackages.filter((p) => p?.packageId || p?.name) : [];
   if (list.length === 0) return [];
 
   const base = resolveRegistryBaseUrl(registryUrl);
-  const upgrades = [];
-  const executing = new Set();
+  const upgrades: ProviderUpgradeEntry[] = [];
+  const executing = new Set<Promise<void>>();
 
   for (const pkg of list) {
     if (signal?.aborted) break;
@@ -217,7 +263,7 @@ export async function checkNpmRegistryUpdates(
     const installedVer = String(pkg.version || '').trim();
     if (!pkgId || !isValidNpmPackageName(pkgId)) continue;
 
-    const task = (async () => {
+    const task = (async (): Promise<void> => {
       try {
         const latest = await fetchNpmPackageLatest(pkgId, { signal, packageManager, registryUrl: base });
         if (!latest?.version) return;

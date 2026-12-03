@@ -7,21 +7,62 @@ import {
   parseNvmListAvailableOutput,
   parseNvmListOutput,
 } from '../../shared/nvm-parser.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runCli, runElevatedPowerShell } from './cli-runner.js';
-import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { type CliResult, findBinaryPath, runCli, runElevatedPowerShell } from './cli-runner.ts';
+import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListUpgradesOptions,
+  ProviderListUpgradesResponse,
+  ProviderSearchOptions,
+  ProviderShowOptions,
+  ProviderShowResponse,
+  ProviderUninstallOptions,
+} from './registry.ts';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 20 * 60 * 1000;
 const NODE_DIST_INDEX_URL = 'https://nodejs.org/dist/index.json';
 const NODE_DIST_CACHE_TTL_MS = 5 * 60 * 1000;
 
-let nodeDistCache = {
+type NvmDistEntry = ReturnType<typeof parseNodeDistIndexJson>[number];
+type NvmAvailableEntry = ReturnType<typeof parseNvmListAvailableOutput>[number];
+type NvmUpgradeCandidate = NvmAvailableEntry | NvmDistEntry;
+type NvmInstalledVersion = ReturnType<typeof parseNvmListOutput>[number];
+
+interface NodeDistCache {
+  fetchedAt: number;
+  entries: NvmDistEntry[];
+}
+
+let nodeDistCache: NodeDistCache = {
   fetchedAt: 0,
   entries: [],
 };
 
-async function fetchNodeDistIndex({ signal = null, timeoutMs = 12000 } = {}) {
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'name' in err && err.name === 'AbortError');
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+async function fetchNodeDistIndex({
+  signal = null,
+  timeoutMs = 12000,
+}: {
+  signal?: AbortSignal | null;
+  timeoutMs?: number;
+} = {}): Promise<NvmDistEntry[]> {
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
@@ -33,7 +74,7 @@ async function fetchNodeDistIndex({ signal = null, timeoutMs = 12000 } = {}) {
 
   const controller = new AbortController();
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  const onExternalAbort = () => controller.abort();
+  const onExternalAbort = (): void => controller.abort();
   if (signal) {
     signal.addEventListener('abort', onExternalAbort, { once: true });
   }
@@ -49,7 +90,7 @@ async function fetchNodeDistIndex({ signal = null, timeoutMs = 12000 } = {}) {
     if (!res.ok) {
       throw new Error(`Node.js Release-Index HTTP-Fehler ${res.status}`);
     }
-    const json = await res.json();
+    const json: unknown = await res.json();
     const parsed = parseNodeDistIndexJson(json);
     if (parsed.length > 0) {
       nodeDistCache = {
@@ -64,7 +105,7 @@ async function fetchNodeDistIndex({ signal = null, timeoutMs = 12000 } = {}) {
   }
 }
 
-function getNvmExtraPaths() {
+function getNvmExtraPaths(): string[] {
   return [
     process.env.NVM_HOME ? path.join(process.env.NVM_HOME, 'nvm.exe') : '',
     process.env.APPDATA ? path.join(process.env.APPDATA, 'nvm', 'nvm.exe') : '',
@@ -73,11 +114,11 @@ function getNvmExtraPaths() {
   ].filter(Boolean);
 }
 
-function escapeSingleQuotedPs(value) {
+function escapeSingleQuotedPs(value: string): string {
   return String(value || '').replace(/'/g, "''");
 }
 
-async function resolveNvmExe(signal = null) {
+async function resolveNvmExe(signal: AbortSignal | null = null): Promise<string> {
   return (
     (await findBinaryPath('nvm.exe', {
       signal,
@@ -87,24 +128,28 @@ async function resolveNvmExe(signal = null) {
   );
 }
 
-async function runNvm(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function runNvm(
+  args: readonly string[],
+  { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<CliResult> {
   const nvmExe = await resolveNvmExe(signal);
   return runCli(nvmExe, args, { signal, timeoutMs, windowsHide: true });
 }
 
 /**
- * Setzt eine installierte Node.js-Version über `nvm use <version>` aktiv.
- * Fällt automatisch auf UAC-Elevation zurück, falls das Symlink-Erstellen Adminrechte benötigt.
- * @param {string} version
- * @param {{ signal?: AbortSignal | null, useJob?: boolean }} [options]
+ * Setzt eine installierte Node.js-Version ueber `nvm use <version>` aktiv.
+ * Faellt automatisch auf UAC-Elevation zurueck, falls das Symlink-Erstellen Adminrechte benoetigt.
  */
-export async function useNvmVersion(version, { signal = null, useJob = true } = {}) {
+export async function useNvmVersion(
+  version: string,
+  { signal = null, useJob = true }: { signal?: AbortSignal | null; useJob?: boolean } = {}
+): Promise<ProviderActionResult> {
   const cleanVer = normalizeNodeVersion(version);
   if (!isValidNvmVersion(cleanVer)) {
     return { success: false, error: 'Ungültige Node.js-Versionsnummer angegeben.' };
   }
 
-  let job = null;
+  let job: JobHandle | null = null;
   if (useJob) {
     job = createJob({
       type: 'nvm-use',
@@ -170,6 +215,11 @@ export async function useNvmVersion(version, { signal = null, useJob = true } = 
   return { success: false, exitCode: res.code, error: errMsg };
 }
 
+interface NvmListUpgradesOptions extends ProviderListUpgradesOptions {
+  includeLatestLts?: boolean;
+  includeLatestCurrent?: boolean;
+}
+
 export const nvmProvider = {
   id: 'nvm',
   name: 'NVM',
@@ -198,8 +248,8 @@ export const nvmProvider = {
     notFoundMessage: 'NVM for Windows ist auf diesem PC nicht installiert.',
   }),
 
-  async isAvailable(opts = {}) {
-    return this.checkAvailability(opts);
+  async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+    return nvmProvider.checkAvailability(opts);
   },
 
   installManager: createWingetBootstrapRunner({
@@ -216,7 +266,7 @@ export const nvmProvider = {
 
   useVersion: useNvmVersion,
 
-  async search(query = '', { limit = 30, signal = null } = {}) {
+  async search(query = '', { limit = 30, signal = null }: ProviderSearchOptions = {}) {
     const res = await runNvm(['list', 'available'], { signal, timeoutMs: 45000 });
     if (res.aborted) return { success: false, results: [], canceled: true };
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
@@ -235,7 +285,12 @@ export const nvmProvider = {
     };
   },
 
-  async listInstalled({ signal = null } = {}) {
+  async listInstalled({ signal = null }: ProviderListInstalledOptions = {}): Promise<{
+    success: boolean;
+    packages: NvmInstalledVersion[];
+    canceled?: boolean;
+    error?: string;
+  }> {
     const res = await runNvm(['list'], { signal, timeoutMs: 30000 });
     if (res.aborted) return { success: false, packages: [], canceled: true };
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
@@ -250,8 +305,12 @@ export const nvmProvider = {
     return { success: true, packages };
   },
 
-  async listUpgrades({ signal = null, includeLatestLts = true, includeLatestCurrent = false } = {}) {
-    const installed = await this.listInstalled({ signal });
+  async listUpgrades({
+    signal = null,
+    includeLatestLts = true,
+    includeLatestCurrent = false,
+  }: NvmListUpgradesOptions = {}): Promise<ProviderListUpgradesResponse> {
+    const installed = await nvmProvider.listInstalled({ signal });
     if (installed.canceled) return { success: false, upgrades: [], canceled: true };
     if (!installed.success) return { success: false, upgrades: [], error: installed.error };
     if (!installed.packages || installed.packages.length === 0) {
@@ -264,8 +323,8 @@ export const nvmProvider = {
         .filter(Number.isFinite)
     );
 
-    let cliAvailable = [];
-    let cliError = null;
+    let cliAvailable: NvmAvailableEntry[] = [];
+    let cliError: string | null = null;
     try {
       const availRes = await runNvm(['list', 'available'], { signal, timeoutMs: 25000 });
       if (availRes.aborted || signal?.aborted) {
@@ -276,8 +335,8 @@ export const nvmProvider = {
       } else {
         cliError = availRes.error || availRes.stderr || null;
       }
-    } catch (err) {
-      cliError = err?.message || null;
+    } catch (err: unknown) {
+      cliError = getErrorMessage(err, '') || null;
     }
 
     const cliMajors = new Set(
@@ -287,25 +346,25 @@ export const nvmProvider = {
     );
     const missingAnyInstalledMajor = [...installedMajors].some((major) => !cliMajors.has(major));
 
-    let distEntries = [];
+    let distEntries: NvmDistEntry[] = [];
     if (cliAvailable.length === 0 || missingAnyInstalledMajor) {
       try {
         distEntries = await fetchNodeDistIndex({ signal, timeoutMs: 12000 });
-      } catch (err) {
-        if (signal?.aborted || err?.name === 'AbortError') {
+      } catch (err: unknown) {
+        if (signal?.aborted || isAbortError(err)) {
           return { success: false, upgrades: [], canceled: true };
         }
         if (cliAvailable.length === 0) {
           return {
             success: false,
             upgrades: [],
-            error: err?.message || cliError || 'Verfuegbare Node.js-Versionen konnten nicht abgerufen werden.',
+            error: getErrorMessage(err, cliError || 'Verfuegbare Node.js-Versionen konnten nicht abgerufen werden.'),
           };
         }
       }
     }
 
-    const mergedByVersion = new Map();
+    const mergedByVersion = new Map<string, NvmUpgradeCandidate>();
     for (const entry of cliAvailable) {
       mergedByVersion.set(entry.version, entry);
     }
@@ -322,7 +381,7 @@ export const nvmProvider = {
     return { success: true, upgrades };
   },
 
-  async show(packageId, { signal = null } = {}) {
+  async show(packageId: string, { signal = null }: ProviderShowOptions = {}): Promise<ProviderShowResponse> {
     const cleanVer = normalizeNodeVersion(packageId);
     if (!isValidNvmVersion(cleanVer)) {
       return {
@@ -330,7 +389,7 @@ export const nvmProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: 'Ungültige Node.js-Version angegeben.',
       };
     }
@@ -338,7 +397,7 @@ export const nvmProvider = {
     let isInstalled = false;
     let isActive = false;
     try {
-      const listRes = await this.listInstalled({ signal });
+      const listRes = await nvmProvider.listInstalled({ signal });
       if (listRes.success) {
         const match = listRes.packages.find((p) => p.version === cleanVer);
         if (match) {
@@ -379,21 +438,27 @@ export const nvmProvider = {
       fromCache: false,
       isStale: false,
       updatedAt: Date.now(),
-      error: null,
     };
   },
 
   async install(
-    packageId,
-    { upgrade = false, targetVersion = '', version = '', itemName = '', signal = null, useJob = true } = {}
-  ) {
+    packageId: string,
+    {
+      upgrade = false,
+      targetVersion = '',
+      version = '',
+      itemName = '',
+      signal = null,
+      useJob = true,
+    }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const requestedRaw = upgrade ? targetVersion || version || packageId : version || packageId;
     const cleanVer = normalizeNodeVersion(requestedRaw) || normalizeNodeVersion(packageId);
     if (!isValidNvmVersion(cleanVer, { allowAliases: true })) {
       return { success: false, error: 'Ungültige Node.js-Version für NVM angegeben.' };
     }
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: upgrade ? 'nvm-upgrade' : 'nvm-install',
@@ -430,17 +495,20 @@ export const nvmProvider = {
     return { success: false, exitCode: res.code, error: errMsg };
   },
 
-  async upgrade(packageId, opts = {}) {
-    return this.install(packageId, { ...opts, upgrade: true });
+  async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
+    return nvmProvider.install(packageId, { ...opts, upgrade: true });
   },
 
-  async uninstall(packageId, { itemName = '', signal = null, useJob = true } = {}) {
+  async uninstall(
+    packageId: string,
+    { itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanVer = normalizeNodeVersion(packageId);
     if (!isValidNvmVersion(cleanVer)) {
       return { success: false, error: 'Ungültige Node.js-Version für NVM angegeben.' };
     }
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'nvm-uninstall',
@@ -466,4 +534,4 @@ export const nvmProvider = {
     job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
     return { success: false, exitCode: res.code, error: errMsg };
   },
-};
+} satisfies PackageProvider;

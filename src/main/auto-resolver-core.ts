@@ -33,7 +33,6 @@ interface ResolverCandidateItem {
   name?: string;
   version?: string;
   publisher?: string;
-  [key: string]: unknown;
 }
 
 interface AutoResolverProviderLike {

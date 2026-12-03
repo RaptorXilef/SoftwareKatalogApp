@@ -59,9 +59,9 @@ const electronHook = registerHooks({
 });
 
 const { getConfig, saveConfig } = await import('../src/main/config.ts');
-const { runCli } = await import('../src/main/providers/cli-runner.js');
+const { runCli } = await import('../src/main/providers/cli-runner.ts');
 const { createCliAvailabilityChecker, installProviderManager, uninstallProviderManager } = await import(
-  '../src/main/providers/manager-bootstrap.js'
+  '../src/main/providers/manager-bootstrap.ts'
 );
 const {
   checkAllProvidersAvailability,

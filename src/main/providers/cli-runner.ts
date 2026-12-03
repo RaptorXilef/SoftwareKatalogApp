@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,11 +12,81 @@ import {
 
 const DEFAULT_CLI_TIMEOUT_MS = 45000;
 
-function stripBom(text) {
+export interface CliResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  aborted: boolean;
+  notFound: boolean;
+  error: string | null;
+  errorCode: string | null;
+}
+
+export interface RunCliOptions {
+  signal?: AbortSignal | null;
+  timeoutMs?: number;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  shell?: boolean;
+  windowsHide?: boolean;
+  preferElevated?: boolean;
+  onStdout?: ((chunk: string) => void) | null;
+  onStderr?: ((chunk: string) => void) | null;
+}
+
+export interface FindBinaryPathOptions {
+  signal?: AbortSignal | null;
+  timeoutMs?: number;
+  extraPaths?: readonly string[];
+}
+
+export interface RunPowerShellScriptOptions {
+  signal?: AbortSignal | null;
+  timeoutMs?: number;
+  asTempFile?: boolean;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  onStdout?: ((chunk: string) => void) | null;
+  onStderr?: ((chunk: string) => void) | null;
+}
+
+export interface ElevatedPowerShellResult {
+  code: number;
+  canceled: boolean;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  aborted: boolean;
+  error: string | null;
+}
+
+export interface RunElevatedPowerShellOptions {
+  signal?: AbortSignal | null;
+  timeoutMs?: number;
+  onProgress?: ((pct: number | null, detail: string) => void) | null;
+}
+
+function getErrnoCode(err: unknown): string | null {
+  if (err && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
+    return err.code;
+  }
+  return null;
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function stripBom(text: string): string {
   return text.startsWith('\uFEFF') ? text.slice(1) : text;
 }
 
-function killProcessTree(child) {
+function killProcessTree(child: ChildProcess | null): void {
   if (!child) return;
   if (process.platform === 'win32' && child.pid) {
     try {
@@ -35,16 +105,12 @@ function killProcessTree(child) {
 }
 
 /**
- * Führt ein CLI-Kommando mit sauberem UTF-8-Output, Timeout, AbortSignal und windowsHide: true aus.
+ * Fuehrt ein CLI-Kommando mit sauberem UTF-8-Output, Timeout, AbortSignal und windowsHide: true aus.
  * Wirft niemals bei fehlenden Binaries oder Exit-Codes != 0.
- * @param {string} command
- * @param {string[]} [args]
- * @param {{ signal?: AbortSignal | null, timeoutMs?: number, cwd?: string, env?: NodeJS.ProcessEnv, shell?: boolean, windowsHide?: boolean, preferElevated?: boolean, onStdout?: ((chunk: string) => void) | null, onStderr?: ((chunk: string) => void) | null }} [options]
- * @returns {Promise<{ code: number, stdout: string, stderr: string, timedOut: boolean, aborted: boolean, notFound: boolean, error: string | null, errorCode: string | null }>}
  */
 export async function runCli(
-  command,
-  args = [],
+  command: string,
+  args: readonly string[] = [],
   {
     signal = null,
     timeoutMs = DEFAULT_CLI_TIMEOUT_MS,
@@ -55,8 +121,8 @@ export async function runCli(
     preferElevated = false,
     onStdout = null,
     onStderr = null,
-  } = {}
-) {
+  }: RunCliOptions = {}
+): Promise<CliResult> {
   const cleanCommand = String(command || '').trim();
   if (!cleanCommand) {
     return {
@@ -84,9 +150,10 @@ export async function runCli(
     };
   }
 
+  const normalizedArgs = Array.isArray(args) ? [...args] : [];
   const wantsCmdWrapper = Boolean(shell) || (process.platform === 'win32' && isWindowsBatchCommand(cleanCommand));
   if (preferElevated === true && isAdminSessionActive() && !(await isProcessElevated())) {
-    const elevatedRes = await runCommandElevated(cleanCommand, Array.isArray(args) ? args : [], {
+    const elevatedRes = await runCommandElevated(cleanCommand, normalizedArgs, {
       signal,
       timeoutMs,
       cwd,
@@ -110,21 +177,19 @@ export async function runCli(
   }
 
   return new Promise((resolve) => {
-    const spawnSpec = buildSafeSpawnSpec(cleanCommand, Array.isArray(args) ? args : [], {
+    const spawnSpec = buildSafeSpawnSpec(cleanCommand, normalizedArgs, {
       platform: process.platform,
       shell: Boolean(shell),
     });
-    /** @type {any} */
-    let child = null;
+    let child: ChildProcess | null = null;
     let stdout = '';
     let stderr = '';
     let settled = false;
     let timedOut = false;
     let aborted = false;
-    /** @type {ReturnType<typeof setTimeout> | null} */
-    let timer = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const finish = (payload) => {
+    const finish = (payload: Partial<CliResult>): void => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
@@ -141,7 +206,7 @@ export async function runCli(
       });
     };
 
-    const onAbort = () => {
+    const onAbort = (): void => {
       aborted = true;
       killProcessTree(child);
       finish({
@@ -159,12 +224,12 @@ export async function runCli(
         env,
         ...spawnSpec.spawnOptions,
       });
-    } catch (err) {
-      const errCode = err?.code || null;
+    } catch (err: unknown) {
+      const errCode = getErrnoCode(err);
       finish({
         code: -1,
         notFound: errCode === 'ENOENT',
-        error: err?.message || 'Prozess konnte nicht gestartet werden.',
+        error: getErrorMessage(err, 'Prozess konnte nicht gestartet werden.'),
         errorCode: errCode,
       });
       return;
@@ -188,20 +253,20 @@ export async function runCli(
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    child.stdout?.on('data', (chunk) => {
-      const text = chunk.toString('utf8');
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
       stdout += text;
       if (typeof onStdout === 'function') onStdout(text);
     });
 
-    child.stderr?.on('data', (chunk) => {
-      const text = chunk.toString('utf8');
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
       stderr += text;
       if (typeof onStderr === 'function') onStderr(text);
     });
 
-    child.on('error', (err) => {
-      const errCode = err?.code || null;
+    child.on('error', (err: Error) => {
+      const errCode = getErrnoCode(err);
       finish({
         code: -1,
         notFound: errCode === 'ENOENT',
@@ -211,8 +276,8 @@ export async function runCli(
       });
     });
 
-    // 'close' garantiert vollständig geleerte stdout/stderr-Streams
-    child.on('close', (code) => {
+    // 'close' garantiert vollstaendig geleerte stdout/stderr-Streams
+    child.on('close', (code: number | null) => {
       finish({
         code: code ?? -1,
         timedOut,
@@ -224,12 +289,12 @@ export async function runCli(
 }
 
 /**
- * Sucht den vollständigen Pfad einer ausführbaren Datei (inkl. optionaler Zusatzpfade).
- * @param {string} binaryName
- * @param {{ signal?: AbortSignal | null, timeoutMs?: number, extraPaths?: string[] }} [options]
- * @returns {Promise<string | null>}
+ * Sucht den vollstaendigen Pfad einer ausfuehrbaren Datei (inkl. optionaler Zusatzpfade).
  */
-export async function findBinaryPath(binaryName, { signal = null, timeoutMs = 5000, extraPaths = [] } = {}) {
+export async function findBinaryPath(
+  binaryName: string,
+  { signal = null, timeoutMs = 5000, extraPaths = [] }: FindBinaryPathOptions = {}
+): Promise<string | null> {
   for (const candidate of extraPaths || []) {
     if (!candidate) continue;
     try {
@@ -253,14 +318,14 @@ export async function findBinaryPath(binaryName, { signal = null, timeoutMs = 50
     .map((line) => line.trim())
     .filter(Boolean);
 
-  const existingFiles = [];
+  const existingFiles: string[] = [];
   for (const line of lines) {
     try {
       if (fs.existsSync(line) && fs.statSync(line).isFile()) {
         existingFiles.push(line);
       }
     } catch {
-      // Weiter prüfen
+      // Weiter pruefen
     }
   }
   if (existingFiles.length > 0) {
@@ -273,12 +338,10 @@ export async function findBinaryPath(binaryName, { signal = null, timeoutMs = 50
 }
 
 /**
- * Führt ein PowerShell-Skript mit UTF-8-Output aus (als EncodedCommand oder Temp-.ps1).
- * @param {string} script
- * @param {{ signal?: AbortSignal | null, timeoutMs?: number, asTempFile?: boolean, cwd?: string, env?: NodeJS.ProcessEnv, onStdout?: ((chunk: string) => void) | null, onStderr?: ((chunk: string) => void) | null }} [options]
+ * Fuehrt ein PowerShell-Skript mit UTF-8-Output aus (als EncodedCommand oder Temp-.ps1).
  */
 export async function runPowerShellScript(
-  script,
+  script: string,
   {
     signal = null,
     timeoutMs = DEFAULT_CLI_TIMEOUT_MS,
@@ -287,8 +350,8 @@ export async function runPowerShellScript(
     env = undefined,
     onStdout = null,
     onStderr = null,
-  } = {}
-) {
+  }: RunPowerShellScriptOptions = {}
+): Promise<CliResult> {
   const fullScript = [
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
     '$OutputEncoding = [System.Text.Encoding]::UTF8',
@@ -331,11 +394,11 @@ export async function runPowerShellScript(
   }
 }
 
-function escapeSingleQuotedPs(value) {
+function escapeSingleQuotedPs(value: string): string {
   return String(value || '').replace(/'/g, "''");
 }
 
-async function readOptionalFile(filePath) {
+async function readOptionalFile(filePath: string): Promise<string> {
   try {
     if (filePath && fs.existsSync(filePath)) {
       return stripBom(await fs.promises.readFile(filePath, 'utf-8'));
@@ -348,13 +411,11 @@ async function readOptionalFile(filePath) {
 
 /**
  * Startet ein PowerShell-Skript mit Administratorrechten via UAC (Start-Process -Verb RunAs -Wait -PassThru).
- * @param {string} script
- * @param {{ signal?: AbortSignal | null, timeoutMs?: number, onProgress?: ((pct: number | null, detail: string) => void) | null }} [options]
  */
 export async function runElevatedPowerShell(
-  script,
-  { signal = null, timeoutMs = 15 * 60 * 1000, onProgress = null } = {}
-) {
+  script: string,
+  { signal = null, timeoutMs = 15 * 60 * 1000, onProgress = null }: RunElevatedPowerShellOptions = {}
+): Promise<ElevatedPowerShellResult> {
   if (await isProcessElevated()) {
     onProgress?.(null, 'Fuehre mit bestehenden Administratorrechten aus...');
     const directRes = await runPowerShellScript(script, { signal, timeoutMs, asTempFile: true });
@@ -404,7 +465,7 @@ export async function runElevatedPowerShell(
     '$OutputEncoding = [System.Text.Encoding]::UTF8',
     '$exitCode = 0',
     'try {',
-    `  & {`,
+    '  & {',
     String(script || ''),
     `  } *> '${escapeSingleQuotedPs(outLog)}'`,
     '  if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $exitCode = [int]$LASTEXITCODE }',

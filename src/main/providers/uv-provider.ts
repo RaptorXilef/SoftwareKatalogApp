@@ -1,15 +1,31 @@
 import os from 'node:os';
 import path from 'node:path';
 import { isValidPythonPackageName, parseUvToolListOutput, parseUvVersionOutput } from '../../shared/python-parser.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runCli } from './cli-runner.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { type CliResult, findBinaryPath, runCli } from './cli-runner.ts';
 import {
   createConfigSourceManager,
   getAdditionalCustomRegistryUrls,
   getPrimaryCustomRegistryUrl,
-} from './config-sources-helper.js';
-import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';
-import { checkPyPiUpdates, listPyPiPackageVersions, searchPyPiPackages, showPyPiPackage } from './pypi-client.js';
+} from './config-sources-helper.ts';
+import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.ts';
+import { checkPyPiUpdates, listPyPiPackageVersions, searchPyPiPackages, showPyPiPackage } from './pypi-client.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListInstalledResponse,
+  ProviderListUpgradesOptions,
+  ProviderListUpgradesResponse,
+  ProviderListVersionsOptions,
+  ProviderListVersionsResponse,
+  ProviderSearchOptions,
+  ProviderShowOptions,
+  ProviderShowResponse,
+  ProviderUninstallOptions,
+} from './registry.ts';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 20 * 60 * 1000;
@@ -18,7 +34,7 @@ const uvSourceManager = createConfigSourceManager({
   defaultSource: { name: 'pypi', url: 'https://pypi.org/simple' },
 });
 
-function getUvExtraPaths() {
+function getUvExtraPaths(): string[] {
   const candidates = [
     path.join(os.homedir(), '.local', 'bin', 'uv.exe'),
     path.join(os.homedir(), '.cargo', 'bin', 'uv.exe'),
@@ -29,7 +45,10 @@ function getUvExtraPaths() {
   return candidates;
 }
 
-async function runUv(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function runUv(
+  args: readonly string[],
+  { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<CliResult> {
   const uvExe = await findBinaryPath('uv.exe', {
     signal,
     timeoutMs: 5000,
@@ -69,8 +88,8 @@ export const uvProvider = {
     notFoundMessage: 'uv ist auf diesem PC nicht installiert.',
   }),
 
-  async isAvailable(opts = {}) {
-    return this.checkAvailability(opts);
+  async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+    return uvProvider.checkAvailability(opts);
   },
 
   installManager: createWingetBootstrapRunner({
@@ -85,7 +104,7 @@ export const uvProvider = {
     name: 'uv',
   }),
 
-  async search(query, { limit = 25, signal = null } = {}) {
+  async search(query: string, { limit = 25, signal = null }: ProviderSearchOptions = {}) {
     return searchPyPiPackages(query, {
       limit,
       signal,
@@ -94,7 +113,7 @@ export const uvProvider = {
     });
   },
 
-  async listInstalled({ signal = null } = {}) {
+  async listInstalled({ signal = null }: ProviderListInstalledOptions = {}): Promise<ProviderListInstalledResponse> {
     const res = await runUv(['tool', 'list'], { signal, timeoutMs: 45000 });
     if (res.aborted) return { success: false, packages: [], canceled: true };
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
@@ -109,12 +128,12 @@ export const uvProvider = {
     return { success: true, packages };
   },
 
-  async listUpgrades({ signal = null } = {}) {
-    const installed = await this.listInstalled({ signal });
+  async listUpgrades({ signal = null }: ProviderListUpgradesOptions = {}): Promise<ProviderListUpgradesResponse> {
+    const installed = await uvProvider.listInstalled({ signal });
     if (installed.canceled) return { success: false, upgrades: [], canceled: true };
     if (!installed.success) return { success: false, upgrades: [], error: installed.error };
 
-    const upgrades = await checkPyPiUpdates(installed.packages, {
+    const upgrades = await checkPyPiUpdates(installed.packages || [], {
       packageManager: 'uv',
       signal,
       indexUrl: getPrimaryCustomRegistryUrl('uv'),
@@ -123,7 +142,10 @@ export const uvProvider = {
     return { success: true, upgrades };
   },
 
-  async show(packageId, { forceRefresh = false, signal = null } = {}) {
+  async show(
+    packageId: string,
+    { forceRefresh = false, signal = null }: ProviderShowOptions = {}
+  ): Promise<ProviderShowResponse> {
     return showPyPiPackage(packageId, {
       packageManager: 'uv',
       forceRefresh,
@@ -132,7 +154,10 @@ export const uvProvider = {
     });
   },
 
-  async listVersions(packageId, { forceRefresh = false, signal = null } = {}) {
+  async listVersions(
+    packageId: string,
+    { forceRefresh = false, signal = null }: ProviderListVersionsOptions = {}
+  ): Promise<ProviderListVersionsResponse> {
     return listPyPiPackageVersions(packageId, {
       indexUrl: getPrimaryCustomRegistryUrl('uv'),
       forceRefresh,
@@ -140,7 +165,10 @@ export const uvProvider = {
     });
   },
 
-  async install(packageId, { upgrade = false, version = '', itemName = '', signal = null, useJob = true } = {}) {
+  async install(
+    packageId: string,
+    { upgrade = false, version = '', itemName = '', signal = null, useJob = true }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!isValidPythonPackageName(cleanId)) {
       return { success: false, error: 'Ungueltiger Python-Paketname angegeben.' };
@@ -161,7 +189,7 @@ export const uvProvider = {
     if (primaryIndex) args.push('--index-url', primaryIndex);
     for (const extra of extraIndices) args.push('--extra-index-url', extra);
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: upgrade ? 'uv-upgrade' : 'uv-install',
@@ -201,17 +229,20 @@ export const uvProvider = {
     return { success: false, exitCode: res.code, error: errMsg };
   },
 
-  async upgrade(packageId, opts = {}) {
-    return this.install(packageId, { ...opts, upgrade: true });
+  async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
+    return uvProvider.install(packageId, { ...opts, upgrade: true });
   },
 
-  async uninstall(packageId, { itemName = '', signal = null, useJob = true } = {}) {
+  async uninstall(
+    packageId: string,
+    { itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!isValidPythonPackageName(cleanId)) {
       return { success: false, error: 'Ungueltiger Python-Paketname angegeben.' };
     }
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'uv-uninstall',
@@ -239,4 +270,4 @@ export const uvProvider = {
   },
 
   ...uvSourceManager,
-};
+} satisfies PackageProvider;

@@ -7,14 +7,36 @@ import {
   parsePyPiSimpleIndexHtml,
 } from '../../shared/python-parser.ts';
 import { compareVersions, extractVersion } from '../../shared/version.ts';
-import { fetchRegistryJson } from './npm-registry-client.js';
-import { getWingetCache } from './winget-provider.js';
+import { fetchRegistryJson } from './npm-registry-client.ts';
+import type {
+  ProviderInstalledPackage,
+  ProviderListVersionsResponse,
+  ProviderSearchItem,
+  ProviderShowPackage,
+  ProviderShowResponse,
+  ProviderUpgradeEntry,
+} from './registry.ts';
+import { getWingetCache } from './winget-provider.ts';
+
+type PyPiPackageResult = NonNullable<ReturnType<typeof parsePyPiPackageJson>>;
 
 const PYPI_BASE_URL = 'https://pypi.org';
 const DEFAULT_TIMEOUT_MS = 12000;
 
-function resolvePyPiUrls(indexUrl) {
-  const clean = normalizeSourceUrl(indexUrl);
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'name' in err && err.name === 'AbortError');
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function resolvePyPiUrls(indexUrl?: string): { isCustom: boolean; apiBase: string; simpleBase: string } {
+  const clean = normalizeSourceUrl(indexUrl || '');
   if (!clean || clean === 'https://pypi.org/simple' || clean === 'https://pypi.org') {
     return {
       isCustom: false,
@@ -36,14 +58,21 @@ function resolvePyPiUrls(indexUrl) {
   };
 }
 
-async function fetchPyPiText(url, { signal = null, timeoutMs = 8000, accept = 'text/html,application/json' } = {}) {
+async function fetchPyPiText(
+  url: string,
+  {
+    signal = null,
+    timeoutMs = 8000,
+    accept = 'text/html,application/json',
+  }: { signal?: AbortSignal | null; timeoutMs?: number; accept?: string } = {}
+): Promise<string> {
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
 
   const controller = new AbortController();
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  const onExternalAbort = () => controller.abort();
+  const onExternalAbort = (): void => controller.abort();
   if (signal) {
     signal.addEventListener('abort', onExternalAbort, { once: true });
   }
@@ -68,10 +97,15 @@ async function fetchPyPiText(url, { signal = null, timeoutMs = 8000, accept = 't
 
 /**
  * Ruft aktuelle Paketmetadaten direkt ueber die PyPI JSON API (`https://pypi.org/pypi/<pkg>/json`) ab.
- * @param {string} packageId
- * @param {{ signal?: AbortSignal | null, packageManager?: string, indexUrl?: string }} [options]
  */
-async function fetchPyPiPackageFresh(packageId, { signal = null, packageManager = 'pip', indexUrl = '' } = {}) {
+async function fetchPyPiPackageFresh(
+  packageId: string,
+  {
+    signal = null,
+    packageManager = 'pip',
+    indexUrl = '',
+  }: { signal?: AbortSignal | null; packageManager?: string; indexUrl?: string } = {}
+): Promise<PyPiPackageResult> {
   const cleanId = String(packageId || '').trim();
   if (!isValidPythonPackageName(cleanId)) {
     throw new Error(`Ungueltiger Python-Paketname: "${cleanId}".`);
@@ -83,8 +117,8 @@ async function fetchPyPiPackageFresh(packageId, { signal = null, packageManager 
     const payload = await fetchRegistryJson(jsonUrl, { signal, timeoutMs: DEFAULT_TIMEOUT_MS });
     const parsed = parsePyPiPackageJson(payload, cleanId, { packageManager });
     if (parsed) return parsed;
-  } catch (err) {
-    if (signal?.aborted || err?.name === 'AbortError' || !isCustom) {
+  } catch (err: unknown) {
+    if (signal?.aborted || isAbortError(err) || !isCustom) {
       throw err;
     }
   }
@@ -97,7 +131,7 @@ async function fetchPyPiPackageFresh(packageId, { signal = null, packageManager 
       timeoutMs: DEFAULT_TIMEOUT_MS,
       accept: 'text/html',
     });
-    const versions = [];
+    const versions: string[] = [];
     const linkRe = /<a\b[^>]*>([^<]+)<\/a>/gi;
     let m = linkRe.exec(simpleHtml);
     while (m !== null) {
@@ -129,13 +163,16 @@ async function fetchPyPiPackageFresh(packageId, { signal = null, packageManager 
 
 /**
  * Liefert PyPI-Paketdetails ueber den 7-Tage-Offline-Cache (`userData/provider-cache.json`).
- * @param {string} packageId
- * @param {{ packageManager?: string, forceRefresh?: boolean, signal?: AbortSignal | null, indexUrl?: string }} [options]
  */
 export async function showPyPiPackage(
-  packageId,
-  { packageManager = 'pip', forceRefresh = false, signal = null, indexUrl = '' } = {}
-) {
+  packageId: string,
+  {
+    packageManager = 'pip',
+    forceRefresh = false,
+    signal = null,
+    indexUrl = '',
+  }: { packageManager?: string; forceRefresh?: boolean; signal?: AbortSignal | null; indexUrl?: string } = {}
+): Promise<ProviderShowResponse> {
   const cleanId = String(packageId || '').trim();
   if (!cleanId) {
     return {
@@ -143,7 +180,7 @@ export async function showPyPiPackage(
       package: null,
       fromCache: false,
       isStale: false,
-      updatedAt: null,
+      updatedAt: undefined,
       error: 'Keine Python-Paket-ID angegeben.',
     };
   }
@@ -152,7 +189,7 @@ export async function showPyPiPackage(
   const normId = normalizePythonPackageName(cleanId);
   const cacheKey = isCustom ? `pypi:show:${simpleBase.toLowerCase()}:${normId}` : `pypi:show:${normId}`;
   const cache = getWingetCache();
-  const res = await cache.getOrFetch(
+  const res = await cache.getOrFetch<PyPiPackageResult>(
     cacheKey,
     () => fetchPyPiPackageFresh(cleanId, { signal, packageManager: 'pip', indexUrl }),
     { forceRefresh }
@@ -164,27 +201,33 @@ export async function showPyPiPackage(
       package: null,
       fromCache: false,
       isStale: false,
-      updatedAt: null,
+      updatedAt: undefined,
       error: res.error || `PyPI-Paket "${cleanId}" nicht gefunden.`,
     };
   }
 
+  const pkg: ProviderShowPackage = { ...res.data, packageManager };
   return {
     success: true,
-    package: { ...res.data, packageManager },
+    package: pkg,
     fromCache: res.fromCache,
     isStale: res.isStale,
-    updatedAt: res.updatedAt,
-    error: res.error,
+    updatedAt: res.updatedAt ?? undefined,
+    error: res.error || undefined,
   };
 }
 
 /**
  * Laedt verfuegbare Versionen eines Python-Pakets von PyPI (absteigend sortiert).
- * @param {string} packageId
- * @param {{ indexUrl?: string, forceRefresh?: boolean, signal?: AbortSignal | null }} [options]
  */
-export async function listPyPiPackageVersions(packageId, { indexUrl = '', forceRefresh = false, signal = null } = {}) {
+export async function listPyPiPackageVersions(
+  packageId: string,
+  {
+    indexUrl = '',
+    forceRefresh = false,
+    signal = null,
+  }: { indexUrl?: string; forceRefresh?: boolean; signal?: AbortSignal | null } = {}
+): Promise<ProviderListVersionsResponse> {
   const cleanId = String(packageId || '').trim();
   if (!isValidPythonPackageName(cleanId)) {
     return { success: false, versions: [], error: `Ungueltiger Python-Paketname: "${cleanId}".` };
@@ -194,7 +237,7 @@ export async function listPyPiPackageVersions(packageId, { indexUrl = '', forceR
   const cacheKey = `pypi:versions:${apiBase.toLowerCase()}:${cleanId.toLowerCase()}`;
   const cache = getWingetCache();
   if (!forceRefresh) {
-    const cached = cache.get(cacheKey);
+    const cached = cache.get<string[]>(cacheKey);
     if (cached?.data && Array.isArray(cached.data) && Date.now() - Number(cached.updatedAt || 0) < 15 * 60 * 1000) {
       return { success: true, versions: cached.data, fromCache: true };
     }
@@ -205,28 +248,45 @@ export async function listPyPiPackageVersions(packageId, { indexUrl = '', forceR
       signal,
       timeoutMs: DEFAULT_TIMEOUT_MS,
     });
-    const releases = payload?.releases && typeof payload.releases === 'object' ? payload.releases : {};
+    const releases: Record<string, unknown> =
+      payload &&
+      typeof payload === 'object' &&
+      'releases' in payload &&
+      payload.releases &&
+      typeof payload.releases === 'object'
+        ? (payload.releases as Record<string, unknown>)
+        : {};
     const versions = Object.entries(releases)
-      .filter(([, files]) => !Array.isArray(files) || files.length === 0 || files.some((f) => !f?.yanked))
+      .filter(([, files]) => {
+        if (!Array.isArray(files) || files.length === 0) return true;
+        return files.some((f) => !(f && typeof f === 'object' && 'yanked' in f && Boolean(f.yanked)));
+      })
       .map(([ver]) => String(ver).trim())
       .filter(Boolean)
       .sort((a, b) => compareVersions(b, a, 0) || b.localeCompare(a, 'en', { numeric: true }));
     if (versions.length > 0) cache.set(cacheKey, versions);
     return { success: true, versions, fromCache: false };
-  } catch (err) {
-    return { success: false, versions: [], error: err?.message || 'PyPI-Versionen konnten nicht geladen werden.' };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      versions: [],
+      error: getErrorMessage(err, 'PyPI-Versionen konnten nicht geladen werden.'),
+    };
   }
 }
 
 /**
  * Durchsucht PyPI ueber direkte Paketpruefung + PyPI-Suche mit PEP-503-Simple-Fallback.
- * @param {string} query
- * @param {{ limit?: number, signal?: AbortSignal | null, packageManager?: string, indexUrl?: string }} [options]
  */
 export async function searchPyPiPackages(
-  query,
-  { limit = 25, signal = null, packageManager = 'pip', indexUrl = '' } = {}
-) {
+  query: string,
+  {
+    limit = 25,
+    signal = null,
+    packageManager = 'pip',
+    indexUrl = '',
+  }: { limit?: number; signal?: AbortSignal | null; packageManager?: string; indexUrl?: string } = {}
+): Promise<{ success: boolean; results: ProviderSearchItem[]; canceled?: boolean; hint?: string; error?: string }> {
   const cleanQuery = String(query || '').trim();
   if (cleanQuery.length < 2) {
     return { success: false, results: [], error: 'Bitte mindestens 2 Zeichen eingeben.' };
@@ -234,11 +294,10 @@ export async function searchPyPiPackages(
 
   const { isCustom, simpleBase } = resolvePyPiUrls(indexUrl);
   const maxResults = Number.isFinite(limit) && limit > 0 ? Math.min(Math.max(Math.round(limit), 1), 50) : 25;
-  /** @type {Array<Record<string, any>>} */
-  const combined = [];
-  const seen = new Set();
+  const combined: ProviderSearchItem[] = [];
+  const seen = new Set<string>();
 
-  const pushUnique = (entry) => {
+  const pushUnique = (entry: ProviderSearchItem): void => {
     if (!entry?.packageId) return;
     const key = normalizePythonPackageName(entry.packageId);
     if (!key || seen.has(key)) return;
@@ -247,7 +306,7 @@ export async function searchPyPiPackages(
   };
 
   // 1. Direkte Exakt-Pruefung ueber die schnelle PyPI JSON API (bzw. Custom Simple-Index)
-  const directCandidates = [];
+  const directCandidates: string[] = [];
   if (isValidPythonPackageName(cleanQuery)) {
     directCandidates.push(cleanQuery);
     const normQuery = normalizePythonPackageName(cleanQuery);
@@ -256,7 +315,7 @@ export async function searchPyPiPackages(
     }
   }
 
-  const searchPromise = isCustom
+  const searchPromise: Promise<ProviderSearchItem[]> = isCustom
     ? Promise.resolve([])
     : (async () => {
         try {
@@ -266,8 +325,8 @@ export async function searchPyPiPackages(
             accept: 'text/html',
           });
           return parsePyPiSearchHtml(searchHtml, maxResults, { packageManager });
-        } catch (err) {
-          if (signal?.aborted || err?.name === 'AbortError') throw err;
+        } catch (err: unknown) {
+          if (signal?.aborted || isAbortError(err)) throw err;
           return [];
         }
       })();
@@ -292,11 +351,11 @@ export async function searchPyPiPackages(
     }
   }
 
-  let htmlResults = [];
+  let htmlResults: ProviderSearchItem[] = [];
   try {
     htmlResults = await searchPromise;
-  } catch (err) {
-    if (signal?.aborted || err?.name === 'AbortError') {
+  } catch (err: unknown) {
+    if (signal?.aborted || isAbortError(err)) {
       return { success: false, results: [], canceled: true };
     }
   }
@@ -341,18 +400,21 @@ export async function searchPyPiPackages(
 
 /**
  * Prueft installierte Python-Pakete mit begrenzter Nebenlaeufigkeit gegen PyPI.
- * @param {Array<{ packageId?: string, id?: string, name?: string, version?: string }>} installedPackages
- * @param {{ packageManager?: string, signal?: AbortSignal | null, concurrency?: number, indexUrl?: string }} [options]
  */
 export async function checkPyPiUpdates(
-  installedPackages = [],
-  { packageManager = 'uv', signal = null, concurrency = 6, indexUrl = '' } = {}
-) {
+  installedPackages: ReadonlyArray<ProviderInstalledPackage> = [],
+  {
+    packageManager = 'uv',
+    signal = null,
+    concurrency = 6,
+    indexUrl = '',
+  }: { packageManager?: string; signal?: AbortSignal | null; concurrency?: number; indexUrl?: string } = {}
+): Promise<ProviderUpgradeEntry[]> {
   const list = Array.isArray(installedPackages) ? installedPackages.filter((p) => p?.packageId || p?.name) : [];
   if (list.length === 0) return [];
 
-  const upgrades = [];
-  const executing = new Set();
+  const upgrades: ProviderUpgradeEntry[] = [];
+  const executing = new Set<Promise<void>>();
 
   for (const pkg of list) {
     if (signal?.aborted) break;
@@ -360,7 +422,7 @@ export async function checkPyPiUpdates(
     const installedVer = String(pkg.version || '').trim();
     if (!pkgId || !isValidPythonPackageName(pkgId)) continue;
 
-    const task = (async () => {
+    const task = (async (): Promise<void> => {
       try {
         const latest = await fetchPyPiPackageFresh(pkgId, { signal, packageManager, indexUrl });
         if (!latest?.version) return;

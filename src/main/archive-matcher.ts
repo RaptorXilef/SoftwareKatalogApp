@@ -16,10 +16,10 @@ import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.ts
 import { loadCatalogWithLiveStatus } from './catalog-service.ts';
 import { isInsideTargetDir } from './config.ts';
 import { createJob } from './jobs.ts';
-import { wingetProvider } from './providers/winget-provider.js';
+import { wingetProvider } from './providers/winget-provider.ts';
 import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.ts';
 import { scanSingleFolder } from './scanner-bridge.ts';
-import { readRegistryUninstallEntries } from './windows-tools.js';
+import { readRegistryUninstallEntries } from './windows-registry-scanner.ts';
 
 type WingetMatcherScanStats = {
   stage1: number;

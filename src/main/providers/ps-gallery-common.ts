@@ -6,6 +6,7 @@ import {
 } from '../../shared/provider-sources-parser.ts';
 import {
   isValidPsModuleName,
+  type PsGalleryShowResult,
   parsePowerShellVersionOutput,
   parsePsGalleryODataAtomXml,
   parsePsGalleryODataJson,
@@ -13,24 +14,85 @@ import {
   parsePsInstalledModulesJson,
 } from '../../shared/psgallery-parser.ts';
 import { compareVersions } from '../../shared/version.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runCli } from './cli-runner.js';
-import { createWingetBootstrapRunner } from './manager-bootstrap.js';
-import { getWingetCache } from './winget-provider.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { type CliResult, findBinaryPath, runCli } from './cli-runner.ts';
+import { createWingetBootstrapRunner } from './manager-bootstrap.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListInstalledResponse,
+  ProviderListUpgradesOptions,
+  ProviderListUpgradesResponse,
+  ProviderSearchOptions,
+  ProviderShowOptions,
+  ProviderShowPackage,
+  ProviderShowResponse,
+  ProviderSourceSpec,
+  ProviderSourcesResponse,
+  ProviderUninstallOptions,
+  ProviderUpgradeEntry,
+} from './registry.ts';
+import { getWingetCache } from './winget-provider.ts';
 
 const DEFAULT_TIMEOUT_MS = 60000;
 const INSTALL_TIMEOUT_MS = 20 * 60 * 1000;
 const PSGALLERY_API_BASE = 'https://www.powershellgallery.com/api/v2';
 
-function escapeSingleQuotedPs(value) {
+type PsGalleryModuleEntry = ReturnType<typeof parsePsGalleryODataJson>[number];
+
+export interface PowerShellGalleryProviderConfig {
+  id: 'pwsh7' | 'pwsh5';
+  name: string;
+  description: string;
+  binary: string;
+  extraPaths?: readonly string[] | (() => readonly string[]);
+  preferPsResourceGet?: boolean;
+  isSystemComponent?: boolean;
+  canInstallManager?: boolean;
+  canUninstallManager?: boolean;
+  requiresAdminForBootstrap?: boolean;
+  uninstallWarning?: string;
+  wingetId?: string;
+}
+
+interface PowerShellRunResult extends CliResult {
+  binaryPath: string | null;
+}
+
+interface GalleryApiPayload {
+  text: string;
+  isJson: boolean;
+}
+
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'name' in err && err.name === 'AbortError');
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function escapeSingleQuotedPs(value: string): string {
   return String(value || '').replace(/'/g, "''");
 }
 
-function escapeODataString(value) {
+function escapeODataString(value: string): string {
   return String(value || '').replace(/'/g, "''");
 }
 
-async function runPowerShellBinary(binary, extraPaths, script, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function runPowerShellBinary(
+  binary: string,
+  extraPaths: readonly string[] | (() => readonly string[]) | undefined,
+  script: string,
+  { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<PowerShellRunResult> {
   const resolvedExtra = typeof extraPaths === 'function' ? extraPaths() : extraPaths || [];
   const exePath = await findBinaryPath(binary, { signal, timeoutMs: 5000, extraPaths: resolvedExtra });
   if (!exePath && !binary) {
@@ -64,14 +126,17 @@ async function runPowerShellBinary(binary, extraPaths, script, { signal = null, 
   return { ...res, binaryPath: exePath || binary };
 }
 
-async function fetchPsGalleryApi(url, { signal = null, timeoutMs = 15000 } = {}) {
+async function fetchPsGalleryApi(
+  url: string,
+  { signal = null, timeoutMs = 15000 }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<GalleryApiPayload> {
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
 
   const controller = new AbortController();
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  const onExternalAbort = () => controller.abort();
+  const onExternalAbort = (): void => controller.abort();
   if (signal) {
     signal.addEventListener('abort', onExternalAbort, { once: true });
   }
@@ -96,7 +161,11 @@ async function fetchPsGalleryApi(url, { signal = null, timeoutMs = 15000 } = {})
   }
 }
 
-function parseGalleryApiPayload(payload, limit, packageManager) {
+function parseGalleryApiPayload(
+  payload: GalleryApiPayload | null | undefined,
+  limit: number,
+  packageManager: string
+): PsGalleryModuleEntry[] {
   if (!payload?.text) return [];
   if (payload.isJson) {
     return parsePsGalleryODataJson(payload.text, limit, { packageManager });
@@ -106,20 +175,6 @@ function parseGalleryApiPayload(payload, limit, packageManager) {
 
 /**
  * Erstellt einen PowerShell-Gallery-Provider mit strikt isolierter Runtime (`pwsh.exe` oder `powershell.exe`).
- * @param {{
- *   id: 'pwsh7' | 'pwsh5',
- *   name: string,
- *   description: string,
- *   binary: string,
- *   extraPaths?: string[] | (() => string[]),
- *   preferPsResourceGet?: boolean,
- *   isSystemComponent?: boolean,
- *   canInstallManager?: boolean,
- *   canUninstallManager?: boolean,
- *   requiresAdminForBootstrap?: boolean,
- *   uninstallWarning?: string,
- *   wingetId?: string,
- * }} config
  */
 export function createPowerShellGalleryProvider({
   id,
@@ -134,10 +189,16 @@ export function createPowerShellGalleryProvider({
   requiresAdminForBootstrap = false,
   uninstallWarning = '',
   wingetId = '',
-}) {
-  const runRuntime = (script, opts = {}) => runPowerShellBinary(binary, extraPaths, script, opts);
+}: PowerShellGalleryProviderConfig): PackageProvider {
+  const runRuntime = (
+    script: string,
+    opts: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+  ): Promise<PowerShellRunResult> => runPowerShellBinary(binary, extraPaths, script, opts);
 
-  const fetchShowFresh = async (moduleName, { signal = null } = {}) => {
+  const fetchShowFresh = async (
+    moduleName: string,
+    { signal = null }: { signal?: AbortSignal | null } = {}
+  ): Promise<PsGalleryShowResult> => {
     const cleanName = String(moduleName || '').trim();
     if (!isValidPsModuleName(cleanName)) {
       throw new Error(`Ungueltiger PowerShell-Modulname: "${cleanName}".`);
@@ -155,8 +216,8 @@ export function createPowerShellGalleryProvider({
         const parsed = parsePsGalleryShowEntry(latest, cleanName, { packageManager: id });
         if (parsed) return parsed;
       }
-    } catch (err) {
-      if (signal?.aborted || err?.name === 'AbortError') throw err;
+    } catch (err: unknown) {
+      if (signal?.aborted || isAbortError(err)) throw err;
     }
 
     const safeName = escapeSingleQuotedPs(cleanName);
@@ -175,6 +236,152 @@ export function createPowerShellGalleryProvider({
     }
 
     throw new Error(`PowerShell-Modul "${cleanName}" nicht gefunden.`);
+  };
+
+  const checkAvailability = async ({
+    signal = null,
+  }: {
+    signal?: AbortSignal | null;
+  } = {}): Promise<ProviderAvailability> => {
+    try {
+      const res = await runRuntime('$PSVersionTable.PSVersion.ToString()', { signal, timeoutMs: 10000 });
+      if (res.notFound || res.code !== 0) {
+        return {
+          available: false,
+          version: null,
+          binaryPath: null,
+          error: res.error || res.stderr || `${name} (${binary}) ist auf diesem PC nicht verfuegbar.`,
+        };
+      }
+      return {
+        available: true,
+        version: parsePowerShellVersionOutput(res.stdout),
+        binaryPath: res.binaryPath || binary,
+        error: null,
+      };
+    } catch (err: unknown) {
+      return {
+        available: false,
+        version: null,
+        binaryPath: null,
+        error: getErrorMessage(err, `Fehler beim Pruefen von ${name}.`),
+      };
+    }
+  };
+
+  const listInstalled = async ({
+    signal = null,
+  }: ProviderListInstalledOptions = {}): Promise<ProviderListInstalledResponse> => {
+    const listScript = preferPsResourceGet
+      ? `
+        $ErrorActionPreference = 'SilentlyContinue'
+        if (Get-Command Get-InstalledPSResource -ErrorAction SilentlyContinue) {
+          $mods = @(Get-InstalledPSResource | Select-Object Name,@{Name='Version';Expression={[string]$_.Version}},Author,Description,@{Name='ProjectUri';Expression={[string]$_.ProjectUri}},@{Name='LicenseUri';Expression={[string]$_.LicenseUri}})
+        } else {
+          $mods = @(Get-InstalledModule | Select-Object Name,@{Name='Version';Expression={[string]$_.Version}},Author,Description,@{Name='ProjectUri';Expression={[string]$_.ProjectUri}},@{Name='LicenseUri';Expression={[string]$_.LicenseUri}})
+        }
+        ConvertTo-Json -InputObject $mods -Depth 3 -Compress
+      `
+      : `
+        $ErrorActionPreference = 'SilentlyContinue'
+        $mods = @(Get-InstalledModule | Select-Object Name,@{Name='Version';Expression={[string]$_.Version}},Author,Description,@{Name='ProjectUri';Expression={[string]$_.ProjectUri}},@{Name='LicenseUri';Expression={[string]$_.LicenseUri}})
+        ConvertTo-Json -InputObject $mods -Depth 3 -Compress
+      `;
+
+    const res = await runRuntime(listScript, { signal, timeoutMs: 60000 });
+    if (res.aborted) return { success: false, packages: [], canceled: true };
+    if (res.notFound || (res.code !== 0 && !res.stdout)) {
+      return {
+        success: false,
+        packages: [],
+        error: res.error || res.stderr || `${name} Get-InstalledModule fehlgeschlagen.`,
+      };
+    }
+
+    const packages = parsePsInstalledModulesJson(res.stdout, { packageManager: id });
+    return { success: true, packages };
+  };
+
+  const install = async (
+    packageId: string,
+    { upgrade = false, version = '', itemName = '', signal = null, useJob = true }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> => {
+    const cleanId = String(packageId || '').trim();
+    if (!isValidPsModuleName(cleanId)) {
+      return { success: false, error: 'Ungueltiger PowerShell-Modulname angegeben.' };
+    }
+
+    const cleanVer = String(version || '').trim();
+    if (cleanVer && !/^[A-Za-z0-9._+-]+$/.test(cleanVer)) {
+      return { success: false, error: 'Ungueltige Versionsangabe.' };
+    }
+
+    const safeId = escapeSingleQuotedPs(cleanId);
+    const safeVer = escapeSingleQuotedPs(cleanVer);
+    const psGetVersionArg = cleanVer ? `-RequiredVersion '${safeVer}'` : '';
+    const psResVersionArg = cleanVer ? `-Version '${safeVer}'` : '';
+
+    const fallbackCmd =
+      upgrade && !cleanVer
+        ? `Update-Module -Name '${safeId}' -Force`
+        : `Install-Module -Name '${safeId}' ${psGetVersionArg} -Scope CurrentUser -Force -AllowClobber`;
+
+    const psScript = preferPsResourceGet
+      ? `
+        $ErrorActionPreference = 'Stop'
+        if (Get-Command ${upgrade && !cleanVer ? 'Update-PSResource' : 'Install-PSResource'} -ErrorAction SilentlyContinue) {
+          ${
+            upgrade && !cleanVer
+              ? `Update-PSResource -Name '${safeId}' -TrustRepository -Quiet`
+              : `Install-PSResource -Name '${safeId}' ${psResVersionArg} -Scope CurrentUser -TrustRepository -AcceptLicense -Quiet`
+          }
+        } else {
+          ${fallbackCmd}
+        }
+      `
+      : `
+        $ErrorActionPreference = 'Stop'
+        ${fallbackCmd}
+      `;
+
+    let job: JobHandle | null = null;
+    if (useJob) {
+      job = createJob({
+        type: upgrade ? `${id}-upgrade` : `${id}-install`,
+        title: `${name}-${upgrade ? 'Update' : 'Installation'}: ${itemName || cleanId}`,
+        dedupeKey: `${id}-install:${cleanId.toLowerCase()}`,
+        cancelable: true,
+      });
+      if (!job) return { success: false, alreadyRunning: true, error: `${name}-Aktion laeuft bereits.` };
+      job.update(
+        null,
+        upgrade
+          ? `Aktualisiere ${itemName || cleanId} via ${name}...`
+          : `Installiere ${itemName || cleanId} via ${name}...`
+      );
+    }
+
+    const activeSignal = job ? job.signal : signal;
+    const res = await runRuntime(psScript, { signal: activeSignal, timeoutMs: INSTALL_TIMEOUT_MS });
+
+    if (activeSignal?.aborted || res.aborted) {
+      job?.finish('canceled', `${name}-Aktion abgebrochen.`, { autoRemoveMs: 3500 });
+      return { success: false, canceled: true, exitCode: res.code };
+    }
+    if (res.notFound) {
+      const msg = `${name} ist auf diesem PC nicht verfuegbar.`;
+      job?.finish('error', msg, { autoRemoveMs: 6000 });
+      return { success: false, exitCode: res.code, error: msg };
+    }
+    if (res.code === 0) {
+      const msg = upgrade ? `Erfolgreich ueber ${name} aktualisiert.` : `Erfolgreich ueber ${name} installiert.`;
+      job?.finish('done', msg, { autoRemoveMs: 4000 });
+      return { success: true, exitCode: 0 };
+    }
+
+    const errMsg = (res.stderr || res.stdout || res.error || `${name}-Fehlercode ${res.code}`).trim();
+    job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
+    return { success: false, exitCode: res.code, error: errMsg };
   };
 
   return {
@@ -198,48 +405,29 @@ export function createPowerShellGalleryProvider({
       manageSources: true,
     },
 
-    async checkAvailability({ signal = null } = {}) {
-      try {
-        const res = await runRuntime('$PSVersionTable.PSVersion.ToString()', { signal, timeoutMs: 10000 });
-        if (res.notFound || res.code !== 0) {
-          return {
-            available: false,
-            version: null,
-            binaryPath: null,
-            error: res.error || res.stderr || `${name} (${binary}) ist auf diesem PC nicht verfuegbar.`,
-          };
-        }
-        return {
-          available: true,
-          version: parsePowerShellVersionOutput(res.stdout),
-          binaryPath: res.binaryPath || binary,
-          error: null,
-        };
-      } catch (err) {
-        return {
-          available: false,
-          version: null,
-          binaryPath: null,
-          error: err?.message || `Fehler beim Pruefen von ${name}.`,
-        };
-      }
-    },
+    checkAvailability,
 
-    async isAvailable(opts = {}) {
-      return this.checkAvailability(opts);
+    async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+      return checkAvailability(opts);
     },
 
     installManager:
       canInstallManager && wingetId
         ? createWingetBootstrapRunner({ wingetId, action: 'install', name })
-        : async () => ({ success: false, error: `${name} ist eine integrierte Windows-Systemkomponente.` }),
+        : async (): Promise<ProviderActionResult> => ({
+            success: false,
+            error: `${name} ist eine integrierte Windows-Systemkomponente.`,
+          }),
 
     uninstallManager:
       canUninstallManager && wingetId
         ? createWingetBootstrapRunner({ wingetId, action: 'uninstall', name })
-        : async () => ({ success: false, error: `${name} ist eine integrierte Windows-Systemkomponente.` }),
+        : async (): Promise<ProviderActionResult> => ({
+            success: false,
+            error: `${name} ist eine integrierte Windows-Systemkomponente.`,
+          }),
 
-    async search(query, { limit = 25, signal = null } = {}) {
+    async search(query: string, { limit = 25, signal = null }: ProviderSearchOptions = {}) {
       const cleanQuery = String(query || '').trim();
       if (cleanQuery.length < 2) {
         return { success: false, results: [], error: 'Bitte mindestens 2 Zeichen eingeben.' };
@@ -256,8 +444,8 @@ export function createPowerShellGalleryProvider({
           results,
           hint: results.length === 0 ? 'Keine PowerShell-Gallery-Treffer gefunden.' : '',
         };
-      } catch (err) {
-        if (signal?.aborted || err?.name === 'AbortError') {
+      } catch (err: unknown) {
+        if (signal?.aborted || isAbortError(err)) {
           return { success: false, results: [], canceled: true };
         }
       }
@@ -287,62 +475,35 @@ export function createPowerShellGalleryProvider({
       };
     },
 
-    async listInstalled({ signal = null } = {}) {
-      const listScript = preferPsResourceGet
-        ? `
-          $ErrorActionPreference = 'SilentlyContinue'
-          if (Get-Command Get-InstalledPSResource -ErrorAction SilentlyContinue) {
-            $mods = @(Get-InstalledPSResource | Select-Object Name,@{Name='Version';Expression={[string]$_.Version}},Author,Description,@{Name='ProjectUri';Expression={[string]$_.ProjectUri}},@{Name='LicenseUri';Expression={[string]$_.LicenseUri}})
-          } else {
-            $mods = @(Get-InstalledModule | Select-Object Name,@{Name='Version';Expression={[string]$_.Version}},Author,Description,@{Name='ProjectUri';Expression={[string]$_.ProjectUri}},@{Name='LicenseUri';Expression={[string]$_.LicenseUri}})
-          }
-          ConvertTo-Json -InputObject $mods -Depth 3 -Compress
-        `
-        : `
-          $ErrorActionPreference = 'SilentlyContinue'
-          $mods = @(Get-InstalledModule | Select-Object Name,@{Name='Version';Expression={[string]$_.Version}},Author,Description,@{Name='ProjectUri';Expression={[string]$_.ProjectUri}},@{Name='LicenseUri';Expression={[string]$_.LicenseUri}})
-          ConvertTo-Json -InputObject $mods -Depth 3 -Compress
-        `;
+    listInstalled,
 
-      const res = await runRuntime(listScript, { signal, timeoutMs: 60000 });
-      if (res.aborted) return { success: false, packages: [], canceled: true };
-      if (res.notFound || (res.code !== 0 && !res.stdout)) {
-        return {
-          success: false,
-          packages: [],
-          error: res.error || res.stderr || `${name} Get-InstalledModule fehlgeschlagen.`,
-        };
-      }
-
-      const packages = parsePsInstalledModulesJson(res.stdout, { packageManager: id });
-      return { success: true, packages };
-    },
-
-    async listUpgrades({ signal = null } = {}) {
-      const installed = await this.listInstalled({ signal });
+    async listUpgrades({ signal = null }: ProviderListUpgradesOptions = {}): Promise<ProviderListUpgradesResponse> {
+      const installed = await listInstalled({ signal });
       if (installed.canceled) return { success: false, upgrades: [], canceled: true };
       if (!installed.success) return { success: false, upgrades: [], error: installed.error };
 
-      const list = installed.packages.filter((p) => isValidPsModuleName(p.packageId));
+      const list = (installed.packages || []).filter((p) => p.packageId && isValidPsModuleName(p.packageId));
       if (list.length === 0) return { success: true, upgrades: [] };
 
-      const upgrades = [];
-      const executing = new Set();
+      const upgrades: ProviderUpgradeEntry[] = [];
+      const executing = new Set<Promise<void>>();
       const concurrency = 6;
 
       for (const pkg of list) {
         if (signal?.aborted) break;
-        const task = (async () => {
+        const pkgId = String(pkg.packageId || '');
+        if (!pkgId) continue;
+        const task = (async (): Promise<void> => {
           try {
-            const latest = await fetchShowFresh(pkg.packageId, { signal });
+            const latest = await fetchShowFresh(pkgId, { signal });
             if (!latest?.version) return;
             const isOutdated = pkg.version ? compareVersions(latest.version, pkg.version, 4) > 0 : false;
             if (isOutdated) {
               upgrades.push({
                 packageManager: id,
-                packageId: pkg.packageId,
-                id: pkg.packageId,
-                name: pkg.name || pkg.packageId,
+                packageId: pkgId,
+                id: pkgId,
+                name: pkg.name || pkgId,
                 installedVersion: pkg.version,
                 availableVersion: latest.version,
                 source: id,
@@ -365,7 +526,10 @@ export function createPowerShellGalleryProvider({
       return { success: true, upgrades };
     },
 
-    async show(packageId, { forceRefresh = false, signal = null } = {}) {
+    async show(
+      packageId: string,
+      { forceRefresh = false, signal = null }: ProviderShowOptions = {}
+    ): Promise<ProviderShowResponse> {
       const cleanId = String(packageId || '').trim();
       if (!cleanId) {
         return {
@@ -373,14 +537,16 @@ export function createPowerShellGalleryProvider({
           package: null,
           fromCache: false,
           isStale: false,
-          updatedAt: null,
+          updatedAt: undefined,
           error: 'Kein PowerShell-Modulname angegeben.',
         };
       }
 
       const cacheKey = `psgallery:show:${cleanId.toLowerCase()}`;
       const cache = getWingetCache();
-      const res = await cache.getOrFetch(cacheKey, () => fetchShowFresh(cleanId, { signal }), { forceRefresh });
+      const res = await cache.getOrFetch<PsGalleryShowResult>(cacheKey, () => fetchShowFresh(cleanId, { signal }), {
+        forceRefresh,
+      });
 
       if (!res.data) {
         return {
@@ -388,105 +554,32 @@ export function createPowerShellGalleryProvider({
           package: null,
           fromCache: false,
           isStale: false,
-          updatedAt: null,
+          updatedAt: undefined,
           error: res.error || `PowerShell-Modul "${cleanId}" nicht gefunden.`,
         };
       }
 
+      const pkg: ProviderShowPackage = { ...res.data, packageManager: id };
       return {
         success: true,
-        package: { ...res.data, packageManager: id },
+        package: pkg,
         fromCache: res.fromCache,
         isStale: res.isStale,
-        updatedAt: res.updatedAt,
-        error: res.error,
+        updatedAt: res.updatedAt ?? undefined,
+        error: res.error || undefined,
       };
     },
 
-    async install(packageId, { upgrade = false, version = '', itemName = '', signal = null, useJob = true } = {}) {
-      const cleanId = String(packageId || '').trim();
-      if (!isValidPsModuleName(cleanId)) {
-        return { success: false, error: 'Ungueltiger PowerShell-Modulname angegeben.' };
-      }
+    install,
 
-      const cleanVer = String(version || '').trim();
-      if (cleanVer && !/^[A-Za-z0-9._+-]+$/.test(cleanVer)) {
-        return { success: false, error: 'Ungueltige Versionsangabe.' };
-      }
-
-      const safeId = escapeSingleQuotedPs(cleanId);
-      const safeVer = escapeSingleQuotedPs(cleanVer);
-      const psGetVersionArg = cleanVer ? `-RequiredVersion '${safeVer}'` : '';
-      const psResVersionArg = cleanVer ? `-Version '${safeVer}'` : '';
-
-      const fallbackCmd =
-        upgrade && !cleanVer
-          ? `Update-Module -Name '${safeId}' -Force`
-          : `Install-Module -Name '${safeId}' ${psGetVersionArg} -Scope CurrentUser -Force -AllowClobber`;
-
-      const psScript = preferPsResourceGet
-        ? `
-          $ErrorActionPreference = 'Stop'
-          if (Get-Command ${upgrade && !cleanVer ? 'Update-PSResource' : 'Install-PSResource'} -ErrorAction SilentlyContinue) {
-            ${
-              upgrade && !cleanVer
-                ? `Update-PSResource -Name '${safeId}' -TrustRepository -Quiet`
-                : `Install-PSResource -Name '${safeId}' ${psResVersionArg} -Scope CurrentUser -TrustRepository -AcceptLicense -Quiet`
-            }
-          } else {
-            ${fallbackCmd}
-          }
-        `
-        : `
-          $ErrorActionPreference = 'Stop'
-          ${fallbackCmd}
-        `;
-
-      let job = null;
-      if (useJob) {
-        job = createJob({
-          type: upgrade ? `${id}-upgrade` : `${id}-install`,
-          title: `${name}-${upgrade ? 'Update' : 'Installation'}: ${itemName || cleanId}`,
-          dedupeKey: `${id}-install:${cleanId.toLowerCase()}`,
-          cancelable: true,
-        });
-        if (!job) return { success: false, alreadyRunning: true, error: `${name}-Aktion laeuft bereits.` };
-        job.update(
-          null,
-          upgrade
-            ? `Aktualisiere ${itemName || cleanId} via ${name}...`
-            : `Installiere ${itemName || cleanId} via ${name}...`
-        );
-      }
-
-      const activeSignal = job ? job.signal : signal;
-      const res = await runRuntime(psScript, { signal: activeSignal, timeoutMs: INSTALL_TIMEOUT_MS });
-
-      if (activeSignal?.aborted || res.aborted) {
-        job?.finish('canceled', `${name}-Aktion abgebrochen.`, { autoRemoveMs: 3500 });
-        return { success: false, canceled: true, exitCode: res.code };
-      }
-      if (res.notFound) {
-        const msg = `${name} ist auf diesem PC nicht verfuegbar.`;
-        job?.finish('error', msg, { autoRemoveMs: 6000 });
-        return { success: false, exitCode: res.code, error: msg };
-      }
-      if (res.code === 0) {
-        const msg = upgrade ? `Erfolgreich ueber ${name} aktualisiert.` : `Erfolgreich ueber ${name} installiert.`;
-        job?.finish('done', msg, { autoRemoveMs: 4000 });
-        return { success: true, exitCode: 0 };
-      }
-
-      const errMsg = (res.stderr || res.stdout || res.error || `${name}-Fehlercode ${res.code}`).trim();
-      job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
-      return { success: false, exitCode: res.code, error: errMsg };
+    async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
+      return install(packageId, { ...opts, upgrade: true });
     },
 
-    async upgrade(packageId, opts = {}) {
-      return this.install(packageId, { ...opts, upgrade: true });
-    },
-
-    async uninstall(packageId, { itemName = '', signal = null, useJob = true } = {}) {
+    async uninstall(
+      packageId: string,
+      { itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+    ): Promise<ProviderActionResult> {
       const cleanId = String(packageId || '').trim();
       if (!isValidPsModuleName(cleanId)) {
         return { success: false, error: 'Ungueltiger PowerShell-Modulname angegeben.' };
@@ -507,7 +600,7 @@ export function createPowerShellGalleryProvider({
           Uninstall-Module -Name '${safeId}' -AllVersions -Force
         `;
 
-      let job = null;
+      let job: JobHandle | null = null;
       if (useJob) {
         job = createJob({
           type: `${id}-uninstall`,
@@ -534,7 +627,7 @@ export function createPowerShellGalleryProvider({
       return { success: false, exitCode: res.code, error: errMsg };
     },
 
-    async listSources({ signal = null } = {}) {
+    async listSources({ signal = null }: { signal?: AbortSignal | null } = {}): Promise<ProviderSourcesResponse> {
       const listScript = preferPsResourceGet
         ? `
           $ErrorActionPreference = 'Stop'
@@ -551,13 +644,14 @@ export function createPowerShellGalleryProvider({
           ConvertTo-Json -InputObject $repos -Depth 3 -Compress
         `;
 
+      const templates = (PROVIDER_SOURCE_TEMPLATES[id] || []).map((t) => ({ ...t }));
       const res = await runRuntime(listScript, { signal, timeoutMs: 30000 });
       if (res.aborted) return { success: false, canceled: true, sources: [] };
       if (res.notFound || (res.code !== 0 && !res.stdout)) {
         return {
           success: false,
           sources: [],
-          templates: PROVIDER_SOURCE_TEMPLATES[id] || [],
+          templates,
           requiresAdmin: false,
           mode: 'cli',
           error: res.error || res.stderr || `${name}-Repositories konnten nicht gelesen werden.`,
@@ -573,12 +667,15 @@ export function createPowerShellGalleryProvider({
         mode: 'cli',
         requiresAdmin: false,
         sources,
-        templates: PROVIDER_SOURCE_TEMPLATES[id] || [],
+        templates,
         hint: `Verwaltet Paketquellen direkt ueber ${preferPsResourceGet ? 'PSResourceGet / PowerShellGet' : 'PowerShellGet'} in ${name}.`,
       };
     },
 
-    async addSource({ name: sourceName = '', url = '' } = {}, { signal = null } = {}) {
+    async addSource(
+      { name: sourceName = '', url = '' }: ProviderSourceSpec = {},
+      { signal = null }: { signal?: AbortSignal | null } = {}
+    ): Promise<ProviderActionResult> {
       const cleanName = String(sourceName || '').trim();
       const cleanUrl = String(url || '').trim();
       if (!isValidSourceName(cleanName)) {
@@ -628,7 +725,10 @@ export function createPowerShellGalleryProvider({
       };
     },
 
-    async removeSource(sourceName, { signal = null } = {}) {
+    async removeSource(
+      sourceName: string,
+      { signal = null }: { signal?: AbortSignal | null } = {}
+    ): Promise<ProviderActionResult> {
       const cleanName = String(sourceName || '').trim();
       if (!isValidSourceName(cleanName)) {
         return { success: false, error: 'Ungueltiger Repository-Name.' };

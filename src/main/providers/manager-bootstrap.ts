@@ -1,9 +1,64 @@
 import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runCli, runElevatedPowerShell, runPowerShellScript } from './cli-runner.js';
-import { checkProviderAvailability, getProvider } from './registry.ts';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { findBinaryPath, runCli, runElevatedPowerShell, runPowerShellScript } from './cli-runner.ts';
+import {
+  checkProviderAvailability,
+  getProvider,
+  type ProviderActionResult,
+  type ProviderAvailability,
+  type ProviderBootstrapOptions,
+  type RegisteredProvider,
+} from './registry.ts';
 
-function extractDefaultVersion(stdout) {
+interface CliAvailabilityCheckerConfig {
+  binary: string;
+  versionArgs?: readonly string[];
+  parseVersion?: ((stdout: string, stderr: string) => string | null) | null;
+  extraPaths?: readonly string[] | (() => readonly string[]);
+  timeoutMs?: number;
+  notFoundMessage?: string;
+}
+
+interface PowerShellBootstrapConfig {
+  script: string;
+  requiresAdmin?: boolean;
+  label?: string;
+  timeoutMs?: number;
+}
+
+interface WingetBootstrapConfig {
+  wingetId: string;
+  action?: 'install' | 'uninstall';
+  name?: string;
+  scope?: 'user' | 'machine' | '';
+}
+
+interface ProviderManagerBootstrapDeps {
+  getProviderFn?: (id: string) => RegisteredProvider | null;
+  checkAvailabilityFn?: (id: string) => Promise<ProviderAvailability>;
+  createJobFn?: typeof createJob;
+}
+
+export interface ProviderManagerBootstrapResult {
+  success: boolean;
+  providerId: string;
+  alreadyRunning?: boolean;
+  canceled?: boolean;
+  availability?: ProviderAvailability | null;
+  rebootRequired?: boolean;
+  error?: string;
+  [key: string]: unknown;
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function extractDefaultVersion(stdout: string): string | null {
   const clean = String(stdout || '').trim();
   if (!clean) return null;
   const firstLine = clean.split(/\r?\n/)[0]?.trim() || '';
@@ -12,9 +67,8 @@ function extractDefaultVersion(stdout) {
 }
 
 /**
- * Erzeugt einen standardisierten checkAvailability()-Hook für CLI-basierte Paketmanager.
+ * Erzeugt einen standardisierten checkAvailability()-Hook fuer CLI-basierte Paketmanager.
  * Wirft niemals bei fehlender Binary, sondern liefert { available, version, binaryPath, error }.
- * @param {{ binary: string, versionArgs?: string[], parseVersion?: ((stdout: string, stderr: string) => string | null) | null, extraPaths?: string[] | (() => string[]), timeoutMs?: number, notFoundMessage?: string }} config
  */
 export function createCliAvailabilityChecker({
   binary,
@@ -23,8 +77,12 @@ export function createCliAvailabilityChecker({
   extraPaths = [],
   timeoutMs = 8000,
   notFoundMessage = '',
-}) {
-  return async function checkAvailability({ signal = null } = {}) {
+}: CliAvailabilityCheckerConfig): (opts?: { signal?: AbortSignal | null }) => Promise<ProviderAvailability> {
+  return async function checkAvailability({
+    signal = null,
+  }: {
+    signal?: AbortSignal | null;
+  } = {}): Promise<ProviderAvailability> {
     try {
       const resolvedExtra = typeof extraPaths === 'function' ? extraPaths() : extraPaths;
       const binaryPath = await findBinaryPath(binary, { signal, timeoutMs, extraPaths: resolvedExtra });
@@ -65,12 +123,12 @@ export function createCliAvailabilityChecker({
         binaryPath: binaryPath || executable,
         error: null,
       };
-    } catch (err) {
+    } catch (err: unknown) {
       return {
         available: false,
         version: null,
         binaryPath: null,
-        error: err?.message || `Fehler beim Prüfen von ${binary}.`,
+        error: getErrorMessage(err, `Fehler beim Prüfen von ${binary}.`),
       };
     }
   };
@@ -78,15 +136,17 @@ export function createCliAvailabilityChecker({
 
 /**
  * Erzeugt einen Bootstrap-Hook (Install/Uninstall) auf Basis eines PowerShell-Skripts (optional mit UAC).
- * @param {{ script: string, requiresAdmin?: boolean, label?: string, timeoutMs?: number }} config
  */
 export function createPowerShellBootstrapRunner({
   script,
   requiresAdmin = false,
   label = '',
   timeoutMs = 15 * 60 * 1000,
-}) {
-  return async function runBootstrap({ signal = null, onProgress = null } = {}) {
+}: PowerShellBootstrapConfig): (opts?: ProviderBootstrapOptions) => Promise<ProviderActionResult> {
+  return async function runBootstrap({
+    signal = null,
+    onProgress = null,
+  }: ProviderBootstrapOptions = {}): Promise<ProviderActionResult> {
     onProgress?.(null, label || 'Führe PowerShell-Aktion aus...');
     const res = requiresAdmin
       ? await runElevatedPowerShell(script, { signal, timeoutMs, onProgress })
@@ -124,11 +184,18 @@ export function createPowerShellBootstrapRunner({
 }
 
 /**
- * Erzeugt einen Bootstrap-Hook (Install/Uninstall) über Winget.
- * @param {{ wingetId: string, action?: 'install' | 'uninstall', name?: string, scope?: 'user' | 'machine' | '' }} config
+ * Erzeugt einen Bootstrap-Hook (Install/Uninstall) ueber Winget.
  */
-export function createWingetBootstrapRunner({ wingetId, action = 'install', name = '', scope = '' }) {
-  return async function runWingetBootstrap({ signal = null, onProgress = null } = {}) {
+export function createWingetBootstrapRunner({
+  wingetId,
+  action = 'install',
+  name = '',
+  scope = '',
+}: WingetBootstrapConfig): (opts?: ProviderBootstrapOptions) => Promise<ProviderActionResult> {
+  return async function runWingetBootstrap({
+    signal = null,
+    onProgress = null,
+  }: ProviderBootstrapOptions = {}): Promise<ProviderActionResult> {
     const cleanId = String(wingetId || '').trim();
     if (!cleanId) {
       return { success: false, error: 'Keine Winget-ID für Manager-Bootstrap konfiguriert.' };
@@ -186,11 +253,12 @@ export function createWingetBootstrapRunner({ wingetId, action = 'install', name
 }
 
 /**
- * Installiert einen registrierten Paketmanager über den Job-Manager und prüft danach automatisch die Verfügbarkeit.
- * @param {string} providerId
- * @param {{ getProviderFn?: (id: string) => any, checkAvailabilityFn?: (id: string) => Promise<any>, createJobFn?: (opts: any) => any }} [deps]
+ * Installiert einen registrierten Paketmanager ueber den Job-Manager und prueft danach automatisch die Verfuegbarkeit.
  */
-export async function installProviderManager(providerId, deps = {}) {
+export async function installProviderManager(
+  providerId: string,
+  deps: ProviderManagerBootstrapDeps = {}
+): Promise<ProviderManagerBootstrapResult> {
   const resolveProvider = deps.getProviderFn || getProvider;
   const verifyAvailability = deps.checkAvailabilityFn || checkProviderAvailability;
   const startJob = deps.createJobFn || createJob;
@@ -207,7 +275,7 @@ export async function installProviderManager(providerId, deps = {}) {
     };
   }
 
-  const job = startJob({
+  const job: JobHandle | null = startJob({
     type: 'provider-install',
     title: `Paketmanager installieren: ${provider.name}`,
     dedupeKey: `provider-manager:${provider.id}`,
@@ -264,9 +332,9 @@ export async function installProviderManager(providerId, deps = {}) {
       availability,
       error: errMsg,
     };
-  } catch (err) {
+  } catch (err: unknown) {
     const availability = await verifyAvailability(provider.id).catch(() => null);
-    const errMsg = err?.message || `Fehler bei der Installation von ${provider.name}.`;
+    const errMsg = getErrorMessage(err, `Fehler bei der Installation von ${provider.name}.`);
     job.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
     return {
       success: false,
@@ -278,11 +346,12 @@ export async function installProviderManager(providerId, deps = {}) {
 }
 
 /**
- * Deinstalliert einen registrierten Paketmanager über den Job-Manager und prüft danach automatisch die Verfügbarkeit.
- * @param {string} providerId
- * @param {{ getProviderFn?: (id: string) => any, checkAvailabilityFn?: (id: string) => Promise<any>, createJobFn?: (opts: any) => any }} [deps]
+ * Deinstalliert einen registrierten Paketmanager ueber den Job-Manager und prueft danach automatisch die Verfuegbarkeit.
  */
-export async function uninstallProviderManager(providerId, deps = {}) {
+export async function uninstallProviderManager(
+  providerId: string,
+  deps: ProviderManagerBootstrapDeps = {}
+): Promise<ProviderManagerBootstrapResult> {
   const resolveProvider = deps.getProviderFn || getProvider;
   const verifyAvailability = deps.checkAvailabilityFn || checkProviderAvailability;
   const startJob = deps.createJobFn || createJob;
@@ -299,7 +368,7 @@ export async function uninstallProviderManager(providerId, deps = {}) {
     };
   }
 
-  const job = startJob({
+  const job: JobHandle | null = startJob({
     type: 'provider-uninstall',
     title: `Paketmanager deinstallieren: ${provider.name}`,
     dedupeKey: `provider-manager:${provider.id}`,
@@ -353,9 +422,9 @@ export async function uninstallProviderManager(providerId, deps = {}) {
       availability,
       error: errMsg,
     };
-  } catch (err) {
+  } catch (err: unknown) {
     const availability = await verifyAvailability(provider.id).catch(() => null);
-    const errMsg = err?.message || `Fehler bei der Deinstallation von ${provider.name}.`;
+    const errMsg = getErrorMessage(err, `Fehler bei der Deinstallation von ${provider.name}.`);
     job.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
     return {
       success: false,

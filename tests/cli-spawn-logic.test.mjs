@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { runCli } from '../src/main/providers/cli-runner.js';
+import { runCli } from '../src/main/providers/cli-runner.ts';
 import {
   buildCmdExeCommandLine,
   buildSafeSpawnSpec,

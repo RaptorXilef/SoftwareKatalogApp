@@ -140,9 +140,9 @@ import {
 import { cancelJob, createJob, dismissJob, getJobsSnapshot } from './jobs.ts';
 import { appLog, flushAppLogsSync } from './logger.ts';
 import { registerMediaScheme, setupMediaProtocolHandler } from './media-protocol.ts';
-import { installProviderManager, uninstallProviderManager } from './providers/manager-bootstrap.js';
-import { installLocalMsi, readMsiFileMetadata } from './providers/msi-provider.js';
-import { useNvmVersion } from './providers/nvm-provider.js';
+import { installProviderManager, uninstallProviderManager } from './providers/manager-bootstrap.ts';
+import { installLocalMsi, readMsiFileMetadata } from './providers/msi-provider.ts';
+import { useNvmVersion } from './providers/nvm-provider.ts';
 import {
   addProviderSource,
   checkAllProvidersAvailability,
@@ -181,23 +181,23 @@ import {
   openVisualLinkPicker,
   openVisualScraper,
   searchWinget,
-} from './web-updater.js';
+} from './web-updater.ts';
+import {
+  clearIconCache,
+  extractCachedAppIcon,
+  extractExeIcon,
+  getIconCacheStats,
+  releaseIdleMemoryCaches,
+} from './windows-icon-extractor.ts';
+import { executeAndVerifyInstaller, recordInnoInfFile, uninstallSoftware } from './windows-installer-runner.ts';
 import {
   autoDetectAllMissingPaths,
   autoDetectPath,
   checkOnlineProviderUpgrades,
-  clearIconCache,
-  executeAndVerifyInstaller,
-  extractCachedAppIcon,
-  extractExeIcon,
-  getIconCacheStats,
   getInstalledApps,
-  recordInnoInfFile,
-  releaseIdleMemoryCaches,
   scanInstalledSoftware,
   scanLocalVersions,
-  uninstallSoftware,
-} from './windows-tools.js';
+} from './windows-registry-scanner.ts';
 
 function getErrorMessage(err: unknown, fallback = 'Unbekannter Fehler'): string {
   if (err instanceof Error && err.message) return err.message;

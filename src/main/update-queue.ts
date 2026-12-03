@@ -24,8 +24,8 @@ import { getConfig } from './config.ts';
 import { isAdminSessionActive, isProcessElevated, startAdminSession } from './elevated-helper.ts';
 import { broadcastIpcEvent } from './ipc-typed.ts';
 import { getProvider } from './providers/registry.ts';
-import { downloadWebUpdate } from './web-updater.js';
-import { executeAndVerifyInstaller, uninstallSoftware } from './windows-tools.js';
+import { downloadWebUpdate } from './web-updater.ts';
+import { executeAndVerifyInstaller, uninstallSoftware } from './windows-installer-runner.ts';
 
 type EnqueueAdminPromptInfo = {
   attempted: boolean;

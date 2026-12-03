@@ -25,8 +25,9 @@ import { getConfig, getDataFolder } from './config.ts';
 import { createJob } from './jobs.ts';
 import { getProvider } from './providers/registry.ts';
 import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.ts';
-import { downloadWebUpdate } from './web-updater.js';
-import { executeAndVerifyInstaller, scanInstalledSoftware, scanLocalVersions } from './windows-tools.js';
+import { downloadWebUpdate } from './web-updater.ts';
+import { executeAndVerifyInstaller } from './windows-installer-runner.ts';
+import { scanInstalledSoftware, scanLocalVersions } from './windows-registry-scanner.ts';
 
 interface ArchiveSaveSpec {
   saveMode?: string;

@@ -16,8 +16,8 @@ import { saveInstalledSnapshotAsync } from './installed-snapshot.ts';
 import { listProvidersInfo } from './providers/registry.ts';
 import { resolveAppIconPath } from './tray-service.ts';
 import { enqueueUpdates, getQueueState, waitForQueueIdle } from './update-queue.ts';
-import { checkAllWebVersions } from './web-updater.js';
-import { scanInstalledSoftware } from './windows-tools.js';
+import { checkAllWebVersions } from './web-updater.ts';
+import { scanInstalledSoftware } from './windows-registry-scanner.ts';
 
 const defaultBackgroundUpdater = createBackgroundUpdater({
   getConfigFn: getConfig,

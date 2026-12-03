@@ -12,15 +12,41 @@ import {
   parseVcpkgVersionOutput,
 } from '../../shared/vcpkg-parser.ts';
 import { getConfig, saveConfig } from '../config.ts';
-import { createJob } from '../jobs.ts';
-import { findBinaryPath, runCli } from './cli-runner.js';
-import { getWingetCache } from './winget-provider.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { type CliResult, findBinaryPath, runCli } from './cli-runner.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderBootstrapOptions,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListInstalledResponse,
+  ProviderListUpgradesOptions,
+  ProviderListUpgradesResponse,
+  ProviderSearchOptions,
+  ProviderShowOptions,
+  ProviderShowPackage,
+  ProviderShowResponse,
+  ProviderUninstallOptions,
+} from './registry.ts';
+import { getWingetCache } from './winget-provider.ts';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
 const VCPKG_REPO_URL = 'https://github.com/microsoft/vcpkg.git';
 
-async function resolveVcpkgLocation(signal = null) {
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+async function resolveVcpkgLocation(
+  signal: AbortSignal | null = null
+): Promise<{ binaryPath: string | null; rootDir: string }> {
   const cfgRoot = String(getConfig().providerSettings?.vcpkgRoot || '').trim();
   const envRoot = String(process.env.VCPKG_ROOT || '').trim();
 
@@ -46,7 +72,10 @@ async function resolveVcpkgLocation(signal = null) {
   return { binaryPath: null, rootDir: fallbackRoot };
 }
 
-async function runVcpkg(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function runVcpkg(
+  args: readonly string[],
+  { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+): Promise<CliResult> {
   const { binaryPath, rootDir } = await resolveVcpkgLocation(signal);
   if (!binaryPath) {
     return {
@@ -65,7 +94,10 @@ async function runVcpkg(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } 
   return runCli(binaryPath, args, { signal, timeoutMs, env, windowsHide: true });
 }
 
-async function fetchVcpkgShowFresh(packageId, { signal = null } = {}) {
+async function fetchVcpkgShowFresh(
+  packageId: string,
+  { signal = null }: { signal?: AbortSignal | null } = {}
+): Promise<ProviderShowPackage> {
   const basePort = extractVcpkgBasePort(packageId);
   if (!basePort || !isValidVcpkgPortName(basePort)) {
     throw new Error(`Ungueltiger vcpkg-Port-Name: "${packageId}".`);
@@ -77,7 +109,7 @@ async function fetchVcpkgShowFresh(packageId, { signal = null } = {}) {
     if (fs.existsSync(manifestPath)) {
       const raw = await fs.promises.readFile(manifestPath, 'utf-8');
       const parsed = parseVcpkgManifestJson(raw, packageId);
-      if (parsed) return parsed;
+      if (parsed) return { ...parsed };
     }
   }
 
@@ -128,7 +160,7 @@ export const vcpkgProvider = {
     supportsArchiveDownload: false,
   },
 
-  async checkAvailability({ signal = null } = {}) {
+  async checkAvailability({ signal = null }: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
     try {
       const { binaryPath, rootDir } = await resolveVcpkgLocation(signal);
       if (!binaryPath) {
@@ -155,21 +187,24 @@ export const vcpkgProvider = {
         binaryPath,
         error: null,
       };
-    } catch (err) {
+    } catch (err: unknown) {
       return {
         available: false,
         version: null,
         binaryPath: null,
-        error: err?.message || 'Fehler beim Pruefen von vcpkg.',
+        error: getErrorMessage(err, 'Fehler beim Pruefen von vcpkg.'),
       };
     }
   },
 
-  async isAvailable(opts = {}) {
-    return this.checkAvailability(opts);
+  async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+    return vcpkgProvider.checkAvailability(opts);
   },
 
-  async installManager({ signal = null, onProgress = null } = {}) {
+  async installManager({
+    signal = null,
+    onProgress = null,
+  }: ProviderBootstrapOptions = {}): Promise<ProviderActionResult> {
     onProgress?.(5, 'Pruefe Git-Verfuegbarkeit...');
     const gitBin = await findBinaryPath('git.exe', { signal, timeoutMs: 5000 });
     const gitCheck = await runCli(gitBin || 'git', ['--version'], { signal, timeoutMs: 8000, windowsHide: true });
@@ -249,7 +284,10 @@ export const vcpkgProvider = {
     return { success: true, vcpkgRoot: targetDir };
   },
 
-  async uninstallManager({ signal = null, onProgress = null } = {}) {
+  async uninstallManager({
+    signal = null,
+    onProgress = null,
+  }: ProviderBootstrapOptions = {}): Promise<ProviderActionResult> {
     const { binaryPath, rootDir } = await resolveVcpkgLocation(signal);
     const targetDir = rootDir || (binaryPath ? path.dirname(binaryPath) : '');
     if (!targetDir || !fs.existsSync(targetDir)) {
@@ -282,7 +320,7 @@ export const vcpkgProvider = {
     return { success: true };
   },
 
-  async search(query, { limit = 25, signal = null } = {}) {
+  async search(query: string, { limit = 25, signal = null }: ProviderSearchOptions = {}) {
     const cleanQuery = String(query || '').trim();
     if (cleanQuery.length < 2) {
       return { success: false, results: [], error: 'Bitte mindestens 2 Zeichen eingeben.' };
@@ -309,7 +347,7 @@ export const vcpkgProvider = {
     };
   },
 
-  async listInstalled({ signal = null } = {}) {
+  async listInstalled({ signal = null }: ProviderListInstalledOptions = {}): Promise<ProviderListInstalledResponse> {
     const res = await runVcpkg(['list'], { signal, timeoutMs: 45000 });
     if (res.aborted) return { success: false, packages: [], canceled: true };
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
@@ -324,7 +362,7 @@ export const vcpkgProvider = {
     return { success: true, packages };
   },
 
-  async listUpgrades({ signal = null } = {}) {
+  async listUpgrades({ signal = null }: ProviderListUpgradesOptions = {}): Promise<ProviderListUpgradesResponse> {
     const res = await runVcpkg(['upgrade'], { signal, timeoutMs: 60000 });
     if (res.aborted) return { success: false, upgrades: [], canceled: true };
     if (res.notFound || (res.code !== 0 && !res.stdout)) {
@@ -339,7 +377,10 @@ export const vcpkgProvider = {
     return { success: true, upgrades };
   },
 
-  async show(packageId, { forceRefresh = false, signal = null } = {}) {
+  async show(
+    packageId: string,
+    { forceRefresh = false, signal = null }: ProviderShowOptions = {}
+  ): Promise<ProviderShowResponse> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) {
       return {
@@ -347,7 +388,7 @@ export const vcpkgProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: 'Kein vcpkg-Port angegeben.',
       };
     }
@@ -355,7 +396,9 @@ export const vcpkgProvider = {
     const basePort = extractVcpkgBasePort(cleanId) || cleanId;
     const cacheKey = `vcpkg:show:${basePort.toLowerCase()}`;
     const cache = getWingetCache();
-    const res = await cache.getOrFetch(cacheKey, () => fetchVcpkgShowFresh(cleanId, { signal }), { forceRefresh });
+    const res = await cache.getOrFetch<ProviderShowPackage>(cacheKey, () => fetchVcpkgShowFresh(cleanId, { signal }), {
+      forceRefresh,
+    });
 
     if (!res.data) {
       return {
@@ -363,7 +406,7 @@ export const vcpkgProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: res.error || `vcpkg-Port "${cleanId}" nicht gefunden.`,
       };
     }
@@ -373,12 +416,15 @@ export const vcpkgProvider = {
       package: res.data,
       fromCache: res.fromCache,
       isStale: res.isStale,
-      updatedAt: res.updatedAt,
-      error: res.error,
+      updatedAt: res.updatedAt ?? undefined,
+      error: res.error || undefined,
     };
   },
 
-  async install(packageId, { upgrade = false, itemName = '', signal = null, useJob = true } = {}) {
+  async install(
+    packageId: string,
+    { upgrade = false, itemName = '', signal = null, useJob = true }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!upgrade && !isValidVcpkgPortName(cleanId)) {
       return { success: false, error: 'Ungueltiger vcpkg-Port-Name angegeben.' };
@@ -386,7 +432,7 @@ export const vcpkgProvider = {
 
     const args = upgrade ? ['upgrade', '--no-dry-run'] : ['install', cleanId];
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: upgrade ? 'vcpkg-upgrade' : 'vcpkg-install',
@@ -424,17 +470,20 @@ export const vcpkgProvider = {
     return { success: false, exitCode: res.code, error: errMsg };
   },
 
-  async upgrade(packageId, opts = {}) {
-    return this.install(packageId, { ...opts, upgrade: true });
+  async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
+    return vcpkgProvider.install(packageId, { ...opts, upgrade: true });
   },
 
-  async uninstall(packageId, { itemName = '', signal = null, useJob = true } = {}) {
+  async uninstall(
+    packageId: string,
+    { itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!isValidVcpkgPortName(cleanId)) {
       return { success: false, error: 'Ungueltiger vcpkg-Port-Name angegeben.' };
     }
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'vcpkg-uninstall',
@@ -460,4 +509,4 @@ export const vcpkgProvider = {
     job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
     return { success: false, exitCode: res.code, error: errMsg };
   },
-};
+} satisfies PackageProvider;

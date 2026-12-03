@@ -16,8 +16,8 @@ import { getConfig } from './config.ts';
 import { getProvider } from './providers/registry.ts';
 import { writeJsonAtomicSync } from './safe-json-store.ts';
 import { scanSingleFolder } from './scanner-bridge.ts';
-import { downloadWebUpdate } from './web-updater.js';
-import { extractCachedAppIcon } from './windows-tools.js';
+import { downloadWebUpdate } from './web-updater.ts';
+import { extractCachedAppIcon } from './windows-icon-extractor.ts';
 
 const ICON_EXTS = new Set(['.png', '.ico', '.svg', '.webp', '.jpg', '.jpeg', '.gif', '.avif']);
 

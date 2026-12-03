@@ -1,25 +1,73 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { CatalogItem } from '../../shared/ipc-contract.ts';
 import { scoreCatalogItem } from '../../shared/search.ts';
 import { compareVersions, extractVersion } from '../../shared/version.ts';
 import { loadCatalogWithLiveStatus } from '../catalog-service.ts';
 import { getConfig } from '../config.ts';
-import { executeAndVerifyInstaller } from '../windows-tools.js';
+import { executeAndVerifyInstaller } from '../windows-installer-runner.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderInstallOptions,
+  ProviderListInstalledResponse,
+  ProviderListUpgradesResponse,
+  ProviderSearchItem,
+  ProviderSearchOptions,
+  ProviderShowPackage,
+  ProviderShowResponse,
+  ProviderUpgradeEntry,
+} from './registry.ts';
 
-function getPrimarySetupFile(item) {
+interface ArchivePackageRecord extends ProviderSearchItem, ProviderShowPackage {
+  name: string;
+  packageManager: 'archive';
+  packageId: string;
+  id: string;
+  linkedPackageManager: string;
+  linkedPackageId: string;
+  version: string;
+  installedVersion: string;
+  shortDescription: string;
+  description: string;
+  tags: string[];
+  homepage: string;
+  isInstalled: boolean;
+  setupPath: string;
+  archivePath: string;
+  icon: string | null;
+  keepAllVersions: boolean;
+  installMode: string;
+  silentArgs: string;
+  innoInfFile: string;
+}
+
+function getPrimarySetupFile(item: CatalogItem): string {
   if (!Array.isArray(item.lastFiles) || item.lastFiles.length === 0) return '';
   return item.lastFiles[0] || '';
 }
 
-function toArchivePackage(item) {
+function extractArchiveHomepage(rawLinks: unknown): string {
+  if (!Array.isArray(rawLinks)) return '';
+  const entries = rawLinks.filter((entry): entry is { label?: string; url?: string } =>
+    Boolean(entry && typeof entry === 'object')
+  );
+  const preferred = entries.find((l) => typeof l.label === 'string' && /homepage|web/i.test(l.label) && l.url);
+  return String(preferred?.url || entries[0]?.url || '');
+}
+
+function toArchivePackage(item: CatalogItem): ArchivePackageRecord {
   const primarySetup = getPrimarySetupFile(item);
   const archiveVersion = primarySetup ? extractVersion(path.basename(primarySetup)) || '' : '';
+  const id = String(item.id || '');
+  const name = String(item.name || '');
 
   return {
-    name: item.name,
+    name,
     packageManager: 'archive',
-    packageId: item.id,
-    id: item.id,
+    packageId: id,
+    id,
     linkedPackageManager: item.packageManager || (item.wingetId ? 'winget' : ''),
     linkedPackageId: item.packageId || item.wingetId || '',
     version: archiveVersion || item.webVersion || '',
@@ -32,15 +80,15 @@ function toArchivePackage(item) {
       : '',
     description: item.description || '',
     tags: item.subCategories || [],
-    homepage: item.links?.find((l) => /homepage|web/i.test(l.label))?.url || item.links?.[0]?.url || '',
+    homepage: extractArchiveHomepage(item.links),
     isInstalled: Boolean(item.isInstalled),
     setupPath: primarySetup,
-    archivePath: item.path,
+    archivePath: String(item.path || ''),
     icon: item.icon || null,
     keepAllVersions: Boolean(item.keepAllVersions),
-    installMode: item.installMode || 'interactive',
-    silentArgs: item.silentArgs || '',
-    innoInfFile: item.innoInfFile || '',
+    installMode: typeof item.installMode === 'string' ? item.installMode : 'interactive',
+    silentArgs: typeof item.silentArgs === 'string' ? item.silentArgs : '',
+    innoInfFile: typeof item.innoInfFile === 'string' ? item.innoInfFile : '',
   };
 }
 
@@ -63,7 +111,7 @@ export const archiveProvider = {
     supportsArchiveDownload: false,
   },
 
-  async checkAvailability() {
+  async checkAvailability(): Promise<ProviderAvailability & { count: number }> {
     const cfg = getConfig();
     const items = loadCatalogWithLiveStatus();
     const anyOnline = Array.isArray(cfg.archiveRootsStatus) && cfg.archiveRootsStatus.some((r) => r.online);
@@ -77,26 +125,26 @@ export const archiveProvider = {
     };
   },
 
-  async isAvailable() {
-    return this.checkAvailability();
+  async isAvailable(): Promise<ProviderAvailability & { count: number }> {
+    return archiveProvider.checkAvailability();
   },
 
-  async installManager() {
+  async installManager(): Promise<ProviderActionResult> {
     return { success: false, error: 'Das lokale Archiv ist fest in die App integriert.' };
   },
 
-  async uninstallManager() {
+  async uninstallManager(): Promise<ProviderActionResult> {
     return { success: false, error: 'Das lokale Archiv ist fest in die App integriert.' };
   },
 
-  async search(query, { limit = 50 } = {}) {
+  async search(query: string, { limit = 50 }: ProviderSearchOptions = {}) {
     const items = loadCatalogWithLiveStatus();
     const q = String(query || '').trim();
     if (!q) {
       return { success: true, results: items.slice(0, limit).map(toArchivePackage) };
     }
 
-    const scored = [];
+    const scored: Array<{ score: number; pkg: ArchivePackageRecord }> = [];
     for (const item of items) {
       const res = scoreCatalogItem(item, q);
       if (res.matched) {
@@ -107,15 +155,15 @@ export const archiveProvider = {
     return { success: true, results: scored.slice(0, limit).map((entry) => entry.pkg) };
   },
 
-  async listInstalled() {
+  async listInstalled(): Promise<ProviderListInstalledResponse> {
     const items = loadCatalogWithLiveStatus();
     const installed = items.filter((item) => item.isInstalled || item.installedVersion).map(toArchivePackage);
     return { success: true, packages: installed };
   },
 
-  async listUpgrades() {
+  async listUpgrades(): Promise<ProviderListUpgradesResponse> {
     const items = loadCatalogWithLiveStatus();
-    const upgrades = [];
+    const upgrades: ProviderUpgradeEntry[] = [];
 
     for (const item of items) {
       const setupFile = getPrimarySetupFile(item);
@@ -139,7 +187,7 @@ export const archiveProvider = {
     return { success: true, upgrades };
   },
 
-  async show(packageId) {
+  async show(packageId: string): Promise<ProviderShowResponse> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) {
       return { success: false, package: null, error: 'Keine Archiv-ID angegeben.' };
@@ -157,16 +205,20 @@ export const archiveProvider = {
       return { success: false, package: null, error: `Archiv-Eintrag "${cleanId}" nicht gefunden.` };
     }
 
+    const updatedAt = typeof match.updatedAt === 'number' ? match.updatedAt : undefined;
     return {
       success: true,
       package: toArchivePackage(match),
       fromCache: true,
       isStale: false,
-      updatedAt: match.updatedAt || null,
+      updatedAt,
     };
   },
 
-  async install(packageId, { filePath = '', allowSilent = false, silent = null } = {}) {
+  async install(
+    packageId: string,
+    { filePath = '', allowSilent = false, silent }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const items = loadCatalogWithLiveStatus();
     const item = items.find((i) => i.id === packageId);
     if (!item) {
@@ -189,4 +241,4 @@ export const archiveProvider = {
       silent: forceSilent ? true : null,
     });
   },
-};
+} satisfies PackageProvider;

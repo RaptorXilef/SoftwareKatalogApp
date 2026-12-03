@@ -10,24 +10,24 @@ import { evaluatePackageAccess } from '../auth-service.ts';
 import { loadCatalogWithLiveStatus } from '../catalog-service.ts';
 import { getConfig, saveConfig } from '../config.ts';
 import { appLog } from '../logger.ts';
-import { archiveProvider } from './archive-provider.js';
-import { bunProvider } from './bun-provider.js';
-import { cargoProvider } from './cargo-provider.js';
-import { chocoProvider } from './choco-provider.js';
-import { composerProvider } from './composer-provider.js';
-import { dotnetToolProvider } from './dotnet-tool-provider.js';
-import { msiProvider } from './msi-provider.js';
-import { msstoreProvider } from './msstore-provider.js';
-import { npmProvider } from './npm-provider.js';
-import { nvmProvider } from './nvm-provider.js';
-import { pipProvider } from './pip-provider.js';
-import { pnpmProvider } from './pnpm-provider.js';
-import { pwsh5Provider } from './pwsh5-provider.js';
-import { pwsh7Provider } from './pwsh7-provider.js';
-import { scoopProvider } from './scoop-provider.js';
-import { uvProvider } from './uv-provider.js';
-import { vcpkgProvider } from './vcpkg-provider.js';
-import { getWingetCache, wingetProvider } from './winget-provider.js';
+import { archiveProvider } from './archive-provider.ts';
+import { bunProvider } from './bun-provider.ts';
+import { cargoProvider } from './cargo-provider.ts';
+import { chocoProvider } from './choco-provider.ts';
+import { composerProvider } from './composer-provider.ts';
+import { dotnetToolProvider } from './dotnet-tool-provider.ts';
+import { msiProvider } from './msi-provider.ts';
+import { msstoreProvider } from './msstore-provider.ts';
+import { npmProvider } from './npm-provider.ts';
+import { nvmProvider } from './nvm-provider.ts';
+import { pipProvider } from './pip-provider.ts';
+import { pnpmProvider } from './pnpm-provider.ts';
+import { pwsh5Provider } from './pwsh5-provider.ts';
+import { pwsh7Provider } from './pwsh7-provider.ts';
+import { scoopProvider } from './scoop-provider.ts';
+import { uvProvider } from './uv-provider.ts';
+import { vcpkgProvider } from './vcpkg-provider.ts';
+import { getWingetCache, wingetProvider } from './winget-provider.ts';
 
 type ProviderCapabilityKey =
   | 'search'
@@ -64,12 +64,28 @@ export interface ProviderActionResult {
   [key: string]: unknown;
 }
 
+export interface ProviderSearchItem {
+  id?: string;
+  packageId?: string;
+  providerId?: string;
+  providerName?: string;
+  packageManager?: string;
+  name?: string;
+  version?: string;
+  bucket?: string;
+  icon?: string | null;
+  homepage?: string;
+  description?: string;
+  shortDescription?: string;
+  source?: string;
+}
+
 interface ProviderSearchResponse extends ProviderActionResult {
-  results?: ProviderSearchResult[];
+  results?: ProviderSearchItem[];
   hint?: string;
 }
 
-interface ProviderShowPackage {
+export interface ProviderShowPackage {
   name?: string;
   version?: string;
   description?: string;
@@ -79,16 +95,25 @@ interface ProviderShowPackage {
   homepage?: string;
   publisherUrl?: string;
   repositoryUrl?: string;
+  releaseNotes?: string;
   releaseNotesUrl?: string;
+  releaseDate?: string;
+  downloadUrl?: string;
+  sha256?: string;
+  installerType?: string;
+  locale?: string;
   tags?: string[];
   [key: string]: unknown;
 }
 
 export interface ProviderShowResponse extends ProviderActionResult {
   package?: ProviderShowPackage | null;
+  fromCache?: boolean;
+  isStale?: boolean;
+  updatedAt?: number;
 }
 
-interface ProviderInstalledPackage {
+export interface ProviderInstalledPackage {
   packageManager?: string;
   packageId?: string;
   id?: string;
@@ -127,10 +152,70 @@ export interface ProviderListUpgradesResponse extends ProviderActionResult {
 
 export interface ProviderListVersionsResponse extends ProviderActionResult {
   versions?: string[];
+  fromCache?: boolean;
+  isStale?: boolean;
+}
+
+export interface ProviderSourceSpec {
+  name?: string;
+  url?: string;
+  type?: string;
+  [key: string]: unknown;
 }
 
 export interface ProviderSourcesResponse extends ProviderActionResult {
   sources?: Array<Record<string, unknown>>;
+  mode?: string;
+  requiresAdmin?: boolean;
+  templates?: Array<Record<string, unknown>>;
+  hint?: string;
+}
+
+export interface ProviderBootstrapOptions {
+  signal?: AbortSignal | null;
+  onProgress?: ((pct: number | null, detail: string) => void) | null;
+  [key: string]: unknown;
+}
+
+export interface ProviderSearchOptions {
+  limit?: number;
+  signal?: AbortSignal | null;
+  [key: string]: unknown;
+}
+
+export interface ProviderListInstalledOptions {
+  signal?: AbortSignal | null;
+  online?: boolean;
+  includeSystemComponents?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ProviderListUpgradesOptions {
+  signal?: AbortSignal | null;
+  refreshBuckets?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ProviderListVersionsOptions {
+  forceRefresh?: boolean;
+  signal?: AbortSignal | null;
+  [key: string]: unknown;
+}
+
+export interface ProviderShowOptions {
+  preferGerman?: boolean;
+  version?: string;
+  forceRefresh?: boolean;
+  signal?: AbortSignal | null;
+  [key: string]: unknown;
+}
+
+export interface ProviderUninstallOptions {
+  silent?: boolean;
+  itemName?: string;
+  signal?: AbortSignal | null;
+  useJob?: boolean;
+  [key: string]: unknown;
 }
 
 export interface ProviderInstallOptions {
@@ -139,6 +224,9 @@ export interface ProviderInstallOptions {
   allowSilent?: boolean;
   targetVersion?: string;
   version?: string;
+  filePath?: string;
+  scope?: string;
+  bucket?: string;
   itemName?: string;
   installMode?: string;
   pinnedProvider?: string | null;
@@ -150,9 +238,9 @@ export interface ProviderInstallOptions {
   [key: string]: unknown;
 }
 
-export interface RawProviderDefinition {
-  id?: string;
-  name?: string;
+export interface PackageProvider {
+  id: string;
+  name: string;
   category?: string;
   description?: string;
   uninstallWarning?: string;
@@ -160,35 +248,34 @@ export interface RawProviderDefinition {
   canInstallManager?: boolean;
   canUninstallManager?: boolean;
   isSystemComponent?: boolean;
-  capabilities?: Partial<Record<ProviderCapabilityKey, unknown>>;
-  checkAvailability?: (opts?: { signal?: AbortSignal | null }) => Promise<unknown>;
-  isAvailable?: (opts?: { signal?: AbortSignal | null }) => Promise<unknown>;
-  installManager?: (opts?: Record<string, unknown>) => Promise<ProviderActionResult>;
-  uninstallManager?: (opts?: Record<string, unknown>) => Promise<ProviderActionResult>;
-  search?: (
-    query: string,
-    opts?: { limit?: number; signal?: AbortSignal | null; [key: string]: unknown }
-  ) => Promise<ProviderSearchResponse>;
-  listInstalled?: (opts?: {
+  capabilities?: Partial<Record<ProviderCapabilityKey, boolean>>;
+  checkAvailability?: (opts?: {
     signal?: AbortSignal | null;
-    [key: string]: unknown;
-  }) => Promise<ProviderListInstalledResponse>;
-  listUpgrades?: (opts?: {
-    signal?: AbortSignal | null;
-    [key: string]: unknown;
-  }) => Promise<ProviderListUpgradesResponse>;
-  listVersions?: (packageId: string, opts?: Record<string, unknown>) => Promise<ProviderListVersionsResponse>;
-  show?: (packageId: string, opts?: Record<string, unknown>) => Promise<ProviderShowResponse>;
+  }) => Promise<ProviderAvailability & Record<string, unknown>>;
+  isAvailable?: (opts?: { signal?: AbortSignal | null }) => Promise<ProviderAvailability & Record<string, unknown>>;
+  installManager?: (opts?: ProviderBootstrapOptions) => Promise<ProviderActionResult>;
+  uninstallManager?: (opts?: ProviderBootstrapOptions) => Promise<ProviderActionResult>;
+  search?: (query: string, opts?: ProviderSearchOptions) => Promise<ProviderSearchResponse>;
+  listInstalled?: (opts?: ProviderListInstalledOptions) => Promise<ProviderListInstalledResponse>;
+  listUpgrades?: (opts?: ProviderListUpgradesOptions) => Promise<ProviderListUpgradesResponse>;
+  listVersions?: (packageId: string, opts?: ProviderListVersionsOptions) => Promise<ProviderListVersionsResponse>;
+  show?: (packageId: string, opts?: ProviderShowOptions) => Promise<ProviderShowResponse>;
   install?: (packageId: string, opts?: ProviderInstallOptions) => Promise<ProviderActionResult>;
   upgrade?: (packageId: string, opts?: ProviderInstallOptions) => Promise<ProviderActionResult>;
-  uninstall?: (packageId: string, opts?: Record<string, unknown>) => Promise<ProviderActionResult>;
-  listSources?: (opts?: Record<string, unknown>) => Promise<ProviderSourcesResponse>;
-  addSource?: (sourceSpec?: Record<string, unknown>, opts?: Record<string, unknown>) => Promise<ProviderActionResult>;
-  removeSource?: (sourceName: string, opts?: Record<string, unknown>) => Promise<ProviderActionResult>;
+  uninstall?: (packageId: string, opts?: ProviderUninstallOptions) => Promise<ProviderActionResult>;
+  listSources?: (opts?: { signal?: AbortSignal | null; [key: string]: unknown }) => Promise<ProviderSourcesResponse>;
+  addSource?: (
+    sourceSpec?: ProviderSourceSpec,
+    opts?: { signal?: AbortSignal | null; [key: string]: unknown }
+  ) => Promise<ProviderActionResult>;
+  removeSource?: (
+    sourceName: string,
+    opts?: { signal?: AbortSignal | null; [key: string]: unknown }
+  ) => Promise<ProviderActionResult>;
   [key: string]: unknown;
 }
 
-export interface RegisteredProvider extends RawProviderDefinition {
+export interface RegisteredProvider extends PackageProvider {
   id: string;
   name: string;
   category: ProviderCategory;
@@ -201,8 +288,8 @@ export interface RegisteredProvider extends RawProviderDefinition {
   capabilities: ProviderCapabilities;
   checkAvailability: (opts?: { signal?: AbortSignal | null }) => Promise<ProviderAvailability>;
   isAvailable: (opts?: { signal?: AbortSignal | null }) => Promise<ProviderAvailability>;
-  installManager: (opts?: Record<string, unknown>) => Promise<ProviderActionResult>;
-  uninstallManager: (opts?: Record<string, unknown>) => Promise<ProviderActionResult>;
+  installManager: (opts?: ProviderBootstrapOptions) => Promise<ProviderActionResult>;
+  uninstallManager: (opts?: ProviderBootstrapOptions) => Promise<ProviderActionResult>;
 }
 
 export interface ProviderSearchBucket {
@@ -348,7 +435,13 @@ function normalizeAvailabilityResult(raw: unknown): ProviderAvailability {
   };
 }
 
-export function registerProvider(provider: RawProviderDefinition): RegisteredProvider {
+type RegisterProviderInput =
+  | PackageProvider
+  | (Omit<Partial<PackageProvider>, 'capabilities'> & {
+      capabilities?: Partial<Record<ProviderCapabilityKey, unknown>>;
+    });
+
+export function registerProvider(provider: RegisterProviderInput): RegisteredProvider {
   if (!provider?.id || !provider?.name) {
     throw new Error('Provider benötigt mindestens "id" und "name".');
   }
@@ -420,24 +513,24 @@ export function unregisterProvider(id: string): boolean {
 export function initDefaultProviders(): void {
   if (defaultsInitialized) return;
   defaultsInitialized = true;
-  registerProvider(archiveProvider as RawProviderDefinition);
-  registerProvider(wingetProvider as RawProviderDefinition);
-  registerProvider(msstoreProvider as RawProviderDefinition);
-  registerProvider(scoopProvider as RawProviderDefinition);
-  registerProvider(chocoProvider as RawProviderDefinition);
-  registerProvider(msiProvider as RawProviderDefinition);
-  registerProvider(npmProvider as RawProviderDefinition);
-  registerProvider(bunProvider as RawProviderDefinition);
-  registerProvider(nvmProvider as RawProviderDefinition);
-  registerProvider(pnpmProvider as RawProviderDefinition);
-  registerProvider(composerProvider as RawProviderDefinition);
-  registerProvider(pipProvider as RawProviderDefinition);
-  registerProvider(uvProvider as RawProviderDefinition);
-  registerProvider(cargoProvider as RawProviderDefinition);
-  registerProvider(vcpkgProvider as RawProviderDefinition);
-  registerProvider(dotnetToolProvider as RawProviderDefinition);
-  registerProvider(pwsh7Provider as RawProviderDefinition);
-  registerProvider(pwsh5Provider as RawProviderDefinition);
+  registerProvider(archiveProvider);
+  registerProvider(wingetProvider);
+  registerProvider(msstoreProvider);
+  registerProvider(scoopProvider);
+  registerProvider(chocoProvider);
+  registerProvider(msiProvider);
+  registerProvider(npmProvider);
+  registerProvider(bunProvider);
+  registerProvider(nvmProvider);
+  registerProvider(pnpmProvider);
+  registerProvider(composerProvider);
+  registerProvider(pipProvider);
+  registerProvider(uvProvider);
+  registerProvider(cargoProvider);
+  registerProvider(vcpkgProvider);
+  registerProvider(dotnetToolProvider);
+  registerProvider(pwsh7Provider);
+  registerProvider(pwsh5Provider);
 }
 
 export function getProvider(id: string | null | undefined): RegisteredProvider | null {
@@ -590,11 +683,17 @@ export async function searchAcrossProviders(
   const settled = await Promise.allSettled(
     targets.map(async (provider): Promise<ProviderSearchBucket> => {
       const res = provider.search ? await provider.search(query, { limit, signal }) : { success: false, results: [] };
+      const normalizedResults: ProviderSearchResult[] = Array.isArray(res?.results)
+        ? res.results.map((item) => ({
+            ...(item as Record<string, unknown>),
+            icon: typeof item.icon === 'string' ? item.icon : undefined,
+          }))
+        : [];
       return {
         providerId: provider.id,
         providerName: provider.name,
         success: Boolean(res?.success),
-        results: Array.isArray(res?.results) ? res.results : [],
+        results: normalizedResults,
         hint: typeof res?.hint === 'string' ? res.hint : '',
         error: typeof res?.error === 'string' ? res.error : null,
       };
@@ -873,7 +972,7 @@ export function getProviderCacheStats(): {
     totalEntries: stats.totalEntries,
     expiredEntries: stats.expiredEntries,
     ttlMs: stats.ttlMs,
-    filePath: stats.filePath,
+    filePath: stats.filePath || '',
   };
 }
 

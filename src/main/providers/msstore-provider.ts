@@ -9,26 +9,62 @@ import {
   parseWingetSearchOutput,
   parseWingetShowOutput,
   parseWingetUpgradeOutput,
+  type WingetShowResult,
 } from '../../shared/winget-parser.ts';
-import { createJob } from '../jobs.ts';
-import { runCli } from './cli-runner.js';
-import { getWingetCache, wingetProvider } from './winget-provider.js';
+import { createJob, type JobHandle } from '../jobs.ts';
+import { type CliResult, runCli } from './cli-runner.ts';
+import type {
+  PackageProvider,
+  ProviderActionResult,
+  ProviderAvailability,
+  ProviderInstallOptions,
+  ProviderListInstalledOptions,
+  ProviderListInstalledResponse,
+  ProviderListUpgradesOptions,
+  ProviderListUpgradesResponse,
+  ProviderSearchOptions,
+  ProviderShowOptions,
+  ProviderShowPackage,
+  ProviderShowResponse,
+  ProviderUninstallOptions,
+} from './registry.ts';
+import { getWingetCache, wingetProvider } from './winget-provider.ts';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
 
-function runWingetMsStore(args, { signal = null, timeoutMs = DEFAULT_TIMEOUT_MS, preferElevated = false } = {}) {
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function runWingetMsStore(
+  args: readonly string[],
+  {
+    signal = null,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    preferElevated = false,
+  }: { signal?: AbortSignal | null; timeoutMs?: number; preferElevated?: boolean } = {}
+): Promise<CliResult> {
   return runCli('winget', args, { signal, timeoutMs, windowsHide: true, preferElevated });
 }
 
-async function fetchMsStoreShowFresh(packageId, { preferGerman = true, signal = null } = {}) {
+type MsStoreShowPackage = WingetShowResult & ProviderShowPackage & { locale: string };
+
+async function fetchMsStoreShowFresh(
+  packageId: string,
+  { preferGerman = true, signal = null }: { preferGerman?: boolean; signal?: AbortSignal | null } = {}
+): Promise<MsStoreShowPackage> {
   const cleanId = String(packageId || '').trim();
   if (!cleanId) {
     throw new Error('Keine MS-Store-Paket-ID angegeben.');
   }
 
   const baseArgs = ['show', '--id', cleanId, '--exact', '--source', 'msstore', '--accept-source-agreements'];
-  let deParsed = null;
+  let deParsed: WingetShowResult | null = null;
 
   if (preferGerman) {
     const deRes = await runWingetMsStore([...baseArgs, '--locale', 'de-DE'], { signal });
@@ -44,7 +80,7 @@ async function fetchMsStoreShowFresh(packageId, { preferGerman = true, signal = 
   const fallbackRes = await runWingetMsStore(baseArgs, { signal });
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
-  let defaultParsed = null;
+  let defaultParsed: WingetShowResult | null = null;
   if (fallbackRes.code === 0 && fallbackRes.stdout) {
     defaultParsed = parseWingetShowOutput(fallbackRes.stdout, cleanId, { packageManager: 'msstore' });
   }
@@ -83,29 +119,29 @@ export const msstoreProvider = {
     supportsArchiveDownload: false,
   },
 
-  async checkAvailability({ signal = null } = {}) {
+  async checkAvailability({ signal = null }: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
     return wingetProvider.checkAvailability({ signal });
   },
 
-  async isAvailable(opts = {}) {
-    return this.checkAvailability(opts);
+  async isAvailable(opts: { signal?: AbortSignal | null } = {}): Promise<ProviderAvailability> {
+    return msstoreProvider.checkAvailability(opts);
   },
 
-  async installManager() {
+  async installManager(): Promise<ProviderActionResult> {
     return {
       success: false,
       error: 'MS Store nutzt die bestehende Winget-Integration und benötigt keine separate Installation.',
     };
   },
 
-  async uninstallManager() {
+  async uninstallManager(): Promise<ProviderActionResult> {
     return {
       success: false,
       error: 'MS Store nutzt die bestehende Winget-Integration und benötigt keine separate Deinstallation.',
     };
   },
 
-  async search(query, { limit = 25, signal = null } = {}) {
+  async search(query: string, { limit = 25, signal = null }: ProviderSearchOptions = {}) {
     if (!query || query.trim().length < 2) {
       return { success: false, results: [], error: 'Bitte mindestens 2 Zeichen eingeben.' };
     }
@@ -132,8 +168,16 @@ export const msstoreProvider = {
     };
   },
 
-  async listInstalled({ signal = null, online = true } = {}) {
-    let listRes = { code: 0, stdout: '', stderr: '', aborted: false };
+  async listInstalled({
+    signal = null,
+    online = true,
+  }: ProviderListInstalledOptions = {}): Promise<ProviderListInstalledResponse> {
+    let listRes: Pick<CliResult, 'code' | 'stdout' | 'stderr' | 'aborted'> = {
+      code: 0,
+      stdout: '',
+      stderr: '',
+      aborted: false,
+    };
     if (online !== false) {
       listRes = await runWingetMsStore(['list', '--source', 'msstore', '--accept-source-agreements'], {
         signal,
@@ -189,18 +233,18 @@ export const msstoreProvider = {
         }));
 
       return { success: true, packages };
-    } catch (e) {
-      return { success: false, packages: [], error: e.message };
+    } catch (e: unknown) {
+      return { success: false, packages: [], error: getErrorMessage(e, 'winget export fehlgeschlagen.') };
     } finally {
       try {
         if (fs.existsSync(tempFile)) await fs.promises.unlink(tempFile);
       } catch {
-        // Temp-Datei konnte nicht sofort gelöscht werden
+        // Temp-Datei konnte nicht sofort geloescht werden
       }
     }
   },
 
-  async listUpgrades({ signal = null } = {}) {
+  async listUpgrades({ signal = null }: ProviderListUpgradesOptions = {}): Promise<ProviderListUpgradesResponse> {
     const { code, stdout, stderr } = await runWingetMsStore(
       ['upgrade', '--source', 'msstore', '--accept-source-agreements'],
       { signal, timeoutMs: 60000 }
@@ -218,7 +262,10 @@ export const msstoreProvider = {
     return { success: true, upgrades };
   },
 
-  async show(packageId, { preferGerman = true, forceRefresh = false, signal = null } = {}) {
+  async show(
+    packageId: string,
+    { preferGerman = true, forceRefresh = false, signal = null }: ProviderShowOptions = {}
+  ): Promise<ProviderShowResponse> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) {
       return {
@@ -226,7 +273,7 @@ export const msstoreProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: 'Keine MS-Store-Paket-ID angegeben.',
       };
     }
@@ -243,7 +290,7 @@ export const msstoreProvider = {
         package: null,
         fromCache: false,
         isStale: false,
-        updatedAt: null,
+        updatedAt: undefined,
         error: res.error || `MS-Store-Paket "${cleanId}" nicht gefunden.`,
       };
     }
@@ -253,15 +300,22 @@ export const msstoreProvider = {
       package: res.data,
       fromCache: res.fromCache,
       isStale: res.isStale,
-      updatedAt: res.updatedAt,
-      error: res.error,
+      updatedAt: res.updatedAt ?? undefined,
+      error: res.error || undefined,
     };
   },
 
   async install(
-    packageId,
-    { silent = false, version = '', scope = '', itemName = '', signal = null, useJob = true } = {}
-  ) {
+    packageId: string,
+    {
+      silent = false,
+      version = '',
+      scope = '',
+      itemName = '',
+      signal = null,
+      useJob = true,
+    }: ProviderInstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) return { success: false, error: 'Keine MS-Store-Paket-ID angegeben.' };
 
@@ -279,7 +333,7 @@ export const msstoreProvider = {
     if (version) args.push('--version', String(version).trim());
     if (scope === 'user' || scope === 'machine') args.push('--scope', scope);
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'msstore-install',
@@ -329,11 +383,14 @@ export const msstoreProvider = {
     return { success: false, exitCode: code, error: errMsg };
   },
 
-  async upgrade(packageId, opts = {}) {
-    return this.install(packageId, opts);
+  async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
+    return msstoreProvider.install(packageId, opts);
   },
 
-  async uninstall(packageId, { silent = false, itemName = '', signal = null, useJob = true } = {}) {
+  async uninstall(
+    packageId: string,
+    { silent = false, itemName = '', signal = null, useJob = true }: ProviderUninstallOptions = {}
+  ): Promise<ProviderActionResult> {
     const cleanId = String(packageId || '').trim();
     if (!cleanId) return { success: false, error: 'Keine MS-Store-Paket-ID angegeben.' };
 
@@ -348,7 +405,7 @@ export const msstoreProvider = {
       silent === true ? '--silent' : '--interactive',
     ];
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob) {
       job = createJob({
         type: 'msstore-uninstall',
@@ -383,4 +440,4 @@ export const msstoreProvider = {
     job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
     return { success: false, exitCode: code, error: errMsg };
   },
-};
+} satisfies PackageProvider;
