@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.39.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.38.2...v1.39.0) (2026-12-03)
+
+### 🚀 Features
+
+* **updates:** fix renderer TS diagnostics and harden atomic uninstallFirst update queue ([ae03404](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/ae03404db84db51d624968f62f713532c65d13b7))
+
 ## [1.38.2](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.38.1...v1.38.2) (2026-12-03)
 
 ### ⚙️ Refactoring
