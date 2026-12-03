@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.38.2](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.38.1...v1.38.2) (2026-12-03)
+
+### ⚙️ Refactoring
+
+* **renderer:** migrate renderer state and core helpers to strict typescript ([c62aac2](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/c62aac276362733b1f7021a9094bbe2da94950ee))
+
 ## [1.38.1](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.38.0...v1.38.1) (2026-12-03)
 
 ### ⚙️ Refactoring
