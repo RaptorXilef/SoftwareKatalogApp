@@ -29,6 +29,7 @@ import {
   normalizeStrictOriginLock,
   type ProviderSettings,
 } from '../shared/provider-lifecycle-logic.ts';
+import { resolveDefaultScannerScriptPath } from '../shared/scanner-path-logic.ts';
 import { SCHEMA_VERSIONS, validateConfigJson, validateStateJson } from '../shared/schema-validator.ts';
 import {
   type CatalogViewMode,
@@ -151,7 +152,7 @@ const DEFAULT_CONFIG = {
   archivePaths: ['../software'],
   targetPath: '../software',
   jsonPath: 'catalog.json',
-  customScriptPath: '', // Leer = eingebauter Scanner unter src/scanner/scanner.mjs bzw. resources/
+  customScriptPath: '', // Leer = eingebauter Scanner unter src/scanner/scanner.ts bzw. resources/scanner.mjs
   scanNested: false,
   nestedDepth: 1,
   visibleHiddenCats: [] as string[],
@@ -575,9 +576,12 @@ function ensureUserStateMigrated(): void {
 }
 
 function getDefaultScannerPath(appFolder: string): string {
-  return app.isPackaged
-    ? path.join(process.resourcesPath, 'scanner.mjs')
-    : path.join(appFolder, 'src', 'scanner', 'scanner.mjs');
+  return resolveDefaultScannerScriptPath({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath || '',
+    appFolder,
+    pathApi: path,
+  });
 }
 
 function asStringRecord(value: unknown): Record<string, string> {
@@ -678,7 +682,9 @@ export function getConfig(): ResolvedAppConfig {
 
   // Eingebauter Scanner, solange kein benutzerdefinierter Pfad gesetzt ist
   const customScriptPath = typeof config.customScriptPath === 'string' ? config.customScriptPath : '';
-  const useCustomScript = Boolean(customScriptPath && customScriptPath !== 'scanner.mjs');
+  const useCustomScript = Boolean(
+    customScriptPath && customScriptPath !== 'scanner.mjs' && customScriptPath !== 'scanner.ts'
+  );
   const absScriptPath = useCustomScript
     ? path.isAbsolute(customScriptPath)
       ? customScriptPath

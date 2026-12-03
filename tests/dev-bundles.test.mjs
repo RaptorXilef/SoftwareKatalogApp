@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { createDevActions } from '../src/main/dev-projects/dev-actions.js';
-import { createDevBundlesService } from '../src/main/dev-projects/dev-bundles-service.js';
+import { createDevActions } from '../src/main/dev-projects/dev-actions.ts';
+import { createDevBundlesService } from '../src/main/dev-projects/dev-bundles-service.ts';
 import { isProtectedAdminChannel } from '../src/shared/auth-logic.ts';
 import {
   buildDevBundleDraftFromProject,

@@ -87,7 +87,7 @@ import {
   devToggleScope,
   devUninstallPackage,
   devUpdatePackage,
-} from './dev-projects/dev-actions.js';
+} from './dev-projects/dev-actions.ts';
 import {
   configureDevBundlesService,
   deleteDevBundle,
@@ -97,8 +97,8 @@ import {
   installDevBundleInProject,
   loadDevBundles,
   saveDevBundle,
-} from './dev-projects/dev-bundles-service.js';
-import { configureDevCli } from './dev-projects/dev-cli.js';
+} from './dev-projects/dev-bundles-service.ts';
+import { configureDevCli } from './dev-projects/dev-cli.ts';
 import {
   addDevProject,
   configureDevProjectsService,
@@ -107,8 +107,8 @@ import {
   markDevProjectScanned,
   removeDevProject,
   updateDevProject,
-} from './dev-projects/dev-projects-service.js';
-import { configureDevScanner, scanDevProject } from './dev-projects/dev-scanner.js';
+} from './dev-projects/dev-projects-service.ts';
+import { configureDevScanner, scanDevProject } from './dev-projects/dev-scanner.ts';
 import { exportDiagnosticBundle, openLogsFolder } from './diagnostics.ts';
 import {
   configureElevatedHelper,

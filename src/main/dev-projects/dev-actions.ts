@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   AUDIT_SUPPORTED_MANAGERS,
+  type DevAuditReport,
   mergeDevAuditReports,
   parseComposerAuditJson,
   parseNpmAuditJson,
@@ -15,6 +16,7 @@ import {
   buildDevToggleScopeSteps,
   buildDevUninstallCommand,
   buildDevUpdateCommand,
+  type DevDirectPackage,
   detectProjectManagersFromFiles,
   isValidDevPackageName,
   isValidDevVersionSpec,
@@ -27,21 +29,279 @@ import {
 import { parseNugetSearchJson } from '../../shared/dotnet-parser.ts';
 import { parseNpmSearchJson } from '../../shared/npm-parser.ts';
 import { normalizePythonPackageName } from '../../shared/python-parser.ts';
-import { runDevManagerCli } from './dev-cli.js';
-import { getDevProject } from './dev-projects-service.js';
-import { scanDevProject } from './dev-scanner.js';
+import type { CreateJobOptions, JobHandle } from '../jobs.ts';
+import { type RunDevManagerCliOptions, runDevManagerCli } from './dev-cli.ts';
+import { getDevProject } from './dev-projects-service.ts';
+import { type ScanDevProjectOptions, scanDevProject } from './dev-scanner.ts';
 
 const ACTION_TIMEOUT_MS = 15 * 60 * 1000;
 const NUGET_SEARCH_URL = 'https://azuresearch-usnc.nuget.org/query';
 const NPM_SEARCH_URL = 'https://registry.npmjs.org/-/v1/search';
 
-async function defaultFetchJson(url, { signal = null, timeoutMs = 15000 } = {}) {
+interface DevActionsFetchOptions {
+  signal?: AbortSignal | null;
+  timeoutMs?: number;
+}
+
+interface DevSearchResultItem {
+  packageId?: string;
+  id?: string;
+  name?: string;
+  version?: string;
+  description?: string;
+  homepage?: string;
+  packageManager?: string;
+  source?: string;
+}
+
+export type DevSearchProviderResult = {
+  success?: boolean;
+  results?: readonly DevSearchResultItem[];
+  canceled?: boolean;
+  hint?: string;
+  error?: string;
+  [key: string]: unknown;
+};
+
+export type DevProjectRef = {
+  id: string;
+  name: string;
+  path: string;
+  isAvailable: boolean;
+  icon?: string;
+  notes?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  lastScannedAt?: number | null;
+};
+
+interface DevCliExecLikeResult {
+  code: number;
+  stdout?: string;
+  stderr?: string;
+  timedOut?: boolean;
+  aborted?: boolean;
+  notFound?: boolean;
+  usingProjectVenv?: boolean;
+  error?: string | null;
+  errorCode?: string | null;
+}
+
+export type DevScanLikeOutput = {
+  success: boolean;
+  canceled?: boolean;
+  project?: DevProjectRef | null;
+  managers?: string[];
+  ecosystems?: unknown[];
+  installed?: unknown[];
+  dependencies?: Array<Record<string, unknown>>;
+  updates?: unknown[];
+  warnings?: string[];
+  scannedAt?: number;
+  error?: string;
+};
+
+export interface DevActionsDeps {
+  getProjectFn?: (id: string) => DevProjectRef | null;
+  scanProjectFn?: (id: string, opts?: ScanDevProjectOptions) => Promise<DevScanLikeOutput>;
+  createJobFn?: ((spec: CreateJobOptions) => JobHandle | null) | null;
+  runManagerCliFn?: (manager: string, args: string[], opts: RunDevManagerCliOptions) => Promise<DevCliExecLikeResult>;
+  searchProviderFn?:
+    | ((
+        providerId: string,
+        query: string,
+        opts?: { limit?: number; signal?: AbortSignal | null }
+      ) => Promise<DevSearchProviderResult>)
+    | null;
+  fetchJsonFn?: (url: string, opts?: DevActionsFetchOptions) => Promise<unknown>;
+}
+
+export interface DevActionExecOptions {
+  signal?: AbortSignal | null;
+  useJob?: boolean;
+  checkUpdates?: boolean;
+}
+
+export interface DevInstallPackagePayload {
+  manager?: string;
+  packageName?: string;
+  version?: string;
+  isDev?: boolean;
+}
+
+export interface DevUpdatePackagePayload {
+  manager?: string;
+  packageName?: string;
+  targetVersion?: string;
+  allowMajor?: boolean;
+  exactTarget?: boolean;
+  isDev?: boolean;
+}
+
+export interface DevUninstallPackagePayload {
+  manager?: string;
+  packageName?: string;
+  isDev?: boolean;
+}
+
+export interface DevToggleScopePayload {
+  manager?: string;
+  packageName?: string;
+  targetScope?: 'prod' | 'dev' | string;
+  currentRange?: string;
+}
+
+interface DevBatchPackagePayloadItem {
+  name?: string;
+  version?: string;
+  isDev?: boolean;
+  action?: 'install' | 'update';
+}
+
+export interface DevInstallPackagesBatchPayload {
+  manager?: string;
+  packages?: readonly DevBatchPackagePayloadItem[];
+  jobType?: string;
+  jobTitle?: string;
+}
+
+export interface DevSearchPackagesOptions {
+  limit?: number;
+  signal?: AbortSignal | null;
+}
+
+export interface DevAuditPayload {
+  manager?: string;
+}
+
+export interface DevAuditOptions {
+  signal?: AbortSignal | null;
+  useJob?: boolean;
+}
+
+export interface DevAuditFixPayload {
+  manager?: string;
+  packages?: string[];
+}
+
+export type DevActionResponse = {
+  success: boolean;
+  alreadyRunning?: boolean;
+  canceled?: boolean;
+  notFound?: boolean;
+  unavailable?: boolean;
+  skipped?: boolean;
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+  scan?: DevScanLikeOutput | null;
+  prodCount?: number;
+  devCount?: number;
+  error?: string;
+};
+
+export type DevAuditResponse = {
+  success: boolean;
+  unsupported?: boolean;
+  alreadyRunning?: boolean;
+  canceled?: boolean;
+  notFound?: boolean;
+  unavailable?: boolean;
+  managers?: string[];
+  counts?: DevAuditReport['counts'];
+  vulnerabilities?: DevAuditReport['vulnerabilities'];
+  abandoned?: DevAuditReport['abandoned'];
+  fixableManagers?: string[];
+  canAutoFix?: boolean;
+  warnings?: string[];
+  error?: string;
+};
+
+interface ProjectManagerCheckSuccess {
+  ok: true;
+  project: DevProjectRef;
+  manager: string;
+  projectId: string;
+}
+
+interface ProjectManagerCheckFailure {
+  ok: false;
+  error: string;
+  notFound?: boolean;
+  unavailable?: boolean;
+}
+
+type ProjectManagerCheckResult = ProjectManagerCheckSuccess | ProjectManagerCheckFailure;
+
+function isCheckFailure(check: ProjectManagerCheckResult): check is ProjectManagerCheckFailure {
+  return !check.ok;
+}
+
+export interface DevActionsService {
+  configure: (options?: DevActionsDeps) => void;
+  devInstallPackage: (
+    projectId: string,
+    payload?: DevInstallPackagePayload,
+    opts?: DevActionExecOptions
+  ) => Promise<DevActionResponse>;
+  devUpdatePackage: (
+    projectId: string,
+    payload?: DevUpdatePackagePayload,
+    opts?: DevActionExecOptions
+  ) => Promise<DevActionResponse>;
+  devUninstallPackage: (
+    projectId: string,
+    payload?: DevUninstallPackagePayload,
+    opts?: DevActionExecOptions
+  ) => Promise<DevActionResponse>;
+  devToggleScope: (
+    projectId: string,
+    payload?: DevToggleScopePayload,
+    opts?: DevActionExecOptions
+  ) => Promise<DevActionResponse>;
+  devSyncProject: (projectId: string, manager: string, opts?: DevActionExecOptions) => Promise<DevActionResponse>;
+  devSearchPackages: (
+    manager: string,
+    query: string,
+    opts?: DevSearchPackagesOptions
+  ) => Promise<DevSearchProviderResult>;
+  devInstallPackagesBatch: (
+    projectId: string,
+    payload?: DevInstallPackagesBatchPayload,
+    opts?: DevActionExecOptions
+  ) => Promise<DevActionResponse>;
+  devAuditProject: (projectId: string, payload?: DevAuditPayload, opts?: DevAuditOptions) => Promise<DevAuditResponse>;
+  devAuditFixProject: (
+    projectId: string,
+    payload?: DevAuditFixPayload,
+    opts?: DevActionExecOptions
+  ) => Promise<DevActionResponse>;
+}
+
+function getErrorName(err: unknown): string {
+  if (err instanceof Error) return err.name;
+  if (err && typeof err === 'object' && 'name' in err && typeof err.name === 'string') return err.name;
+  return '';
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+async function defaultFetchJson(
+  url: string,
+  { signal = null, timeoutMs = 15000 }: DevActionsFetchOptions = {}
+): Promise<unknown> {
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
   const controller = new AbortController();
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  const onAbort = () => controller.abort();
+  const onAbort = (): void => controller.abort();
   if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
   try {
@@ -62,7 +322,7 @@ async function defaultFetchJson(url, { signal = null, timeoutMs = 15000 } = {}) 
   }
 }
 
-async function readManifestPackages(projectPath, manager) {
+async function readManifestPackages(projectPath: string, manager: string): Promise<DevDirectPackage[]> {
   const mgr = String(manager || '').toLowerCase();
   try {
     if (mgr === 'npm' || mgr === 'pnpm' || mgr === 'bun' || mgr === 'yarn') {
@@ -92,7 +352,11 @@ async function readManifestPackages(projectPath, manager) {
   return [];
 }
 
-async function resolveDirectPkgMeta(projectPath, manager, packageName) {
+async function resolveDirectPkgMeta(
+  projectPath: string,
+  manager: string,
+  packageName: string
+): Promise<DevDirectPackage | null> {
   const directList = await readManifestPackages(projectPath, manager);
   const isPy = manager === 'pip' || manager === 'uv';
   const targetKey = isPy ? normalizePythonPackageName(packageName) : String(packageName || '').toLowerCase();
@@ -103,24 +367,31 @@ async function resolveDirectPkgMeta(projectPath, manager, packageName) {
 
 /**
  * Erzeugt testbare projekt-lokale Paket-Operationen fuer den Tab "DEV".
- * @param {{
- *   getProjectFn?: (id: string) => any,
- *   scanProjectFn?: (id: string, opts?: Record<string, any>) => Promise<any>,
- *   createJobFn?: ((spec: Record<string, any>) => any) | null,
- *   runManagerCliFn?: (manager: string, args: string[], opts: Record<string, any>) => Promise<any>,
- *   searchProviderFn?: ((providerId: string, query: string, opts?: Record<string, any>) => Promise<any>) | null,
- *   fetchJsonFn?: (url: string, opts?: Record<string, any>) => Promise<any>,
- * }} [deps]
  */
-export function createDevActions(deps = {}) {
-  let getProjectFn = typeof deps.getProjectFn === 'function' ? deps.getProjectFn : getDevProject;
-  let scanProjectFn = typeof deps.scanProjectFn === 'function' ? deps.scanProjectFn : scanDevProject;
-  let createJobFn = typeof deps.createJobFn === 'function' ? deps.createJobFn : null;
-  let runManagerCliFn = typeof deps.runManagerCliFn === 'function' ? deps.runManagerCliFn : runDevManagerCli;
-  let searchProviderFn = typeof deps.searchProviderFn === 'function' ? deps.searchProviderFn : null;
-  let fetchJsonFn = typeof deps.fetchJsonFn === 'function' ? deps.fetchJsonFn : defaultFetchJson;
+export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
+  let getProjectFn: (id: string) => DevProjectRef | null =
+    typeof deps.getProjectFn === 'function' ? deps.getProjectFn : getDevProject;
+  let scanProjectFn: (id: string, opts?: ScanDevProjectOptions) => Promise<DevScanLikeOutput> =
+    typeof deps.scanProjectFn === 'function' ? deps.scanProjectFn : scanDevProject;
+  let createJobFn: ((spec: CreateJobOptions) => JobHandle | null) | null =
+    typeof deps.createJobFn === 'function' ? deps.createJobFn : null;
+  let runManagerCliFn: (
+    manager: string,
+    args: string[],
+    opts: RunDevManagerCliOptions
+  ) => Promise<DevCliExecLikeResult> =
+    typeof deps.runManagerCliFn === 'function' ? deps.runManagerCliFn : runDevManagerCli;
+  let searchProviderFn:
+    | ((
+        providerId: string,
+        query: string,
+        opts?: { limit?: number; signal?: AbortSignal | null }
+      ) => Promise<DevSearchProviderResult>)
+    | null = typeof deps.searchProviderFn === 'function' ? deps.searchProviderFn : null;
+  let fetchJsonFn: (url: string, opts?: DevActionsFetchOptions) => Promise<unknown> =
+    typeof deps.fetchJsonFn === 'function' ? deps.fetchJsonFn : defaultFetchJson;
 
-  function configure(options = {}) {
+  function configure(options: DevActionsDeps = {}): void {
     if (typeof options.getProjectFn === 'function') getProjectFn = options.getProjectFn;
     if (typeof options.scanProjectFn === 'function') scanProjectFn = options.scanProjectFn;
     if (typeof options.createJobFn === 'function') createJobFn = options.createJobFn;
@@ -129,7 +400,7 @@ export function createDevActions(deps = {}) {
     if (typeof options.fetchJsonFn === 'function') fetchJsonFn = options.fetchJsonFn;
   }
 
-  function validateProjectAndManager(projectId, manager) {
+  function validateProjectAndManager(projectId: string, manager: string): ProjectManagerCheckResult {
     const cleanId = String(projectId || '').trim();
     const mgr = String(manager || '')
       .trim()
@@ -157,8 +428,18 @@ export function createDevActions(deps = {}) {
     signal = null,
     useJob = true,
     checkUpdates = true,
-  }) {
-    let job = null;
+  }: {
+    projectId: string;
+    project: DevProjectRef;
+    manager: string;
+    jobType: string;
+    jobTitle: string;
+    steps: readonly string[][];
+    signal?: AbortSignal | null;
+    useJob?: boolean;
+    checkUpdates?: boolean;
+  }): Promise<DevActionResponse> {
+    let job: JobHandle | null = null;
     if (useJob && createJobFn) {
       job = createJobFn({
         type: jobType,
@@ -233,12 +514,12 @@ export function createDevActions(deps = {}) {
         stderr: lastStderr,
         scan,
       };
-    } catch (err) {
-      if (activeSignal?.aborted || err?.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (activeSignal?.aborted || getErrorName(err) === 'AbortError') {
         job?.finish('canceled', 'Vorgang abgebrochen.', { autoRemoveMs: 3500 });
         return { success: false, canceled: true };
       }
-      const msg = err?.message || 'Paket-Operation fehlgeschlagen.';
+      const msg = getErrorMessage(err, 'Paket-Operation fehlgeschlagen.');
       job?.finish('error', msg.slice(0, 180), { autoRemoveMs: 6000 });
       return { success: false, error: msg };
     }
@@ -246,18 +527,16 @@ export function createDevActions(deps = {}) {
 
   /**
    * Installiert ein Paket projekt-lokal und scannt das Projekt anschliessend neu.
-   * @param {string} projectId
-   * @param {{ manager?: string, packageName?: string, version?: string, isDev?: boolean }} [payload]
-   * @param {{ signal?: AbortSignal | null, useJob?: boolean, checkUpdates?: boolean }} [opts]
    */
   async function devInstallPackage(
-    projectId,
-    { manager = '', packageName = '', version = '', isDev = false } = {},
-    opts = {}
-  ) {
+    projectId: string,
+    { manager = '', packageName = '', version = '', isDev = false }: DevInstallPackagePayload = {},
+    opts: DevActionExecOptions = {}
+  ): Promise<DevActionResponse> {
     const check = validateProjectAndManager(projectId, manager);
-    if (!check.ok)
+    if (isCheckFailure(check)) {
       return { success: false, error: check.error, unavailable: check.unavailable, notFound: check.notFound };
+    }
 
     const cleanPkg = String(packageName || '').trim();
     if (!isValidDevPackageName(check.manager, cleanPkg)) {
@@ -290,12 +569,9 @@ export function createDevActions(deps = {}) {
 
   /**
    * Aktualisiert ein Paket projekt-lokal (unterscheidet `wanted` innerhalb Range vs `latest`/Major-Sprung).
-   * @param {string} projectId
-   * @param {{ manager?: string, packageName?: string, targetVersion?: string, allowMajor?: boolean, exactTarget?: boolean, isDev?: boolean }} [payload]
-   * @param {{ signal?: AbortSignal | null, useJob?: boolean, checkUpdates?: boolean }} [opts]
    */
   async function devUpdatePackage(
-    projectId,
+    projectId: string,
     {
       manager = '',
       packageName = '',
@@ -303,12 +579,13 @@ export function createDevActions(deps = {}) {
       allowMajor = false,
       exactTarget = false,
       isDev = undefined,
-    } = {},
-    opts = {}
-  ) {
+    }: DevUpdatePackagePayload = {},
+    opts: DevActionExecOptions = {}
+  ): Promise<DevActionResponse> {
     const check = validateProjectAndManager(projectId, manager);
-    if (!check.ok)
+    if (isCheckFailure(check)) {
       return { success: false, error: check.error, unavailable: check.unavailable, notFound: check.notFound };
+    }
 
     const cleanPkg = String(packageName || '').trim();
     if (!isValidDevPackageName(check.manager, cleanPkg)) {
@@ -349,14 +626,16 @@ export function createDevActions(deps = {}) {
 
   /**
    * Deinstalliert ein Paket projekt-lokal und scannt neu.
-   * @param {string} projectId
-   * @param {{ manager?: string, packageName?: string, isDev?: boolean }} [payload]
-   * @param {{ signal?: AbortSignal | null, useJob?: boolean, checkUpdates?: boolean }} [opts]
    */
-  async function devUninstallPackage(projectId, { manager = '', packageName = '', isDev = undefined } = {}, opts = {}) {
+  async function devUninstallPackage(
+    projectId: string,
+    { manager = '', packageName = '', isDev = undefined }: DevUninstallPackagePayload = {},
+    opts: DevActionExecOptions = {}
+  ): Promise<DevActionResponse> {
     const check = validateProjectAndManager(projectId, manager);
-    if (!check.ok)
+    if (isCheckFailure(check)) {
       return { success: false, error: check.error, unavailable: check.unavailable, notFound: check.notFound };
+    }
 
     const cleanPkg = String(packageName || '').trim();
     if (!isValidDevPackageName(check.manager, cleanPkg)) {
@@ -369,15 +648,15 @@ export function createDevActions(deps = {}) {
       effectiveIsDev = existingMeta?.scope === 'dev';
     }
 
-    let cmd;
+    let cmd: ReturnType<typeof buildDevUninstallCommand>;
     try {
       cmd = buildDevUninstallCommand({
         manager: check.manager,
         packageName: cleanPkg,
         isDev: Boolean(effectiveIsDev),
       });
-    } catch (err) {
-      return { success: false, error: err?.message || 'Deinstallation nicht unterstuetzt.' };
+    } catch (err: unknown) {
+      return { success: false, error: getErrorMessage(err, 'Deinstallation nicht unterstuetzt.') };
     }
 
     return executeWithJobAndRescan({
@@ -395,18 +674,16 @@ export function createDevActions(deps = {}) {
 
   /**
    * Verschiebt ein Paket zwischen `prod` und `dev` und scannt neu.
-   * @param {string} projectId
-   * @param {{ manager?: string, packageName?: string, targetScope?: 'prod' | 'dev', currentRange?: string }} [payload]
-   * @param {{ signal?: AbortSignal | null, useJob?: boolean, checkUpdates?: boolean }} [opts]
    */
   async function devToggleScope(
-    projectId,
-    { manager = '', packageName = '', targetScope = 'dev', currentRange = '' } = {},
-    opts = {}
-  ) {
+    projectId: string,
+    { manager = '', packageName = '', targetScope = 'dev', currentRange = '' }: DevToggleScopePayload = {},
+    opts: DevActionExecOptions = {}
+  ): Promise<DevActionResponse> {
     const check = validateProjectAndManager(projectId, manager);
-    if (!check.ok)
+    if (isCheckFailure(check)) {
       return { success: false, error: check.error, unavailable: check.unavailable, notFound: check.notFound };
+    }
 
     const cleanPkg = String(packageName || '').trim();
     if (!isValidDevPackageName(check.manager, cleanPkg)) {
@@ -448,14 +725,16 @@ export function createDevActions(deps = {}) {
 
   /**
    * Synchronisiert/installiert Projekt-Abhaengigkeiten anhand des Lockfiles (`npm install`, `composer install`, ...).
-   * @param {string} projectId
-   * @param {string} manager
-   * @param {{ signal?: AbortSignal | null, useJob?: boolean, checkUpdates?: boolean }} [opts]
    */
-  async function devSyncProject(projectId, manager, opts = {}) {
+  async function devSyncProject(
+    projectId: string,
+    manager: string,
+    opts: DevActionExecOptions = {}
+  ): Promise<DevActionResponse> {
     const check = validateProjectAndManager(projectId, manager);
-    if (!check.ok)
+    if (isCheckFailure(check)) {
       return { success: false, error: check.error, unavailable: check.unavailable, notFound: check.notFound };
+    }
 
     const hasRequirementsTxt = fs.existsSync(path.join(check.project.path, 'requirements.txt'));
     const hasPyprojectToml = fs.existsSync(path.join(check.project.path, 'pyproject.toml'));
@@ -476,11 +755,12 @@ export function createDevActions(deps = {}) {
 
   /**
    * Durchsucht die zum Projekt-Paketmanager passende Registry-API.
-   * @param {string} manager
-   * @param {string} query
-   * @param {{ limit?: number, signal?: AbortSignal | null }} [opts]
    */
-  async function devSearchPackages(manager, query, { limit = 25, signal = null } = {}) {
+  async function devSearchPackages(
+    manager: string,
+    query: string,
+    { limit = 25, signal = null }: DevSearchPackagesOptions = {}
+  ): Promise<DevSearchProviderResult> {
     const mgr = String(manager || '')
       .trim()
       .toLowerCase();
@@ -528,7 +808,7 @@ export function createDevActions(deps = {}) {
         }
         const url = `${NPM_SEARCH_URL}?text=${encodeURIComponent(cleanQuery)}&size=${take}`;
         const data = await fetchJsonFn(url, { signal });
-        const results = parseNpmSearchJson(data, take, { packageManager: mgr });
+        const results = parseNpmSearchJson(data, take, { packageManager: mgr }).map((item) => ({ ...item }));
         return { success: true, results, hint: results.length === 0 ? 'Keine Treffer gefunden.' : '' };
       }
 
@@ -549,37 +829,38 @@ export function createDevActions(deps = {}) {
       }
 
       return { success: false, results: [], error: `Kein Such-Provider fuer "${mgr}" konfiguriert.` };
-    } catch (err) {
-      if (signal?.aborted || err?.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (signal?.aborted || getErrorName(err) === 'AbortError') {
         return { success: false, results: [], canceled: true };
       }
-      return { success: false, results: [], error: err?.message || `Suche fuer "${mgr}" fehlgeschlagen.` };
+      return {
+        success: false,
+        results: [],
+        error: getErrorMessage(err, `Suche fuer "${mgr}" fehlgeschlagen.`),
+      };
     }
   }
 
   /**
    * Installiert oder aktualisiert mehrere Pakete eines Managers gebuendelt im richtigen Scope (`prod` vs. `dev`).
-   * @param {string} projectId
-   * @param {{
-   *   manager?: string,
-   *   packages?: Array<{ name?: string, version?: string, isDev?: boolean, action?: 'install' | 'update' }>,
-   *   jobType?: string,
-   *   jobTitle?: string,
-   * }} [payload]
-   * @param {{ signal?: AbortSignal | null, useJob?: boolean, checkUpdates?: boolean }} [opts]
    */
   async function devInstallPackagesBatch(
-    projectId,
-    { manager = '', packages = [], jobType = 'dev-bundle-install', jobTitle = '' } = {},
-    opts = {}
-  ) {
+    projectId: string,
+    { manager = '', packages = [], jobType = 'dev-bundle-install', jobTitle = '' }: DevInstallPackagesBatchPayload = {},
+    opts: DevActionExecOptions = {}
+  ): Promise<DevActionResponse> {
     const check = validateProjectAndManager(projectId, manager);
-    if (!check.ok) {
+    if (isCheckFailure(check)) {
       return { success: false, error: check.error, unavailable: check.unavailable, notFound: check.notFound };
     }
 
     const rawList = Array.isArray(packages) ? packages : [];
-    const validatedPackages = [];
+    const validatedPackages: Array<{
+      name: string;
+      version: string;
+      isDev: boolean;
+      action: 'install' | 'update';
+    }> = [];
     for (const entry of rawList) {
       const cleanPkg = String(entry?.name || '').trim();
       if (!isValidDevPackageName(check.manager, cleanPkg)) {
@@ -625,11 +906,12 @@ export function createDevActions(deps = {}) {
 
   /**
    * Fuehrt `npm audit --json` / `pnpm audit --json` / `composer audit --format=json` im Projektordner aus.
-   * @param {string} projectId
-   * @param {{ manager?: string }} [payload]
-   * @param {{ signal?: AbortSignal | null, useJob?: boolean }} [opts]
    */
-  async function devAuditProject(projectId, { manager = '' } = {}, opts = {}) {
+  async function devAuditProject(
+    projectId: string,
+    { manager = '' }: DevAuditPayload = {},
+    opts: DevAuditOptions = {}
+  ): Promise<DevAuditResponse> {
     const cleanId = String(projectId || '').trim();
     const project = getProjectFn(cleanId);
     if (!project) {
@@ -642,8 +924,7 @@ export function createDevActions(deps = {}) {
     const requestedMgr = String(manager || '')
       .trim()
       .toLowerCase();
-    /** @type {string[]} */
-    let targetManagers = [];
+    let targetManagers: string[] = [];
 
     if (requestedMgr) {
       if (!AUDIT_SUPPORTED_MANAGERS.includes(requestedMgr)) {
@@ -671,8 +952,8 @@ export function createDevActions(deps = {}) {
         }
         const detected = detectProjectManagersFromFiles(entries, { hasUvToolConfig });
         targetManagers = detected.managers.filter((m) => AUDIT_SUPPORTED_MANAGERS.includes(m));
-      } catch (err) {
-        return { success: false, error: err?.message || 'Projektordner konnte nicht gelesen werden.' };
+      } catch (err: unknown) {
+        return { success: false, error: getErrorMessage(err, 'Projektordner konnte nicht gelesen werden.') };
       }
     }
 
@@ -690,7 +971,7 @@ export function createDevActions(deps = {}) {
       };
     }
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (opts.useJob !== false && createJobFn) {
       job = createJobFn({
         type: 'dev-audit',
@@ -709,8 +990,8 @@ export function createDevActions(deps = {}) {
     }
 
     const activeSignal = job ? job.signal : opts.signal || null;
-    const reports = [];
-    const warnings = [];
+    const reports: DevAuditReport[] = [];
+    const warnings: string[] = [];
 
     try {
       for (let i = 0; i < targetManagers.length; i++) {
@@ -740,7 +1021,9 @@ export function createDevActions(deps = {}) {
 
         // Hinweis: npm/pnpm/composer audit liefern Exit-Code != 0 sobald Schwachstellen gefunden werden!
         const parsed =
-          mgr === 'composer' ? parseComposerAuditJson(res.stdout) : parseNpmAuditJson(res.stdout, { manager: mgr });
+          mgr === 'composer'
+            ? parseComposerAuditJson(res.stdout || '')
+            : parseNpmAuditJson(res.stdout || '', { manager: mgr });
         if (parsed.valid) {
           reports.push(parsed);
         } else {
@@ -771,12 +1054,12 @@ export function createDevActions(deps = {}) {
         ...merged,
         warnings,
       };
-    } catch (err) {
-      if (activeSignal?.aborted || err?.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (activeSignal?.aborted || getErrorName(err) === 'AbortError') {
         job?.finish('canceled', 'Sicherheits-Check abgebrochen.', { autoRemoveMs: 3000 });
         return { success: false, canceled: true };
       }
-      const msg = err?.message || 'Sicherheits-Check fehlgeschlagen.';
+      const msg = getErrorMessage(err, 'Sicherheits-Check fehlgeschlagen.');
       job?.finish('error', msg.slice(0, 180), { autoRemoveMs: 6000 });
       return { success: false, error: msg };
     }
@@ -784,13 +1067,14 @@ export function createDevActions(deps = {}) {
 
   /**
    * Fuehrt `npm audit fix` bzw. `composer update ...` im Projektordner aus und scannt neu.
-   * @param {string} projectId
-   * @param {{ manager?: string, packages?: string[] }} [payload]
-   * @param {{ signal?: AbortSignal | null, useJob?: boolean, checkUpdates?: boolean }} [opts]
    */
-  async function devAuditFixProject(projectId, { manager = '', packages = [] } = {}, opts = {}) {
+  async function devAuditFixProject(
+    projectId: string,
+    { manager = '', packages = [] }: DevAuditFixPayload = {},
+    opts: DevActionExecOptions = {}
+  ): Promise<DevActionResponse> {
     const check = validateProjectAndManager(projectId, manager);
-    if (!check.ok) {
+    if (isCheckFailure(check)) {
       return { success: false, error: check.error, unavailable: check.unavailable, notFound: check.notFound };
     }
     const cmd = buildDevAuditFixCommand(check.manager, packages);
@@ -826,17 +1110,49 @@ export function createDevActions(deps = {}) {
 
 const defaultActions = createDevActions();
 
-export const configureDevActions = (options) => defaultActions.configure(options);
-export const devInstallPackage = (projectId, payload, opts) =>
-  defaultActions.devInstallPackage(projectId, payload, opts);
-export const devUpdatePackage = (projectId, payload, opts) => defaultActions.devUpdatePackage(projectId, payload, opts);
-export const devUninstallPackage = (projectId, payload, opts) =>
-  defaultActions.devUninstallPackage(projectId, payload, opts);
-export const devToggleScope = (projectId, payload, opts) => defaultActions.devToggleScope(projectId, payload, opts);
-export const devSyncProject = (projectId, manager, opts) => defaultActions.devSyncProject(projectId, manager, opts);
-export const devSearchPackages = (manager, query, opts) => defaultActions.devSearchPackages(manager, query, opts);
-export const devInstallPackagesBatch = (projectId, payload, opts) =>
-  defaultActions.devInstallPackagesBatch(projectId, payload, opts);
-export const devAuditProject = (projectId, payload, opts) => defaultActions.devAuditProject(projectId, payload, opts);
-export const devAuditFixProject = (projectId, payload, opts) =>
-  defaultActions.devAuditFixProject(projectId, payload, opts);
+export const configureDevActions = (options?: DevActionsDeps): void => defaultActions.configure(options);
+export const devInstallPackage = (
+  projectId: string,
+  payload?: DevInstallPackagePayload,
+  opts?: DevActionExecOptions
+): Promise<DevActionResponse> => defaultActions.devInstallPackage(projectId, payload, opts);
+export const devUpdatePackage = (
+  projectId: string,
+  payload?: DevUpdatePackagePayload,
+  opts?: DevActionExecOptions
+): Promise<DevActionResponse> => defaultActions.devUpdatePackage(projectId, payload, opts);
+export const devUninstallPackage = (
+  projectId: string,
+  payload?: DevUninstallPackagePayload,
+  opts?: DevActionExecOptions
+): Promise<DevActionResponse> => defaultActions.devUninstallPackage(projectId, payload, opts);
+export const devToggleScope = (
+  projectId: string,
+  payload?: DevToggleScopePayload,
+  opts?: DevActionExecOptions
+): Promise<DevActionResponse> => defaultActions.devToggleScope(projectId, payload, opts);
+export const devSyncProject = (
+  projectId: string,
+  manager: string,
+  opts?: DevActionExecOptions
+): Promise<DevActionResponse> => defaultActions.devSyncProject(projectId, manager, opts);
+export const devSearchPackages = (
+  manager: string,
+  query: string,
+  opts?: DevSearchPackagesOptions
+): Promise<DevSearchProviderResult> => defaultActions.devSearchPackages(manager, query, opts);
+export const devInstallPackagesBatch = (
+  projectId: string,
+  payload?: DevInstallPackagesBatchPayload,
+  opts?: DevActionExecOptions
+): Promise<DevActionResponse> => defaultActions.devInstallPackagesBatch(projectId, payload, opts);
+export const devAuditProject = (
+  projectId: string,
+  payload?: DevAuditPayload,
+  opts?: DevAuditOptions
+): Promise<DevAuditResponse> => defaultActions.devAuditProject(projectId, payload, opts);
+export const devAuditFixProject = (
+  projectId: string,
+  payload?: DevAuditFixPayload,
+  opts?: DevActionExecOptions
+): Promise<DevActionResponse> => defaultActions.devAuditFixProject(projectId, payload, opts);

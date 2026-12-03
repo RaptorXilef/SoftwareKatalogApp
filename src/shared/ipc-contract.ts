@@ -588,7 +588,7 @@ export interface DevProjectMutationResult extends DynamicResponse {
 }
 
 export interface DevActionResult extends DynamicResponse {
-  scan?: DevScanResult;
+  scan?: DevScanResult | null;
 }
 
 export interface ChangelogEntry {

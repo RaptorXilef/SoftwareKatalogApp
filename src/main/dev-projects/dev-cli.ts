@@ -1,12 +1,50 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findBinaryPath, runCli } from '../providers/cli-runner.ts';
+import { type CliResult, findBinaryPath, runCli } from '../providers/cli-runner.ts';
 
 const DEFAULT_TIMEOUT_MS = 60000;
 
-function getNpmExtraPaths() {
-  const candidates = [];
+interface DevCliConfigLike {
+  providerSettings?: {
+    vcpkgRoot?: string;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+export interface DevCliRunnerDeps {
+  getConfigFn?: () => DevCliConfigLike;
+  runCliFn?: typeof runCli;
+  findBinaryPathFn?: typeof findBinaryPath;
+}
+
+export interface RunDevManagerCliOptions {
+  projectPath?: string;
+  signal?: AbortSignal | null;
+  timeoutMs?: number;
+}
+
+export interface DevManagerCliResult extends CliResult {
+  usingProjectVenv?: boolean;
+}
+
+interface DevCliRunner {
+  configure: (options?: DevCliRunnerDeps) => void;
+  runManagerCli: (
+    manager: string,
+    args?: readonly string[],
+    options?: RunDevManagerCliOptions
+  ) => Promise<DevManagerCliResult>;
+}
+
+interface ManagerBinarySpec {
+  bin: string;
+  extra: string[];
+}
+
+function getNpmExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.NVM_SYMLINK) {
     candidates.push(path.join(process.env.NVM_SYMLINK, 'npm.cmd'));
   }
@@ -19,8 +57,8 @@ function getNpmExtraPaths() {
   return candidates;
 }
 
-function getPnpmExtraPaths() {
-  const candidates = [];
+function getPnpmExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.PNPM_HOME) {
     candidates.push(path.join(process.env.PNPM_HOME, 'pnpm.exe'));
     candidates.push(path.join(process.env.PNPM_HOME, 'pnpm.cmd'));
@@ -34,13 +72,13 @@ function getPnpmExtraPaths() {
   return candidates;
 }
 
-function getBunExtraPaths() {
+function getBunExtraPaths(): string[] {
   const root = process.env.BUN_INSTALL ? path.resolve(process.env.BUN_INSTALL) : path.join(os.homedir(), '.bun');
   return [path.join(root, 'bin', 'bun.exe')];
 }
 
-function getYarnExtraPaths() {
-  const candidates = [];
+function getYarnExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.APPDATA) {
     candidates.push(path.join(process.env.APPDATA, 'npm', 'yarn.cmd'));
   }
@@ -53,16 +91,16 @@ function getYarnExtraPaths() {
   return candidates;
 }
 
-function getComposerExtraPaths() {
-  const candidates = ['C:\\ProgramData\\ComposerSetup\\bin\\composer.bat'];
+function getComposerExtraPaths(): string[] {
+  const candidates: string[] = ['C:\\ProgramData\\ComposerSetup\\bin\\composer.bat'];
   if (process.env.APPDATA) {
     candidates.push(path.join(process.env.APPDATA, 'Composer', 'vendor', 'bin', 'composer.bat'));
   }
   return candidates;
 }
 
-function getUvExtraPaths() {
-  const candidates = [
+function getUvExtraPaths(): string[] {
+  const candidates: string[] = [
     path.join(os.homedir(), '.local', 'bin', 'uv.exe'),
     path.join(os.homedir(), '.cargo', 'bin', 'uv.exe'),
   ];
@@ -72,8 +110,8 @@ function getUvExtraPaths() {
   return candidates;
 }
 
-function getPythonExtraPaths() {
-  const candidates = [];
+function getPythonExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.LOCALAPPDATA) {
     const pyRoot = path.join(process.env.LOCALAPPDATA, 'Programs', 'Python');
     try {
@@ -90,8 +128,8 @@ function getPythonExtraPaths() {
   return candidates;
 }
 
-function getCargoExtraPaths() {
-  const candidates = [];
+function getCargoExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.CARGO_HOME) {
     candidates.push(path.join(process.env.CARGO_HOME, 'bin', 'cargo.exe'));
   }
@@ -99,8 +137,8 @@ function getCargoExtraPaths() {
   return candidates;
 }
 
-function getDotnetExtraPaths() {
-  const candidates = [];
+function getDotnetExtraPaths(): string[] {
+  const candidates: string[] = [];
   if (process.env.ProgramFiles) {
     candidates.push(path.join(process.env.ProgramFiles, 'dotnet', 'dotnet.exe'));
   }
@@ -110,7 +148,7 @@ function getDotnetExtraPaths() {
   return candidates;
 }
 
-function findProjectVenvPython(projectPath) {
+function findProjectVenvPython(projectPath: string): string {
   if (!projectPath) return '';
   const candidates = [
     path.join(projectPath, '.venv', 'Scripts', 'python.exe'),
@@ -130,7 +168,7 @@ function findProjectVenvPython(projectPath) {
   return '';
 }
 
-function buildPythonEnv() {
+function buildPythonEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
     PYTHONUTF8: '1',
@@ -140,25 +178,21 @@ function buildPythonEnv() {
 
 /**
  * Erzeugt einen sicheren projekt-lokalen CLI-Runner fuer alle DEV-Paketmanager.
- * Nutzt `cli-runner.js` (`shell: false`, `windowsHide: true`, kein `DEP0190`).
- * @param {{
- *   getConfigFn?: () => Record<string, any>,
- *   runCliFn?: typeof runCli,
- *   findBinaryPathFn?: typeof findBinaryPath,
- * }} [deps]
+ * Nutzt `cli-runner.ts` (`shell: false`, `windowsHide: true`, kein `DEP0190`).
  */
-function createDevCliRunner(deps = {}) {
-  let getConfigFn = typeof deps.getConfigFn === 'function' ? deps.getConfigFn : () => ({});
-  let runCliFn = typeof deps.runCliFn === 'function' ? deps.runCliFn : runCli;
-  let findBinaryPathFn = typeof deps.findBinaryPathFn === 'function' ? deps.findBinaryPathFn : findBinaryPath;
+function createDevCliRunner(deps: DevCliRunnerDeps = {}): DevCliRunner {
+  let getConfigFn: () => DevCliConfigLike = typeof deps.getConfigFn === 'function' ? deps.getConfigFn : () => ({});
+  let runCliFn: typeof runCli = typeof deps.runCliFn === 'function' ? deps.runCliFn : runCli;
+  let findBinaryPathFn: typeof findBinaryPath =
+    typeof deps.findBinaryPathFn === 'function' ? deps.findBinaryPathFn : findBinaryPath;
 
-  function configure(options = {}) {
+  function configure(options: DevCliRunnerDeps = {}): void {
     if (typeof options.getConfigFn === 'function') getConfigFn = options.getConfigFn;
     if (typeof options.runCliFn === 'function') runCliFn = options.runCliFn;
     if (typeof options.findBinaryPathFn === 'function') findBinaryPathFn = options.findBinaryPathFn;
   }
 
-  async function resolveVcpkg(signal) {
+  async function resolveVcpkg(signal: AbortSignal | null): Promise<{ binary: string; rootDir: string }> {
     const cfgRoot = String(getConfigFn()?.providerSettings?.vcpkgRoot || '').trim();
     const envRoot = String(process.env.VCPKG_ROOT || '').trim();
     const exeName = process.platform === 'win32' ? 'vcpkg.exe' : 'vcpkg';
@@ -185,19 +219,16 @@ function createDevCliRunner(deps = {}) {
 
   /**
    * Fuehrt ein Paketmanager-Kommando im Projektverzeichnis `projectPath` aus.
-   * @param {string} manager
-   * @param {string[]} args
-   * @param {{ projectPath?: string, signal?: AbortSignal | null, timeoutMs?: number }} [options]
    */
   async function runManagerCli(
-    manager,
-    args = [],
-    { projectPath = '', signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}
-  ) {
+    manager: string,
+    args: readonly string[] = [],
+    { projectPath = '', signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }: RunDevManagerCliOptions = {}
+  ): Promise<DevManagerCliResult> {
     const mgr = String(manager || '')
       .trim()
       .toLowerCase();
-    const cleanArgs = Array.isArray(args) ? args : [];
+    const cleanArgs = Array.isArray(args) ? [...args] : [];
 
     if (mgr === 'pip') {
       const venvPython = findProjectVenvPython(projectPath);
@@ -279,7 +310,7 @@ function createDevCliRunner(deps = {}) {
       return runCliFn(binary, cleanArgs, { cwd: projectPath, signal, timeoutMs, env, windowsHide: true });
     }
 
-    const specMap = {
+    const specMap: Record<string, ManagerBinarySpec> = {
       npm: { bin: process.platform === 'win32' ? 'npm.cmd' : 'npm', extra: getNpmExtraPaths() },
       pnpm: { bin: 'pnpm', extra: getPnpmExtraPaths() },
       bun: { bin: process.platform === 'win32' ? 'bun.exe' : 'bun', extra: getBunExtraPaths() },
@@ -339,5 +370,9 @@ function createDevCliRunner(deps = {}) {
 
 const defaultCliRunner = createDevCliRunner();
 
-export const configureDevCli = (options) => defaultCliRunner.configure(options);
-export const runDevManagerCli = (manager, args, options) => defaultCliRunner.runManagerCli(manager, args, options);
+export const configureDevCli = (options?: DevCliRunnerDeps): void => defaultCliRunner.configure(options);
+export const runDevManagerCli = (
+  manager: string,
+  args?: readonly string[],
+  options?: RunDevManagerCliOptions
+): Promise<DevManagerCliResult> => defaultCliRunner.runManagerCli(manager, args, options);

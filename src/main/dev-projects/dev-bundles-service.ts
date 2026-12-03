@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   buildExportDevBundlePayload,
   DEV_BUNDLE_MANAGERS,
+  type DevBundle,
   evaluateDevBundleForProject,
   normalizeDevBundle,
   normalizeDevBundlePkgKey,
@@ -12,13 +13,167 @@ import {
 } from '../../shared/dev-bundles-logic.ts';
 import { SUPPORTED_DEV_MANAGERS } from '../../shared/dev-projects-logic.ts';
 import { sanitizeFileName } from '../../shared/version.ts';
-import { devInstallPackagesBatch } from './dev-actions.js';
-import { getDevProject } from './dev-projects-service.js';
-import { scanDevProject } from './dev-scanner.js';
+import type { CreateJobOptions, JobHandle } from '../jobs.ts';
+import {
+  type DevActionExecOptions,
+  type DevActionResponse,
+  type DevInstallPackagesBatchPayload,
+  type DevProjectRef,
+  type DevScanLikeOutput,
+  devInstallPackagesBatch,
+} from './dev-actions.ts';
+import { getDevProject } from './dev-projects-service.ts';
+import { type ScanDevProjectOptions, scanDevProject } from './dev-scanner.ts';
 
 const DEV_BUNDLES_FILENAME = 'dev-bundles.json';
 
-function writeFileAtomic(filePath, content) {
+interface DevBundleSaveDialogResult {
+  canceled: boolean;
+  filePath?: string;
+}
+
+interface DevBundleOpenDialogResult {
+  canceled: boolean;
+  filePaths: string[];
+}
+
+type DevBundleProjectScanInput = {
+  success: boolean;
+  canceled?: boolean;
+  project?: DevProjectRef | null;
+  managers?: string[];
+  ecosystems?: unknown[];
+  installed?: Array<{
+    name?: string;
+    manager?: string;
+    installedVersion?: string;
+    declaredRange?: string;
+    scope?: string;
+  }>;
+  updates?: Array<{
+    name?: string;
+    manager?: string;
+    wanted?: string;
+    latest?: string;
+    isMajor?: boolean;
+  }>;
+  dependencies?: Array<Record<string, unknown>>;
+  warnings?: string[];
+  scannedAt?: number;
+  error?: string;
+};
+
+export interface DevBundlesServiceDeps {
+  getDataFolderFn?: () => string;
+  getProjectFn?: (id: string) => DevProjectRef | null;
+  scanProjectFn?: (id: string, opts?: ScanDevProjectOptions) => Promise<DevBundleProjectScanInput>;
+  installPackagesBatchFn?: (
+    projectId: string,
+    payload: DevInstallPackagesBatchPayload,
+    opts?: DevActionExecOptions
+  ) => Promise<DevActionResponse>;
+  createJobFn?: ((spec: CreateJobOptions) => JobHandle | null) | null;
+  showSaveDialogFn?: (opts: {
+    title?: string;
+    defaultPath?: string;
+    filters?: Array<{ name: string; extensions: string[] }>;
+  }) => Promise<DevBundleSaveDialogResult>;
+  showOpenDialogFn?: (opts: {
+    title?: string;
+    properties?: Array<'openFile'>;
+    filters?: Array<{ name: string; extensions: string[] }>;
+  }) => Promise<DevBundleOpenDialogResult>;
+  nowFn?: () => number;
+  randomUUIDFn?: () => string;
+}
+
+export interface SaveDevBundleInput {
+  id?: string;
+  name?: string;
+  description?: string;
+  icon?: string;
+  manager?: string;
+  packages?: unknown;
+  [key: string]: unknown;
+}
+
+export interface InstallDevBundleOptions {
+  manager?: string;
+  scan?: DevBundleProjectScanInput | null;
+  useJob?: boolean;
+  checkUpdates?: boolean;
+  signal?: AbortSignal | null;
+}
+
+export type LoadDevBundlesResult = {
+  success: boolean;
+  bundles: DevBundle[];
+  error?: string;
+};
+
+export type DevBundleMutationResponse = {
+  success: boolean;
+  bundle?: DevBundle;
+  bundles?: DevBundle[];
+  importedBundles?: DevBundle[];
+  importedCount?: number;
+  canceled?: boolean;
+  error?: string;
+};
+
+export type ExportDevBundleResponse = {
+  success: boolean;
+  canceled?: boolean;
+  filePath?: string;
+  error?: string;
+};
+
+export type InstallDevBundleResponse = {
+  success: boolean;
+  notFound?: boolean;
+  unavailable?: boolean;
+  alreadyRunning?: boolean;
+  canceled?: boolean;
+  installedCount?: number;
+  updatedCount?: number;
+  skippedCount?: number;
+  manager?: string;
+  scan?: DevScanLikeOutput | DevBundleProjectScanInput | null;
+  exitCode?: number;
+  error?: string;
+};
+
+export interface DevBundlesService {
+  configure: (options?: DevBundlesServiceDeps) => void;
+  loadDevBundles: () => LoadDevBundlesResult;
+  saveDevBundle: (bundleInput?: SaveDevBundleInput) => DevBundleMutationResponse;
+  deleteDevBundle: (bundleId: string) => DevBundleMutationResponse;
+  duplicateDevBundle: (bundleId: string) => DevBundleMutationResponse;
+  exportDevBundle: (bundleId: string) => Promise<ExportDevBundleResponse>;
+  importDevBundle: () => Promise<DevBundleMutationResponse>;
+  installDevBundleInProject: (
+    projectId: string,
+    bundleId: string,
+    selectedPackageNames?: readonly string[] | null,
+    opts?: InstallDevBundleOptions
+  ) => Promise<InstallDevBundleResponse>;
+}
+
+function getErrorName(err: unknown): string {
+  if (err instanceof Error) return err.name;
+  if (err && typeof err === 'object' && 'name' in err && typeof err.name === 'string') return err.name;
+  return '';
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function writeFileAtomic(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
@@ -40,38 +195,35 @@ function writeFileAtomic(filePath, content) {
 
 /**
  * Erzeugt eine testbare Service-Instanz fuer projekt-lokale Dev-Buendel in `data/dev-bundles.json`.
- * @param {{
- *   getDataFolderFn?: () => string,
- *   getProjectFn?: (id: string) => any,
- *   scanProjectFn?: (id: string, opts?: Record<string, any>) => Promise<any>,
- *   installPackagesBatchFn?: (projectId: string, payload: Record<string, any>, opts?: Record<string, any>) => Promise<any>,
- *   createJobFn?: ((spec: Record<string, any>) => any) | null,
- *   showSaveDialogFn?: (opts: Record<string, any>) => Promise<{ canceled: boolean, filePath?: string }>,
- *   showOpenDialogFn?: (opts: Record<string, any>) => Promise<{ canceled: boolean, filePaths: string[] }>,
- *   nowFn?: () => number,
- *   randomUUIDFn?: () => string,
- * }} [deps]
  */
-export function createDevBundlesService(deps = {}) {
-  let getDataFolderFn =
+export function createDevBundlesService(deps: DevBundlesServiceDeps = {}): DevBundlesService {
+  let getDataFolderFn: () => string =
     typeof deps.getDataFolderFn === 'function' ? deps.getDataFolderFn : () => path.join(process.cwd(), 'data');
-  let getProjectFn = typeof deps.getProjectFn === 'function' ? deps.getProjectFn : getDevProject;
-  let scanProjectFn = typeof deps.scanProjectFn === 'function' ? deps.scanProjectFn : scanDevProject;
-  let installPackagesBatchFn =
+  let getProjectFn: (id: string) => DevProjectRef | null =
+    typeof deps.getProjectFn === 'function' ? deps.getProjectFn : getDevProject;
+  let scanProjectFn: (id: string, opts?: ScanDevProjectOptions) => Promise<DevBundleProjectScanInput> =
+    typeof deps.scanProjectFn === 'function' ? deps.scanProjectFn : scanDevProject;
+  let installPackagesBatchFn: (
+    projectId: string,
+    payload: DevInstallPackagesBatchPayload,
+    opts?: DevActionExecOptions
+  ) => Promise<DevActionResponse> =
     typeof deps.installPackagesBatchFn === 'function' ? deps.installPackagesBatchFn : devInstallPackagesBatch;
-  let createJobFn = typeof deps.createJobFn === 'function' ? deps.createJobFn : null;
-  let showSaveDialogFn =
+  let createJobFn: ((spec: CreateJobOptions) => JobHandle | null) | null =
+    typeof deps.createJobFn === 'function' ? deps.createJobFn : null;
+  let showSaveDialogFn: NonNullable<DevBundlesServiceDeps['showSaveDialogFn']> =
     typeof deps.showSaveDialogFn === 'function'
       ? deps.showSaveDialogFn
       : async () => ({ canceled: true, filePath: '' });
-  let showOpenDialogFn =
+  let showOpenDialogFn: NonNullable<DevBundlesServiceDeps['showOpenDialogFn']> =
     typeof deps.showOpenDialogFn === 'function'
       ? deps.showOpenDialogFn
       : async () => ({ canceled: true, filePaths: [] });
-  let nowFn = typeof deps.nowFn === 'function' ? deps.nowFn : () => Date.now();
-  let randomUUIDFn = typeof deps.randomUUIDFn === 'function' ? deps.randomUUIDFn : () => crypto.randomUUID();
+  let nowFn: () => number = typeof deps.nowFn === 'function' ? deps.nowFn : () => Date.now();
+  let randomUUIDFn: () => string =
+    typeof deps.randomUUIDFn === 'function' ? deps.randomUUIDFn : () => crypto.randomUUID();
 
-  function configure(options = {}) {
+  function configure(options: DevBundlesServiceDeps = {}): void {
     if (typeof options.getDataFolderFn === 'function') getDataFolderFn = options.getDataFolderFn;
     if (typeof options.getProjectFn === 'function') getProjectFn = options.getProjectFn;
     if (typeof options.scanProjectFn === 'function') scanProjectFn = options.scanProjectFn;
@@ -83,38 +235,42 @@ export function createDevBundlesService(deps = {}) {
     if (typeof options.randomUUIDFn === 'function') randomUUIDFn = options.randomUUIDFn;
   }
 
-  function getFilePath() {
+  function getFilePath(): string {
     return path.join(getDataFolderFn(), DEV_BUNDLES_FILENAME);
   }
 
-  function readBundlesFromDisk() {
+  function readBundlesFromDisk(): DevBundle[] {
     const filePath = getFilePath();
     if (!fs.existsSync(filePath)) return [];
     try {
-      const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.bundles) ? raw.bundles : [];
-      return list.map((b) => normalizeDevBundle(b)).filter((b) => b.id);
-    } catch (err) {
+      const raw: unknown = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      const list = Array.isArray(raw)
+        ? raw
+        : raw && typeof raw === 'object' && 'bundles' in raw && Array.isArray(raw.bundles)
+          ? raw.bundles
+          : [];
+      return list.map((b) => normalizeDevBundle(b)).filter((b) => Boolean(b.id));
+    } catch (err: unknown) {
       console.error('Fehler beim Lesen der data/dev-bundles.json:', err);
       return [];
     }
   }
 
-  function writeBundlesToDisk(bundles) {
-    const clean = bundles.map((b) => normalizeDevBundle(b)).filter((b) => b.id);
+  function writeBundlesToDisk(bundles: readonly DevBundle[]): DevBundle[] {
+    const clean = bundles.map((b) => normalizeDevBundle(b)).filter((b) => Boolean(b.id));
     writeFileAtomic(getFilePath(), JSON.stringify(clean, null, 2));
     return clean;
   }
 
-  function loadDevBundles() {
+  function loadDevBundles(): LoadDevBundlesResult {
     try {
       return { success: true, bundles: readBundlesFromDisk() };
-    } catch (err) {
-      return { success: false, bundles: [], error: err?.message || 'Dev-Buendel konnten nicht geladen werden.' };
+    } catch (err: unknown) {
+      return { success: false, bundles: [], error: getErrorMessage(err, 'Dev-Buendel konnten nicht geladen werden.') };
     }
   }
 
-  function saveDevBundle(bundleInput) {
+  function saveDevBundle(bundleInput?: SaveDevBundleInput): DevBundleMutationResponse {
     try {
       const name = typeof bundleInput?.name === 'string' ? bundleInput.name.replace(/[\r\n\0]/g, '').trim() : '';
       if (!name) {
@@ -132,7 +288,7 @@ export function createDevBundlesService(deps = {}) {
       const requestedId = String(bundleInput?.id || '').trim();
       const existingIdx = requestedId ? bundles.findIndex((b) => b.id === requestedId) : -1;
 
-      let saved;
+      let saved: DevBundle;
       if (existingIdx !== -1) {
         const existing = bundles[existingIdx];
         saved = normalizeDevBundle(
@@ -166,12 +322,12 @@ export function createDevBundlesService(deps = {}) {
 
       const persisted = writeBundlesToDisk(bundles);
       return { success: true, bundle: saved, bundles: persisted };
-    } catch (err) {
-      return { success: false, error: err?.message || 'Dev-Buendel konnte nicht gespeichert werden.' };
+    } catch (err: unknown) {
+      return { success: false, error: getErrorMessage(err, 'Dev-Buendel konnte nicht gespeichert werden.') };
     }
   }
 
-  function deleteDevBundle(bundleId) {
+  function deleteDevBundle(bundleId: string): DevBundleMutationResponse {
     try {
       const cleanId = String(bundleId || '').trim();
       if (!cleanId) return { success: false, error: 'Keine Dev-Buendel-ID angegeben.' };
@@ -184,12 +340,12 @@ export function createDevBundlesService(deps = {}) {
 
       const persisted = writeBundlesToDisk(next);
       return { success: true, bundles: persisted };
-    } catch (err) {
-      return { success: false, error: err?.message || 'Dev-Buendel konnte nicht geloescht werden.' };
+    } catch (err: unknown) {
+      return { success: false, error: getErrorMessage(err, 'Dev-Buendel konnte nicht geloescht werden.') };
     }
   }
 
-  function duplicateDevBundle(bundleId) {
+  function duplicateDevBundle(bundleId: string): DevBundleMutationResponse {
     try {
       const cleanId = String(bundleId || '').trim();
       const bundles = readBundlesFromDisk();
@@ -215,12 +371,12 @@ export function createDevBundlesService(deps = {}) {
       bundles.splice(srcIdx + 1, 0, copy);
       const persisted = writeBundlesToDisk(bundles);
       return { success: true, bundle: copy, bundles: persisted };
-    } catch (err) {
-      return { success: false, error: err?.message || 'Dev-Buendel konnte nicht dupliziert werden.' };
+    } catch (err: unknown) {
+      return { success: false, error: getErrorMessage(err, 'Dev-Buendel konnte nicht dupliziert werden.') };
     }
   }
 
-  async function exportDevBundle(bundleId) {
+  async function exportDevBundle(bundleId: string): Promise<ExportDevBundleResponse> {
     try {
       const cleanId = String(bundleId || '').trim();
       const bundles = readBundlesFromDisk();
@@ -242,12 +398,12 @@ export function createDevBundlesService(deps = {}) {
       const payload = buildExportDevBundlePayload(bundle);
       await fs.promises.writeFile(filePath, JSON.stringify(payload, null, 2), 'utf-8');
       return { success: true, filePath };
-    } catch (err) {
-      return { success: false, error: err?.message || 'Export fehlgeschlagen.' };
+    } catch (err: unknown) {
+      return { success: false, error: getErrorMessage(err, 'Export fehlgeschlagen.') };
     }
   }
 
-  async function importDevBundle() {
+  async function importDevBundle(): Promise<DevBundleMutationResponse> {
     try {
       const { canceled, filePaths } = await showOpenDialogFn({
         title: 'Dev-Buendel aus JSON importieren',
@@ -259,7 +415,7 @@ export function createDevBundlesService(deps = {}) {
       }
 
       const rawText = await fs.promises.readFile(filePaths[0], 'utf-8');
-      let parsed;
+      let parsed: unknown;
       try {
         parsed = JSON.parse(rawText);
       } catch {
@@ -274,7 +430,7 @@ export function createDevBundlesService(deps = {}) {
       const now = nowFn();
       const bundles = readBundlesFromDisk();
       const existingIds = new Set(bundles.map((b) => b.id));
-      const imported = [];
+      const imported: DevBundle[] = [];
 
       for (const candidate of validation.bundles) {
         const resolvedId = resolveImportedDevBundleId(candidate.id, existingIds, () => randomUUIDFn());
@@ -300,19 +456,20 @@ export function createDevBundlesService(deps = {}) {
         importedCount: imported.length,
         bundles: persisted,
       };
-    } catch (err) {
-      return { success: false, error: err?.message || 'Import fehlgeschlagen.' };
+    } catch (err: unknown) {
+      return { success: false, error: getErrorMessage(err, 'Import fehlgeschlagen.') };
     }
   }
 
   /**
-   * Fuehrt ein Projekt-Abgleich durch und installiert ausgewaehlte fehlende/veraltete Pakete gebuendelt ueber `dev-actions.js`.
-   * @param {string} projectId
-   * @param {string} bundleId
-   * @param {string[] | null} [selectedPackageNames]
-   * @param {{ manager?: string, scan?: Record<string, any> | null, useJob?: boolean, checkUpdates?: boolean, signal?: AbortSignal | null }} [opts]
+   * Fuehrt ein Projekt-Abgleich durch und installiert ausgewaehlte fehlende/veraltete Pakete gebuendelt ueber `dev-actions.ts`.
    */
-  async function installDevBundleInProject(projectId, bundleId, selectedPackageNames = null, opts = {}) {
+  async function installDevBundleInProject(
+    projectId: string,
+    bundleId: string,
+    selectedPackageNames: readonly string[] | null = null,
+    opts: InstallDevBundleOptions = {}
+  ): Promise<InstallDevBundleResponse> {
     const cleanProjectId = String(projectId || '').trim();
     const cleanBundleId = String(bundleId || '').trim();
     const project = getProjectFn(cleanProjectId);
@@ -334,7 +491,7 @@ export function createDevBundlesService(deps = {}) {
       .toLowerCase();
     const targetManager = SUPPORTED_DEV_MANAGERS.includes(requestedMgr) ? requestedMgr : bundle.manager;
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (opts?.useJob !== false && createJobFn) {
       job = createJobFn({
         type: 'dev-bundle-install',
@@ -351,7 +508,7 @@ export function createDevBundlesService(deps = {}) {
     const activeSignal = job ? job.signal : opts?.signal || null;
 
     try {
-      let scan = opts?.scan || null;
+      let scan: DevBundleProjectScanInput | null = opts?.scan || null;
       if (!scan) {
         scan = await scanProjectFn(cleanProjectId, {
           useJob: false,
@@ -371,7 +528,12 @@ export function createDevBundlesService(deps = {}) {
         ? new Set(selectedPackageNames.map((n) => normalizeDevBundlePkgKey(targetManager, n)).filter(Boolean))
         : null;
 
-      const selectedPackages = [];
+      const selectedPackages: Array<{
+        name: string;
+        version: string;
+        isDev: boolean;
+        action: 'install' | 'update';
+      }> = [];
       let skippedCount = 0;
 
       for (const entry of evaluation.packages) {
@@ -440,12 +602,12 @@ export function createDevBundlesService(deps = {}) {
         manager: targetManager,
         scan: batchRes.scan || scan,
       };
-    } catch (err) {
-      if (activeSignal?.aborted || err?.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (activeSignal?.aborted || getErrorName(err) === 'AbortError') {
         job?.finish('canceled', 'Vorgang abgebrochen.', { autoRemoveMs: 3500 });
         return { success: false, canceled: true };
       }
-      const msg = err?.message || 'Buendel-Installation fehlgeschlagen.';
+      const msg = getErrorMessage(err, 'Buendel-Installation fehlgeschlagen.');
       job?.finish('error', msg.slice(0, 180), { autoRemoveMs: 6000 });
       return { success: false, error: msg };
     }
@@ -465,12 +627,22 @@ export function createDevBundlesService(deps = {}) {
 
 const defaultDevBundlesService = createDevBundlesService();
 
-export const configureDevBundlesService = (options) => defaultDevBundlesService.configure(options);
-export const loadDevBundles = () => defaultDevBundlesService.loadDevBundles();
-export const saveDevBundle = (bundle) => defaultDevBundlesService.saveDevBundle(bundle);
-export const deleteDevBundle = (bundleId) => defaultDevBundlesService.deleteDevBundle(bundleId);
-export const duplicateDevBundle = (bundleId) => defaultDevBundlesService.duplicateDevBundle(bundleId);
-export const exportDevBundle = (bundleId) => defaultDevBundlesService.exportDevBundle(bundleId);
-export const importDevBundle = () => defaultDevBundlesService.importDevBundle();
-export const installDevBundleInProject = (projectId, bundleId, selectedPackageNames, opts) =>
+export const configureDevBundlesService = (options?: DevBundlesServiceDeps): void =>
+  defaultDevBundlesService.configure(options);
+export const loadDevBundles = (): LoadDevBundlesResult => defaultDevBundlesService.loadDevBundles();
+export const saveDevBundle = (bundle?: SaveDevBundleInput): DevBundleMutationResponse =>
+  defaultDevBundlesService.saveDevBundle(bundle);
+export const deleteDevBundle = (bundleId: string): DevBundleMutationResponse =>
+  defaultDevBundlesService.deleteDevBundle(bundleId);
+export const duplicateDevBundle = (bundleId: string): DevBundleMutationResponse =>
+  defaultDevBundlesService.duplicateDevBundle(bundleId);
+export const exportDevBundle = (bundleId: string): Promise<ExportDevBundleResponse> =>
+  defaultDevBundlesService.exportDevBundle(bundleId);
+export const importDevBundle = (): Promise<DevBundleMutationResponse> => defaultDevBundlesService.importDevBundle();
+export const installDevBundleInProject = (
+  projectId: string,
+  bundleId: string,
+  selectedPackageNames?: readonly string[] | null,
+  opts?: InstallDevBundleOptions
+): Promise<InstallDevBundleResponse> =>
   defaultDevBundlesService.installDevBundleInProject(projectId, bundleId, selectedPackageNames, opts);

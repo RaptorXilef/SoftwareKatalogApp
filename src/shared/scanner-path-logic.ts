@@ -2,12 +2,20 @@ interface ScannerPathApi {
   resolve: (...pathSegments: string[]) => string;
   basename: (targetPath: string) => string;
   dirname: (targetPath: string) => string;
+  join?: (...pathSegments: string[]) => string;
 }
 
 export type ScannerEnv = Record<string, string | undefined>;
 
 export interface ResolveScannerAppDirOptions {
   pathApi?: ScannerPathApi;
+}
+
+export interface ResolveDefaultScannerScriptPathParams {
+  isPackaged?: boolean;
+  resourcesPath?: string;
+  appFolder?: string;
+  pathApi?: Pick<ScannerPathApi, 'resolve' | 'join'>;
 }
 
 function getRuntimeCwd(): string {
@@ -197,7 +205,7 @@ const DEFAULT_PATH_API: ScannerPathApi = {
 };
 
 /**
- * Loest das App-Stammverzeichnis fuer scanner.mjs auf (Dev, Build-Output, Packaged resources/ oder Fallback).
+ * Loest das App-Stammverzeichnis fuer den Archiv-Scanner auf (Dev, Build-Output, Packaged resources/ oder Fallback).
  */
 export function resolveScannerAppDir(
   scriptDir: string | null | undefined,
@@ -226,4 +234,21 @@ export function resolveScannerAppDir(
     return pathApi.dirname(parentDir);
   }
   return normalizedDir;
+}
+
+/**
+ * Loest den Standard-Pfad zum Archiv-Scanner-Skript fuer Dev-Modus (`src/scanner/scanner.ts`)
+ * und gepackten Build (`resources/scanner.mjs`) auf.
+ */
+export function resolveDefaultScannerScriptPath({
+  isPackaged = false,
+  resourcesPath = '',
+  appFolder = '',
+  pathApi = DEFAULT_PATH_API,
+}: ResolveDefaultScannerScriptPathParams = {}): string {
+  const joinFn = typeof pathApi.join === 'function' ? pathApi.join : pathApi.resolve;
+  if (isPackaged) {
+    return joinFn(resourcesPath, 'scanner.mjs');
+  }
+  return joinFn(appFolder, 'src', 'scanner', 'scanner.ts');
 }

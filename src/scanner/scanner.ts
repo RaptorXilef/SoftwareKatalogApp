@@ -7,15 +7,20 @@ import {
   buildSoftwareMergeKeys,
   getArchiveRootLabel,
   isNormalizedPathInsideDir,
+  type MergedMultiRootCatalogEntry,
+  type MultiRootCatalogEntryInput,
   mergeMultiRootCatalogEntries,
   normalizeArchivePaths,
   normalizePathKey,
   sortArchiveSetupFiles,
 } from '../shared/multi-archive-logic.ts';
 import {
+  type BinaryFingerprint,
   deriveManualBindingsFromItem,
   mergeProviderBindings,
   normalizeRejectedBindings,
+  type ProviderBindingLike,
+  type RejectedBindingLike,
 } from '../shared/multi-provider-logic.ts';
 import { normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
 import { resolveScannerAppDir } from '../shared/scanner-path-logic.ts';
@@ -26,10 +31,105 @@ import {
   wrapCatalogEnvelope,
 } from '../shared/schema-validator.ts';
 import {
+  type BinaryFingerprintRecord,
   extractExeFingerprint,
   extractMsiFingerprintsBatch,
   isFingerprintCacheValid,
-} from './binary-metadata-reader.mjs';
+  type MsiFingerprintTarget,
+} from './binary-metadata-reader.ts';
+
+interface ScannerArchiveRoot {
+  index: number;
+  rawPath: string;
+  absPath: string;
+  label: string;
+}
+
+interface ScannerBaseConfig {
+  archivePaths: string[];
+  targetPath: string;
+  jsonPath: string;
+  scanNested: boolean;
+  nestedDepth: number;
+  autoExtensions: string[];
+}
+
+interface ScannerResolvedConfig extends ScannerBaseConfig {
+  ROOTS: ScannerArchiveRoot[];
+  ROOT_DIR: string;
+  OUTPUT_FILE: string;
+}
+
+interface ScannerLinkEntry {
+  label: string;
+  url: string;
+}
+
+interface ScannerFileSourceEntry {
+  rootIndex: number;
+  rootLabel: string;
+  rootPath: string;
+  offline: boolean;
+}
+
+type ScannerCatalogEntry = MultiRootCatalogEntryInput & {
+  id: string;
+  name: string;
+  path: string;
+  primaryPath: string;
+  archiveRootIndex: number;
+  archiveRootPath: string;
+  archiveRootAbsPath: string;
+  archiveRootLabel: string;
+  archiveOffline: boolean;
+  description: string;
+  icon: string | null;
+  screenshots: string[];
+  os: string[];
+  mainCategory: string;
+  subCategories: string[];
+  lastFiles: string[];
+  lastFileSources: Record<string, ScannerFileSourceEntry>;
+  hasPinnedLast: boolean;
+  searchNames: string[];
+  installPaths: string[];
+  autoPaths: string[];
+  softwareType: string;
+  installMode: string;
+  silentArgs: string;
+  innoInfFile: string;
+  innoInfExists: boolean;
+  webSourceType: string;
+  packageManager: string;
+  packageId: string;
+  wingetId: string;
+  pinnedProvider: string | null;
+  providerBindings: ReturnType<typeof mergeProviderBindings>;
+  rejectedBindings: ReturnType<typeof normalizeRejectedBindings>;
+  binaryFingerprint: BinaryFingerprintRecord | BinaryFingerprint | Record<string, unknown> | null;
+  _pendingMsiTarget?: MsiFingerprintTarget;
+  keepAllVersions: boolean;
+  fileHashes?: Record<string, string>;
+  githubAssetPattern: string;
+  webVersionUrl: string;
+  webVersionPrefix: string;
+  webVersionSuffix: string;
+  downloadUrl: string;
+  dlPrefix: string;
+  dlSuffix: string;
+  webVersion: string;
+  links: ScannerLinkEntry[];
+  formats: string[];
+  hiddenCategory: string;
+  addedAt: number;
+  updatedAt: number;
+  scanMtime: number;
+};
+
+type CatalogEntryWithPendingMsi = (MultiRootCatalogEntryInput | MergedMultiRootCatalogEntry) & {
+  _pendingMsiTarget?: MsiFingerprintTarget;
+  [key: string]: unknown;
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = resolveScannerAppDir(__dirname, process.env);
@@ -41,14 +141,71 @@ const IS_UPDATE = process.argv.includes('--update');
 const SINGLE_IDX = process.argv.indexOf('--single');
 const SINGLE_TARGET = SINGLE_IDX !== -1 ? path.resolve(process.argv[SINGLE_IDX + 1] || '') : null;
 
-async function asyncPool(limit, tasks) {
-  const results = [];
-  const executing = new Set();
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (isRecord(err) && typeof err.message === 'string' && err.message) return err.message;
+  return String(err);
+}
+
+function asStringArrayFromCsvOrList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item ?? '').trim()).filter(Boolean);
+  }
+  return String(value ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function asStringArrayFromSingleOrList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  }
+  return typeof value === 'string' && value.length > 0 ? [value] : [];
+}
+
+function asStringRecord(value: unknown): Record<string, string> {
+  if (!isRecord(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (typeof val === 'string') {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function asLinksArray(value: unknown): ScannerLinkEntry[] {
+  if (!value || typeof value !== 'object') return [];
+  if (Array.isArray(value)) {
+    const out: ScannerLinkEntry[] = [];
+    for (const item of value) {
+      if (!isRecord(item)) continue;
+      out.push({
+        label: String(item.label ?? ''),
+        url: String(item.url ?? ''),
+      });
+    }
+    return out;
+  }
+  return Object.entries(value as Record<string, unknown>).map(([label, url]) => ({
+    label,
+    url: String(url ?? ''),
+  }));
+}
+
+async function asyncPool<T>(limit: number, tasks: ReadonlyArray<() => Promise<T>>): Promise<T[]> {
+  const results: Array<Promise<T>> = [];
+  const executing = new Set<Promise<T>>();
   for (const task of tasks) {
     const p = Promise.resolve().then(() => task());
     results.push(p);
     executing.add(p);
-    p.then(() => executing.delete(p));
+    void p.then(() => executing.delete(p));
     if (executing.size >= limit) {
       await Promise.race(executing);
     }
@@ -56,7 +213,7 @@ async function asyncPool(limit, tasks) {
   return Promise.all(results);
 }
 
-function isDirReachable(absPath) {
+function isDirReachable(absPath: string): boolean {
   if (!absPath) return false;
   try {
     return existsSync(absPath) && statSync(absPath).isDirectory();
@@ -65,9 +222,9 @@ function isDirReachable(absPath) {
   }
 }
 
-async function loadConfig() {
+async function loadConfig(): Promise<ScannerResolvedConfig> {
   const configPath = path.join(DATA_DIR, 'config.json');
-  const config = {
+  const config: ScannerBaseConfig = {
     archivePaths: ['../software'],
     targetPath: '../software',
     jsonPath: 'catalog.json',
@@ -77,22 +234,39 @@ async function loadConfig() {
   };
 
   if (existsSync(configPath) || existsSync(`${configPath}.bak`)) {
-    const readRes = await readJsonWithBackupAsync(configPath, {
-      fallback: config,
-      validator: (parsed) => validateConfigJson(parsed, config),
+    const readRes = await readJsonWithBackupAsync<Record<string, unknown>>(configPath, {
+      fallback: { ...config },
+      validator: (parsed) => validateConfigJson(parsed, { ...config }),
       onRecover: ({ reason }) => {
         console.warn(`scanner: config.json aus .bak wiederhergestellt (${reason})`);
       },
     });
-    if (readRes.ok && readRes.data) {
-      Object.assign(config, readRes.data);
+    if (readRes.ok && isRecord(readRes.data)) {
+      if (Array.isArray(readRes.data.archivePaths)) {
+        config.archivePaths = readRes.data.archivePaths.filter((p): p is string => typeof p === 'string');
+      }
+      if (typeof readRes.data.targetPath === 'string' && readRes.data.targetPath) {
+        config.targetPath = readRes.data.targetPath;
+      }
+      if (typeof readRes.data.jsonPath === 'string' && readRes.data.jsonPath) {
+        config.jsonPath = readRes.data.jsonPath;
+      }
+      if (typeof readRes.data.scanNested === 'boolean') {
+        config.scanNested = readRes.data.scanNested;
+      }
+      if (typeof readRes.data.nestedDepth === 'number' && Number.isFinite(readRes.data.nestedDepth)) {
+        config.nestedDepth = readRes.data.nestedDepth;
+      }
+      if (Array.isArray(readRes.data.autoExtensions)) {
+        config.autoExtensions = readRes.data.autoExtensions.filter((e): e is string => typeof e === 'string');
+      }
     } else if (readRes.error) {
       console.error(`Fehler beim Lesen der config.json: ${readRes.error}`);
     }
   }
 
   const normalizedPaths = normalizeArchivePaths(config);
-  const roots = normalizedPaths.map((rawPath, index) => ({
+  const roots: ScannerArchiveRoot[] = normalizedPaths.map((rawPath, index) => ({
     index,
     rawPath,
     absPath: path.isAbsolute(rawPath) ? path.normalize(rawPath) : path.resolve(APP_DIR, rawPath),
@@ -110,11 +284,11 @@ async function loadConfig() {
 }
 
 /**
- * Berechnet den jüngsten Änderungszeitstempel eines Software-Ordners
+ * Berechnet den juengsten Aenderungszeitstempel eines Software-Ordners
  * (Ordner selbst, _last, _metadata, meta.json), um im Smart-Scan
- * neue Setup-Dateien oder geänderte Metadaten ohne Voll-Parse zu erkennen.
+ * neue Setup-Dateien oder geaenderte Metadaten ohne Voll-Parse zu erkennen.
  */
-async function getFolderSignature(softwareDir) {
+async function getFolderSignature(softwareDir: string): Promise<number> {
   let maxMtime = 0;
   const probePaths = [
     softwareDir,
@@ -134,19 +308,25 @@ async function getFolderSignature(softwareDir) {
   return Math.floor(maxMtime);
 }
 
-async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, existingItem = null) {
+async function parseSoftwareMetadata(
+  softwareDir: string,
+  metaDir: string,
+  config: ScannerResolvedConfig,
+  rootInfo: ScannerArchiveRoot | null,
+  existingItem: MultiRootCatalogEntryInput | null = null
+): Promise<ScannerCatalogEntry> {
   let customName = '';
   let description = '';
-  let iconPath = null;
-  const screenshots = [];
-  let os = [];
+  let iconPath: string | null = null;
+  const screenshots: string[] = [];
+  let os: string[] = [];
   let mainCategory = '';
-  let subCategories = [];
-  let links = [];
-  let formats = [];
-  let searchNames = [];
-  let installPaths = [];
-  let autoPaths = [];
+  let subCategories: string[] = [];
+  let links: ScannerLinkEntry[] = [];
+  let formats: string[] = [];
+  let searchNames: string[] = [];
+  let installPaths: string[] = [];
+  let autoPaths: string[] = [];
   let softwareType = 'default';
   let installMode = 'interactive';
   let silentArgs = '';
@@ -157,11 +337,11 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
   let packageId = '';
   let wingetId = '';
   let hasExplicitPinnedProvider = false;
-  let pinnedProvider = null;
-  let metaProviderBindings = [];
-  let rejectedBindings = [];
+  let pinnedProvider: string | null = null;
+  let metaProviderBindings: ProviderBindingLike[] = [];
+  let rejectedBindings: ReturnType<typeof normalizeRejectedBindings> = [];
   let keepAllVersions = false;
-  let fileHashes = {};
+  let fileHashes: Record<string, string> = {};
   let githubAssetPattern = '';
   let webVersionUrl = '';
   let webVersionPrefix = '';
@@ -208,64 +388,47 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
           if (metaStat.mtimeMs > updatedAt) updatedAt = metaStat.mtimeMs;
         }
 
-        const metaRes = await readJsonWithBackupAsync(jsonPath, {
+        const metaRes = await readJsonWithBackupAsync<Record<string, unknown>>(jsonPath, {
           fallback: {},
           validator: (parsed) => validateMetaJson(parsed, path.basename(softwareDir)),
         });
-        /** @type {Record<string, any>} */
-        const data = metaRes.data || {};
+        const data: Record<string, unknown> = isRecord(metaRes.data) ? metaRes.data : {};
 
-        if (data.name) customName = data.name;
+        if (typeof data.name === 'string' && data.name) customName = data.name;
         if (data.description) {
-          description = Array.isArray(data.description) ? data.description.join('<br>') : data.description;
+          description = Array.isArray(data.description)
+            ? data.description.map((d) => String(d ?? '')).join('<br>')
+            : String(data.description);
         }
-        if (data.hiddenCategory) hiddenCategory = data.hiddenCategory.trim();
+        if (typeof data.hiddenCategory === 'string' && data.hiddenCategory) {
+          hiddenCategory = data.hiddenCategory.trim();
+        }
         if (data.os) {
-          os = Array.isArray(data.os)
-            ? data.os
-            : String(data.os)
-                .split(',')
-                .map((s) => s.trim())
-                .filter(Boolean);
+          os = asStringArrayFromCsvOrList(data.os);
         }
-        if (data.category) mainCategory = data.category;
-        if (data.softwareType) softwareType = data.softwareType;
+        if (typeof data.category === 'string' && data.category) mainCategory = data.category;
+        if (typeof data.softwareType === 'string' && data.softwareType) softwareType = data.softwareType;
         if (data.tags) {
-          subCategories = Array.isArray(data.tags)
-            ? data.tags
-            : String(data.tags)
-                .split(',')
-                .map((s) => s.trim())
-                .filter(Boolean);
+          subCategories = asStringArrayFromCsvOrList(data.tags);
         }
         if (data.formats) {
-          formats = Array.isArray(data.formats)
-            ? data.formats
-            : String(data.formats)
-                .split(',')
-                .map((s) => s.trim())
-                .filter(Boolean);
+          formats = asStringArrayFromCsvOrList(data.formats);
         }
         if (data.searchNames) {
-          searchNames = Array.isArray(data.searchNames)
-            ? data.searchNames.filter(Boolean)
-            : String(data.searchNames)
-                .split(',')
-                .map((s) => s.trim())
-                .filter(Boolean);
+          searchNames = asStringArrayFromCsvOrList(data.searchNames);
         }
         if (data.installPaths) {
-          installPaths = Array.isArray(data.installPaths)
-            ? data.installPaths.filter(Boolean)
-            : [data.installPaths].filter(Boolean);
+          installPaths = asStringArrayFromSingleOrList(data.installPaths);
         }
         if (data.autoPaths) {
-          autoPaths = Array.isArray(data.autoPaths) ? data.autoPaths.filter(Boolean) : [data.autoPaths].filter(Boolean);
+          autoPaths = asStringArrayFromSingleOrList(data.autoPaths);
         }
 
-        // Online-Update & Paketmanager-Felder (inkl. Abwärtskompatibilität auf wingetId)
+        // Online-Update & Paketmanager-Felder (inkl. Abwaertskompatibilitaet auf wingetId)
         if (data.webSourceType) webSourceType = String(data.webSourceType).trim();
-        if (data.packageManager) packageManager = normalizeProviderId(data.packageManager);
+        if (typeof data.packageManager === 'string' && data.packageManager) {
+          packageManager = normalizeProviderId(data.packageManager);
+        }
         if (data.packageId) packageId = String(data.packageId).trim();
         if (data.wingetId) wingetId = String(data.wingetId).trim();
         if (Object.hasOwn(data, 'pinnedProvider')) {
@@ -276,14 +439,16 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
               : null;
         }
         if (Array.isArray(data.providerBindings)) {
-          metaProviderBindings = data.providerBindings;
+          metaProviderBindings = data.providerBindings.filter((entry): entry is ProviderBindingLike => isRecord(entry));
         }
         if (Array.isArray(data.rejectedBindings)) {
-          rejectedBindings = normalizeRejectedBindings(data.rejectedBindings);
+          rejectedBindings = normalizeRejectedBindings(
+            data.rejectedBindings.filter((entry): entry is RejectedBindingLike => isRecord(entry))
+          );
         }
         if (typeof data.keepAllVersions === 'boolean') keepAllVersions = data.keepAllVersions;
-        if (data.fileHashes && typeof data.fileHashes === 'object' && !Array.isArray(data.fileHashes)) {
-          fileHashes = { ...data.fileHashes };
+        if (isRecord(data.fileHashes)) {
+          fileHashes = asStringRecord(data.fileHashes);
         }
         if (data.installMode === 'silent' || data.installMode === 'interactive-required') {
           installMode = data.installMode;
@@ -296,7 +461,8 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
         }
         if (typeof data.innoInfFile === 'string') {
           const rawInf = data.innoInfFile.trim();
-          const baseInf = rawInf.split('\\').pop().split('/').pop().trim();
+          const lastWin = rawInf.split('\\').pop() ?? '';
+          const baseInf = (lastWin.split('/').pop() ?? '').trim();
           if (baseInf && !rawInf.includes('..') && /\.inf$/i.test(baseInf)) {
             innoInfFile = baseInf;
           }
@@ -309,16 +475,26 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
           wingetId = packageId;
         }
 
-        if (data.githubAssetPattern) githubAssetPattern = data.githubAssetPattern.trim();
-        if (data.webVersionUrl) webVersionUrl = data.webVersionUrl.trim();
-        if (data.webVersionPrefix) webVersionPrefix = data.webVersionPrefix;
-        if (data.webVersionSuffix) webVersionSuffix = data.webVersionSuffix;
-        if (data.downloadUrl) downloadUrl = data.downloadUrl.trim();
-        if (data.dlPrefix) dlPrefix = data.dlPrefix;
-        if (data.dlSuffix) dlSuffix = data.dlSuffix;
-        if (data.webVersion) webVersion = data.webVersion.trim();
+        if (typeof data.githubAssetPattern === 'string' && data.githubAssetPattern) {
+          githubAssetPattern = data.githubAssetPattern.trim();
+        }
+        if (typeof data.webVersionUrl === 'string' && data.webVersionUrl) {
+          webVersionUrl = data.webVersionUrl.trim();
+        }
+        if (typeof data.webVersionPrefix === 'string' && data.webVersionPrefix) {
+          webVersionPrefix = data.webVersionPrefix;
+        }
+        if (typeof data.webVersionSuffix === 'string' && data.webVersionSuffix) {
+          webVersionSuffix = data.webVersionSuffix;
+        }
+        if (typeof data.downloadUrl === 'string' && data.downloadUrl) {
+          downloadUrl = data.downloadUrl.trim();
+        }
+        if (typeof data.dlPrefix === 'string' && data.dlPrefix) dlPrefix = data.dlPrefix;
+        if (typeof data.dlSuffix === 'string' && data.dlSuffix) dlSuffix = data.dlSuffix;
+        if (typeof data.webVersion === 'string' && data.webVersion) webVersion = data.webVersion.trim();
 
-        // Automatische Ableitung für bestehende Einträge ohne webSourceType
+        // Automatische Ableitung fuer bestehende Eintraege ohne webSourceType
         if (!webSourceType) {
           if (wingetId || packageManager === 'winget') webSourceType = 'winget';
           else if (packageManager && packageManager !== 'archive' && packageId) webSourceType = 'provider';
@@ -328,20 +504,18 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
         }
 
         if (data.links && typeof data.links === 'object') {
-          links = Array.isArray(data.links)
-            ? data.links
-            : Object.entries(data.links).map(([label, url]) => ({ label, url }));
+          links = asLinksArray(data.links);
         }
-      } catch (e) {
-        console.warn(`Fehler beim Parsen der meta.json in ${metaDir}: ${e.message}`);
+      } catch (e: unknown) {
+        console.warn(`Fehler beim Parsen der meta.json in ${metaDir}: ${getErrorMessage(e)}`);
       }
     }
-  } catch (err) {
-    console.error(`Fehler beim Lesen des _metadata Ordners ${metaDir}: ${err.message}`);
+  } catch (err: unknown) {
+    console.error(`Fehler beim Lesen des _metadata Ordners ${metaDir}: ${getErrorMessage(err)}`);
   }
 
-  // _last Ordner (bewusstes Pinning für Sonderfälle)
-  let lastFiles = [];
+  // _last Ordner (bewusstes Pinning fuer Sonderfaelle)
+  let lastFiles: string[] = [];
   let hasPinnedLast = false;
   const lastDir = path.join(softwareDir, '_last');
   if (existsSync(lastDir)) {
@@ -353,13 +527,13 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
         const sortedNames = sortArchiveSetupFiles(names);
         lastFiles = sortedNames.map((e) => path.join(lastDir, e));
       }
-    } catch (e) {
-      console.error(`Fehler beim Lesen des _last Ordners in ${softwareDir}: ${e.message}`);
+    } catch (e: unknown) {
+      console.error(`Fehler beim Lesen des _last Ordners in ${softwareDir}: ${getErrorMessage(e)}`);
     }
   }
 
   // Standardfall: Setup-Dateien direkt im Hauptordner der Software
-  if (lastFiles.length === 0 && config.autoExtensions?.length > 0) {
+  if (lastFiles.length === 0 && config.autoExtensions.length > 0) {
     try {
       const rootEntries = await fs.readdir(softwareDir, { withFileTypes: true });
       const files = rootEntries.filter((e) => e.isFile() && !e.name.endsWith('.part')).map((e) => e.name);
@@ -379,24 +553,24 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
         const sortedFiles = sortArchiveSetupFiles(matchingFiles);
         lastFiles.push(...sortedFiles.map((f) => path.join(softwareDir, f)));
       }
-    } catch (e) {
-      console.error(`Fehler beim Suchen nach Setup-Dateien in ${softwareDir}: ${e.message}`);
+    } catch (e: unknown) {
+      console.error(`Fehler beim Suchen nach Setup-Dateien in ${softwareDir}: ${getErrorMessage(e)}`);
     }
   }
 
   innoInfExists = Boolean(innoInfFile && existsSync(path.join(metaDir, innoInfFile)));
   const scanMtime = await getFolderSignature(softwareDir);
-  const toRel = (p) => (p ? path.relative(APP_DIR, p) : null);
+  const toRel = (p: string): string => path.relative(APP_DIR, p);
 
   const relSoftwarePath = toRel(softwareDir);
   const relLastFiles = lastFiles.map(toRel);
-  const effectiveRoot = rootInfo || {
+  const effectiveRoot: ScannerArchiveRoot = rootInfo || {
     index: 0,
     rawPath: config.targetPath || '../software',
     absPath: config.ROOT_DIR,
     label: getArchiveRootLabel(config.targetPath || '../software', 0),
   };
-  const lastFileSources = {};
+  const lastFileSources: Record<string, ScannerFileSourceEntry> = {};
   for (const relF of relLastFiles) {
     lastFileSources[relF] = {
       rootIndex: effectiveRoot.index,
@@ -425,8 +599,8 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
   );
 
   // Stufe A: Binary-Fingerprint fuer primaere Setup-Datei (.exe in Node.js, .msi gesammelt als Batch)
-  let binaryFingerprint = null;
-  let pendingMsiTarget = null;
+  let binaryFingerprint: BinaryFingerprintRecord | BinaryFingerprint | Record<string, unknown> | null = null;
+  let pendingMsiTarget: MsiFingerprintTarget | null = null;
   const primarySetupAbs = lastFiles[0] || '';
   if (primarySetupAbs) {
     const lowerSetup = primarySetupAbs.toLowerCase();
@@ -438,7 +612,7 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
           fileSize: setupStat.size,
           fileMtimeMs: Math.floor(setupStat.mtimeMs),
         };
-        if (isFingerprintCacheValid(existingItem?.binaryFingerprint, statMeta)) {
+        if (existingItem?.binaryFingerprint && isFingerprintCacheValid(existingItem.binaryFingerprint, statMeta)) {
           binaryFingerprint = existingItem.binaryFingerprint;
         } else if (lowerSetup.endsWith('.exe')) {
           binaryFingerprint = await extractExeFingerprint(primarySetupAbs, statMeta);
@@ -462,7 +636,7 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
     archiveRootLabel: effectiveRoot.label,
     archiveOffline: false,
     description,
-    icon: toRel(iconPath),
+    icon: iconPath ? toRel(iconPath) : null,
     screenshots: screenshots.map(toRel),
     os,
     mainCategory,
@@ -506,9 +680,9 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
   };
 }
 
-async function resolvePendingMsiFingerprints(entries) {
+async function resolvePendingMsiFingerprints(entries: CatalogEntryWithPendingMsi[]): Promise<void> {
   const list = Array.isArray(entries) ? entries : [];
-  const targets = [];
+  const targets: MsiFingerprintTarget[] = [];
   for (const item of list) {
     if (item?._pendingMsiTarget) {
       targets.push(item._pendingMsiTarget);
@@ -530,7 +704,15 @@ async function resolvePendingMsiFingerprints(entries) {
   }
 }
 
-async function scanDirectory(currentDir, cacheMap, config, rootInfo, currentDepth = 0, maxDepth = 6, nestedDepth = 0) {
+async function scanDirectory(
+  currentDir: string,
+  cacheMap: ReadonlyMap<string, MultiRootCatalogEntryInput>,
+  config: ScannerResolvedConfig,
+  rootInfo: ScannerArchiveRoot,
+  currentDepth = 0,
+  maxDepth = 6,
+  nestedDepth = 0
+): Promise<MultiRootCatalogEntryInput[]> {
   if (currentDepth > maxDepth) return [];
 
   process.stdout.write(`SCAN_DIR:${currentDir}\n`);
@@ -541,7 +723,7 @@ async function scanDirectory(currentDir, cacheMap, config, rootInfo, currentDept
     const metaEntry = subDirs.find((d) => d.name.toLowerCase() === META_FOLDER_NAME);
 
     if (metaEntry) {
-      let currentItem;
+      let currentItem: MultiRootCatalogEntryInput;
       const cacheKey = normalizePathKey(currentDir);
       const cached = cacheMap.get(cacheKey);
 
@@ -584,7 +766,7 @@ async function scanDirectory(currentDir, cacheMap, config, rootInfo, currentDept
         );
       }
 
-      let results = [currentItem];
+      let results: MultiRootCatalogEntryInput[] = [currentItem];
 
       if (config.scanNested && nestedDepth < config.nestedDepth) {
         const tasks = subDirs.map(
@@ -619,25 +801,26 @@ async function scanDirectory(currentDir, cacheMap, config, rootInfo, currentDept
     );
     const results = await asyncPool(8, tasks);
     return results.flat();
-  } catch (err) {
-    console.error(`Fehler beim Scannen von ${currentDir}: ${err.message}`);
+  } catch (err: unknown) {
+    console.error(`Fehler beim Scannen von ${currentDir}: ${getErrorMessage(err)}`);
     return [];
   }
 }
 
-async function writeCatalogAtomic(outputFile, list) {
-  list.sort((a, b) => a.name.localeCompare(b.name, 'de', { sensitivity: 'base' }));
-  await writeJsonAtomicAsync(outputFile, wrapCatalogEnvelope(list));
+async function writeCatalogAtomic(outputFile: string, list: MultiRootCatalogEntryInput[]): Promise<void> {
+  list.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'de', { sensitivity: 'base' }));
+  await writeJsonAtomicAsync(outputFile, wrapCatalogEnvelope(list as unknown as Array<Record<string, unknown>>));
 }
 
-function resolveRootForDir(absDir, roots) {
+function resolveRootForDir(absDir: string, roots: readonly ScannerArchiveRoot[]): ScannerArchiveRoot {
   const matched = roots.find((r) => isNormalizedPathInsideDir(absDir, r.absPath));
   return matched || roots[0];
 }
 
-function buildCacheMapFromCatalog(oldData) {
-  /** @type {Map<string, any>} */
-  const cacheMap = new Map();
+function buildCacheMapFromCatalog(
+  oldData: readonly MultiRootCatalogEntryInput[]
+): Map<string, MultiRootCatalogEntryInput> {
+  const cacheMap = new Map<string, MultiRootCatalogEntryInput>();
   for (const item of oldData) {
     if (!item?.path) continue;
     const primaryAbs = path.resolve(APP_DIR, item.primaryPath || item.path);
@@ -648,32 +831,32 @@ function buildCacheMapFromCatalog(oldData) {
   return cacheMap;
 }
 
-async function runSingleScan(config) {
-  const metaDir = path.join(SINGLE_TARGET, META_FOLDER_NAME);
-  let existingList = [];
+async function runSingleScan(config: ScannerResolvedConfig, singleTarget: string): Promise<void> {
+  const metaDir = path.join(singleTarget, META_FOLDER_NAME);
+  let existingList: MultiRootCatalogEntryInput[] = [];
   if (existsSync(config.OUTPUT_FILE) || existsSync(`${config.OUTPUT_FILE}.bak`)) {
     const readRes = await readJsonWithBackupAsync(config.OUTPUT_FILE, {
       fallback: { items: [] },
       validator: validateCatalogJson,
     });
-    existingList = Array.isArray(readRes.result?.items) ? readRes.result.items : [];
+    existingList = Array.isArray(readRes.result?.items) ? (readRes.result.items as MultiRootCatalogEntryInput[]) : [];
   }
 
   if (!existsSync(metaDir)) {
     return;
   }
 
-  const targetRoot = resolveRootForDir(SINGLE_TARGET, config.ROOTS);
-  const targetKey = normalizePathKey(SINGLE_TARGET);
+  const targetRoot = resolveRootForDir(singleTarget, config.ROOTS);
+  const targetKey = normalizePathKey(singleTarget);
   const existingForTarget =
     existingList.find((i) => normalizePathKey(path.resolve(APP_DIR, i.primaryPath || i.path || '')) === targetKey) ||
     null;
-  const parsed = await parseSoftwareMetadata(SINGLE_TARGET, metaDir, config, targetRoot, existingForTarget);
-  await resolvePendingMsiFingerprints([parsed]);
+  const parsed = await parseSoftwareMetadata(singleTarget, metaDir, config, targetRoot, existingForTarget);
+  await resolvePendingMsiFingerprints([parsed as unknown as CatalogEntryWithPendingMsi]);
   const parsedKeys = buildSoftwareMergeKeys(parsed);
 
-  const unrelatedEntries = [];
-  const relatedExisting = [];
+  const unrelatedEntries: MultiRootCatalogEntryInput[] = [];
+  const relatedExisting: MultiRootCatalogEntryInput[] = [];
 
   for (const item of existingList) {
     const itemPrimaryKey = normalizePathKey(path.resolve(APP_DIR, item.primaryPath || item.path || ''));
@@ -681,8 +864,10 @@ async function runSingleScan(config) {
       ? item.alternatePaths.some((a) => normalizePathKey(path.resolve(APP_DIR, a.path || '')) === targetKey)
       : false;
     const itemKeys = buildSoftwareMergeKeys(item);
-    const pkgMatch = parsedKeys.packageKey && itemKeys.packageKey && parsedKeys.packageKey === itemKeys.packageKey;
-    const nameMatch = parsedKeys.nameKey && itemKeys.nameKey && parsedKeys.nameKey === itemKeys.nameKey;
+    const pkgMatch = Boolean(
+      parsedKeys.packageKey && itemKeys.packageKey && parsedKeys.packageKey === itemKeys.packageKey
+    );
+    const nameMatch = Boolean(parsedKeys.nameKey && itemKeys.nameKey && parsedKeys.nameKey === itemKeys.nameKey);
 
     if (itemPrimaryKey === targetKey || hasAltMatch || pkgMatch || nameMatch) {
       relatedExisting.push(item);
@@ -692,9 +877,8 @@ async function runSingleScan(config) {
   }
 
   // Bei Multi-Root-Kollisionen: andere erreichbare Wurzeln dieses Programms neu parsen, Offline-Wurzeln aus Cache bewahren
-  /** @type {Map<number, any[]>} */
-  const scannedByRoot = new Map([[targetRoot.index, [parsed]]]);
-  const offlineIndices = new Set();
+  const scannedByRoot = new Map<number, MultiRootCatalogEntryInput[]>([[targetRoot.index, [parsed]]]);
+  const offlineIndices = new Set<number>();
 
   for (const oldItem of relatedExisting) {
     const candidateSources = [
@@ -707,7 +891,8 @@ async function runSingleScan(config) {
       const absOther = path.resolve(APP_DIR, src.path);
       if (normalizePathKey(absOther) === targetKey) continue;
 
-      const rInfo = config.ROOTS[src.rootIndex] || resolveRootForDir(absOther, config.ROOTS);
+      const rootIdx = typeof src.rootIndex === 'number' ? src.rootIndex : 0;
+      const rInfo = config.ROOTS[rootIdx] || resolveRootForDir(absOther, config.ROOTS);
       if (!isDirReachable(rInfo.absPath)) {
         offlineIndices.add(rInfo.index);
         continue;
@@ -716,8 +901,12 @@ async function runSingleScan(config) {
       const otherMeta = path.join(absOther, META_FOLDER_NAME);
       if (existsSync(otherMeta)) {
         const otherParsed = await parseSoftwareMetadata(absOther, otherMeta, config, rInfo, oldItem);
-        if (!scannedByRoot.has(rInfo.index)) scannedByRoot.set(rInfo.index, []);
-        scannedByRoot.get(rInfo.index).push(otherParsed);
+        const bucket = scannedByRoot.get(rInfo.index);
+        if (bucket) {
+          bucket.push(otherParsed);
+        } else {
+          scannedByRoot.set(rInfo.index, [otherParsed]);
+        }
       }
     }
   }
@@ -727,20 +916,20 @@ async function runSingleScan(config) {
     offlineRootIndices: Array.from(offlineIndices),
     roots: config.ROOTS,
   });
-  await resolvePendingMsiFingerprints(mergedGroup);
+  await resolvePendingMsiFingerprints(mergedGroup as unknown as CatalogEntryWithPendingMsi[]);
 
-  const nextList = [...unrelatedEntries, ...mergedGroup];
+  const nextList: MultiRootCatalogEntryInput[] = [...unrelatedEntries, ...mergedGroup];
   await writeCatalogAtomic(config.OUTPUT_FILE, nextList);
   console.log(`SINGLE_OK:${mergedGroup[0]?.id || parsed.id}`);
 }
 
-async function run() {
+async function run(): Promise<void> {
   await fs.mkdir(DATA_DIR, { recursive: true });
   const config = await loadConfig();
 
   // Blitzschneller Einzelordner-Rescan (z. B. direkt nach Web-Download)
   if (SINGLE_TARGET) {
-    await runSingleScan(config);
+    await runSingleScan(config, SINGLE_TARGET);
     return;
   }
 
@@ -748,15 +937,15 @@ async function run() {
 
   if (existsSync(LOCK_FILE)) {
     try {
-      const lockTime = parseInt(await fs.readFile(LOCK_FILE, 'utf-8'), 10);
+      const lockTime = Number.parseInt(await fs.readFile(LOCK_FILE, 'utf-8'), 10);
       if (Date.now() - lockTime > 10 * 60 * 1000) {
         await fs.unlink(LOCK_FILE);
       } else {
-        console.error('LOCKED: Ein Scan läuft bereits!');
+        console.error('LOCKED: Ein Scan laeuft bereits!');
         process.exit(1);
       }
-    } catch (e) {
-      console.error(`LOCKED: Fehler beim Lesen der Lock-Datei! Details: ${e.message}`);
+    } catch (e: unknown) {
+      console.error(`LOCKED: Fehler beim Lesen der Lock-Datei! Details: ${getErrorMessage(e)}`);
       process.exit(1);
     }
   }
@@ -766,7 +955,7 @@ async function run() {
     process.stdout.write(`SCAN_START:${config.ROOTS.map((r) => r.label).join(', ')}\n`);
 
     const startTime = Date.now();
-    let oldData = [];
+    let oldData: MultiRootCatalogEntryInput[] = [];
     if (existsSync(config.OUTPUT_FILE) || existsSync(`${config.OUTPUT_FILE}.bak`)) {
       const readRes = await readJsonWithBackupAsync(config.OUTPUT_FILE, {
         fallback: { items: [] },
@@ -775,19 +964,18 @@ async function run() {
           console.warn(`scanner: catalog.json aus .bak wiederhergestellt (${reason})`);
         },
       });
-      oldData = Array.isArray(readRes.result?.items) ? readRes.result.items : [];
+      oldData = Array.isArray(readRes.result?.items) ? (readRes.result.items as MultiRootCatalogEntryInput[]) : [];
       if (!readRes.ok && readRes.error) {
         console.error(`Fehler beim Laden des alten Katalogs: ${readRes.error}`);
       }
     }
 
     const cacheMap = buildCacheMapFromCatalog(oldData);
-    /** @type {Map<number, any[]>} */
-    const scannedByRoot = new Map();
-    const offlineRootIndices = [];
+    const scannedByRoot = new Map<number, MultiRootCatalogEntryInput[]>();
+    const offlineRootIndices: number[] = [];
 
     if (IS_UPDATE) {
-      // Nur bekannte Einträge aus erreichbaren Wurzeln aktualisieren
+      // Nur bekannte Eintraege aus erreichbaren Wurzeln aktualisieren
       for (const root of config.ROOTS) {
         if (!isDirReachable(root.absPath)) {
           console.log(`SCAN_OFFLINE:${JSON.stringify({ index: root.index, path: root.rawPath, label: root.label })}`);
@@ -797,7 +985,7 @@ async function run() {
         scannedByRoot.set(root.index, []);
       }
 
-      const seenDirs = new Set();
+      const seenDirs = new Set<string>();
       for (const item of oldData) {
         const candidates = [
           { path: item.primaryPath || item.path, rootIndex: item.archiveRootIndex ?? 0 },
@@ -810,7 +998,8 @@ async function run() {
           if (seenDirs.has(dKey)) continue;
           seenDirs.add(dKey);
 
-          const root = config.ROOTS[cand.rootIndex] || resolveRootForDir(absDir, config.ROOTS);
+          const rootIdx = typeof cand.rootIndex === 'number' ? cand.rootIndex : 0;
+          const root = config.ROOTS[rootIdx] || resolveRootForDir(absDir, config.ROOTS);
           if (offlineRootIndices.includes(root.index)) continue;
           if (!existsSync(absDir)) continue;
 
@@ -818,8 +1007,12 @@ async function run() {
           const metaPath = path.join(absDir, META_FOLDER_NAME);
           if (existsSync(metaPath)) {
             const parsed = await parseSoftwareMetadata(absDir, metaPath, config, root, cacheMap.get(dKey) || item);
-            if (!scannedByRoot.has(root.index)) scannedByRoot.set(root.index, []);
-            scannedByRoot.get(root.index).push(parsed);
+            const bucket = scannedByRoot.get(root.index);
+            if (bucket) {
+              bucket.push(parsed);
+            } else {
+              scannedByRoot.set(root.index, [parsed]);
+            }
           }
         }
       }
@@ -841,16 +1034,18 @@ async function run() {
       offlineRootIndices,
       roots: config.ROOTS,
     });
-    await resolvePendingMsiFingerprints(softwareList);
+    await resolvePendingMsiFingerprints(softwareList as unknown as CatalogEntryWithPendingMsi[]);
 
     await writeCatalogAtomic(config.OUTPUT_FILE, softwareList);
     const duration = ((Date.now() - startTime) / 1000).toFixed(2);
     console.log(`Fertig! ${softwareList.length} Programme erfasst in ${duration}s.`);
   } finally {
     if (existsSync(LOCK_FILE)) {
-      await fs.unlink(LOCK_FILE).catch((e) => console.error(`Konnte Lock-Datei nicht löschen: ${e.message}`));
+      await fs
+        .unlink(LOCK_FILE)
+        .catch((e: unknown) => console.error(`Konnte Lock-Datei nicht loeschen: ${getErrorMessage(e)}`));
     }
   }
 }
 
-run();
+void run();

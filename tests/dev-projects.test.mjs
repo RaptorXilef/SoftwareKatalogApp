@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { createDevActions } from '../src/main/dev-projects/dev-actions.js';
-import { createDevProjectsService } from '../src/main/dev-projects/dev-projects-service.js';
-import { createDevScanner } from '../src/main/dev-projects/dev-scanner.js';
+import { createDevActions } from '../src/main/dev-projects/dev-actions.ts';
+import { createDevProjectsService } from '../src/main/dev-projects/dev-projects-service.ts';
+import { createDevScanner } from '../src/main/dev-projects/dev-scanner.ts';
 import { evaluateAdminAccess, isProtectedAdminChannel } from '../src/shared/auth-logic.ts';
 import {
   buildDevInstallCommand,

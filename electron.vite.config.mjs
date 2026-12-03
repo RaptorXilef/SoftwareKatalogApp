@@ -5,29 +5,42 @@ import { build as viteBuild } from 'vite';
 
 const NODE_BUILTINS = new Set([...builtinModules, ...builtinModules.map((mod) => `node:${mod}`)]);
 
-function bundleStandaloneScannerPlugin() {
+async function buildStandaloneNodeScript({ inputPath, outDir, entryFileName }) {
+  await viteBuild({
+    configFile: false,
+    logLevel: 'info',
+    build: {
+      outDir: resolve(outDir),
+      emptyOutDir: true,
+      ssr: true,
+      target: 'node22',
+      minify: false,
+      rollupOptions: {
+        input: resolve(inputPath),
+        external: (id) => id.startsWith('node:') || NODE_BUILTINS.has(id),
+        output: {
+          format: 'es',
+          entryFileNames: entryFileName,
+        },
+      },
+    },
+  });
+}
+
+function bundleStandaloneScriptsPlugin() {
   return {
-    name: 'bundle-standalone-scanner',
+    name: 'bundle-standalone-scripts',
     apply: 'build',
     async closeBundle() {
-      await viteBuild({
-        configFile: false,
-        logLevel: 'info',
-        build: {
-          outDir: resolve('out/scanner'),
-          emptyOutDir: true,
-          ssr: true,
-          target: 'node22',
-          minify: false,
-          rollupOptions: {
-            input: resolve('src/scanner/scanner.mjs'),
-            external: (id) => id.startsWith('node:') || NODE_BUILTINS.has(id),
-            output: {
-              format: 'es',
-              entryFileNames: 'scanner.mjs',
-            },
-          },
-        },
+      await buildStandaloneNodeScript({
+        inputPath: 'src/scanner/scanner.ts',
+        outDir: 'out/scanner',
+        entryFileName: 'scanner.mjs',
+      });
+      await buildStandaloneNodeScript({
+        inputPath: 'src/main/elevated-worker.ts',
+        outDir: 'out/worker',
+        entryFileName: 'elevated-worker.mjs',
       });
     },
   };
@@ -35,7 +48,7 @@ function bundleStandaloneScannerPlugin() {
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin(), bundleStandaloneScannerPlugin()],
+    plugins: [externalizeDepsPlugin(), bundleStandaloneScriptsPlugin()],
     build: {
       rollupOptions: {
         input: {

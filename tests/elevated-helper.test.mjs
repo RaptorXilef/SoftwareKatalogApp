@@ -360,9 +360,9 @@ describe('elevated-helper: End-to-End Pipe-Protokoll & Abbruch-Handling', () => 
 });
 
 describe('elevated-helper: Worker-Pfadaufloesung, Quoting & echter Node-Worker', () => {
-  it('loest elevated-worker.mjs im Dev- und Packaged-Modus auf und quotet Pfade mit Leerzeichen', () => {
+  it('loest elevated-worker.ts im Dev- und elevated-worker.mjs im Packaged-Modus auf und quotet Pfade mit Leerzeichen', () => {
     const devWorker = resolveDefaultWorkerPath({ isPackaged: false, appPath: process.cwd() });
-    assert.equal(devWorker, path.join(process.cwd(), 'src', 'main', 'elevated-worker.mjs'));
+    assert.equal(devWorker, path.join(process.cwd(), 'src', 'main', 'elevated-worker.ts'));
     assert.equal(fs.existsSync(devWorker), true);
 
     const packagedWorker = resolveDefaultWorkerPath({
@@ -382,7 +382,7 @@ describe('elevated-helper: Worker-Pfadaufloesung, Quoting & echter Node-Worker',
     );
   });
 
-  it('startet den echten elevated-worker.mjs Prozess und prueft ping, UNAUTHORIZED, exec & shutdown', async (t) => {
+  it('startet den echten elevated-worker.ts Prozess und prueft ping, UNAUTHORIZED, exec & shutdown', async (t) => {
     const workerPath = resolveDefaultWorkerPath({ isPackaged: false, appPath: process.cwd() });
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-real-worker-'));
     const cfgPath = path.join(tempDir, 'worker cfg.json');

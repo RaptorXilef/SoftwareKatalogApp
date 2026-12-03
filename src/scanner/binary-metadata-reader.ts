@@ -13,14 +13,44 @@ const PE_HEADER_PROBE_BYTES = 16 * 1024;
 const RSRC_DIR_PROBE_BYTES = 64 * 1024;
 const MAX_VERSION_INFO_READ_BYTES = 256 * 1024;
 
+export interface BinaryStatMeta {
+  fileName: string;
+  fileSize: number;
+  fileMtimeMs: number;
+}
+
+export interface BinaryFingerprintRecord {
+  fileName: string;
+  fileSize: number;
+  fileMtimeMs: number;
+  kind: 'exe' | 'msi';
+  productName: string;
+  companyName: string;
+  fileDescription: string;
+  originalFilename: string;
+  fileVersion: string;
+  productVersion: string;
+  productCode: string | null;
+  upgradeCode: string | null;
+}
+
+export interface MsiFingerprintTarget extends BinaryStatMeta {
+  absFilePath: string;
+}
+
+export interface ExtractExeFingerprintOptions {
+  openFn?: typeof fs.open;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
  * Prueft, ob ein vorhandener binaryFingerprint fuer dieselbe Setup-Datei (Name, Groesse, mtime) noch gueltig ist.
- * @param {Record<string, any> | null | undefined} existing
- * @param {{ fileName: string, fileSize: number, fileMtimeMs: number }} statMeta
- * @returns {boolean}
  */
-export function isFingerprintCacheValid(existing, statMeta) {
-  if (!existing || typeof existing !== 'object') return false;
+export function isFingerprintCacheValid(existing: unknown, statMeta: BinaryStatMeta): boolean {
+  if (!isRecord(existing)) return false;
   return (
     String(existing.fileName || '') === statMeta.fileName &&
     Number(existing.fileSize) === statMeta.fileSize &&
@@ -32,14 +62,15 @@ export function isFingerprintCacheValid(existing, statMeta) {
  * Liest PE-VersionInfo einer lokalen .exe-Datei rein in Node.js (0 PowerShell-Spawns).
  * Liest gezielt nur den PE-Header (max. 16 KB), den .rsrc-Verzeichniskopf (max. 64 KB)
  * und bei Bedarf den isolierten RT_VERSION-Block (max. 256 KB) - laedt niemals ganze Installer in den RAM.
- * @param {string} absFilePath
- * @param {{ fileName: string, fileSize: number, fileMtimeMs: number }} statMeta
- * @param {{ openFn?: typeof fs.open }} [options]
  */
-export async function extractExeFingerprint(absFilePath, statMeta, { openFn = fs.open } = {}) {
+export async function extractExeFingerprint(
+  absFilePath: string,
+  statMeta: BinaryStatMeta,
+  { openFn = fs.open }: ExtractExeFingerprintOptions = {}
+): Promise<BinaryFingerprintRecord | null> {
   if (!absFilePath || !statMeta || !(Number(statMeta.fileSize) >= 64)) return null;
   const fileSize = Number(statMeta.fileSize);
-  let handle = null;
+  let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
   try {
     handle = await openFn(absFilePath, 'r');
     const headerBuf = Buffer.allocUnsafe(Math.min(PE_HEADER_PROBE_BYTES, fileSize));
@@ -59,7 +90,7 @@ export async function extractExeFingerprint(absFilePath, statMeta, { openFn = fs
     const verLoc = locatePeVersionInfoInRsrcSection(dirSlice, loc.rsrcRva);
     if (!verLoc) return null;
 
-    let info = null;
+    let info: ReturnType<typeof parseVsVersionInfoBuffer> = null;
     if (verLoc.relDataOffset + verLoc.dataSize <= dirSlice.length) {
       info = parseVsVersionInfoBuffer(dirSlice.subarray(verLoc.relDataOffset, verLoc.relDataOffset + verLoc.dataSize));
     } else {
@@ -100,12 +131,11 @@ export async function extractExeFingerprint(absFilePath, statMeta, { openFn = fs
 /**
  * Liest MSI-Properties fuer alle nicht-gecachten .msi-Dateien eines Scans in einem EINZIGEN
  * gebuendelten PowerShell-Aufruf aus (inkl. ProductCode & UpgradeCode).
- * @param {Array<{ absFilePath: string, fileName: string, fileSize: number, fileMtimeMs: number }>} msiTargets
- * @returns {Promise<Map<string, Record<string, any>>>}
  */
-export async function extractMsiFingerprintsBatch(msiTargets) {
-  /** @type {Map<string, Record<string, any>>} */
-  const results = new Map();
+export async function extractMsiFingerprintsBatch(
+  msiTargets: readonly MsiFingerprintTarget[]
+): Promise<Map<string, BinaryFingerprintRecord>> {
+  const results = new Map<string, BinaryFingerprintRecord>();
   if (!Array.isArray(msiTargets) || msiTargets.length === 0 || process.platform !== 'win32') {
     return results;
   }
@@ -144,7 +174,7 @@ export async function extractMsiFingerprintsBatch(msiTargets) {
     await fs.writeFile(tmpScript, `\uFEFF${psScript}`, 'utf-8');
 
     const timeoutMs = Math.min(60000, 10000 + msiTargets.length * 1500);
-    const stdout = await new Promise((resolve) => {
+    const stdout = await new Promise<string>((resolve) => {
       const child = spawn(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmpScript],
@@ -152,7 +182,7 @@ export async function extractMsiFingerprintsBatch(msiTargets) {
       );
       let out = '';
       let settled = false;
-      const finish = (val) => {
+      const finish = (val: string): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -174,7 +204,7 @@ export async function extractMsiFingerprintsBatch(msiTargets) {
         finish('');
       }, timeoutMs);
 
-      child.stdout?.on('data', (chunk) => {
+      child.stdout?.on('data', (chunk: Buffer | string) => {
         if (out.length < 8 * 1024 * 1024) out += chunk.toString('utf8');
       });
       child.on('error', () => finish(''));
@@ -182,12 +212,12 @@ export async function extractMsiFingerprintsBatch(msiTargets) {
     });
 
     if (!stdout) return results;
-    const parsed = JSON.parse(stdout);
-    const list = Array.isArray(parsed) ? parsed : [parsed];
+    const parsed: unknown = JSON.parse(stdout);
+    const list: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
     const targetByPath = new Map(msiTargets.map((t) => [t.absFilePath.toLowerCase(), t]));
 
     for (const row of list) {
-      if (!row || typeof row !== 'object' || !row.path) continue;
+      if (!isRecord(row) || !row.path) continue;
       const meta = targetByPath.get(String(row.path).toLowerCase());
       if (!meta) continue;
 
@@ -202,8 +232,8 @@ export async function extractMsiFingerprintsBatch(msiTargets) {
         originalFilename: meta.fileName,
         fileVersion: String(row.ProductVersion || '').trim(),
         productVersion: String(row.ProductVersion || '').trim(),
-        productCode: normalizeMsiProductCode(row.ProductCode || '') || null,
-        upgradeCode: normalizeMsiProductCode(row.UpgradeCode || '') || null,
+        productCode: normalizeMsiProductCode(String(row.ProductCode || '')) || null,
+        upgradeCode: normalizeMsiProductCode(String(row.UpgradeCode || '')) || null,
       });
     }
   } catch {

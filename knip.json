@@ -2,12 +2,12 @@
   "$schema": "./node_modules/knip/schema.json",
   "entry": [
     "src/renderer/main.js",
-    "src/main/elevated-worker.mjs",
+    "src/main/elevated-worker.ts",
     "src/shared/ipc-contract.ts",
     "tests/**/*.test.mjs",
     "tests/**/*.test.ts"
   ],
-  "project": ["src/**/*.js", "src/**/*.mjs", "src/**/*.ts", "src/**/*.d.ts"],
+  "project": ["src/**/*.js", "src/**/*.ts", "src/**/*.d.ts"],
   "ignoreDependencies": ["conventional-changelog-conventionalcommits"],
   "ignoreBinaries": []
 }

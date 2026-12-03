@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   classifySemverUpdates,
+  type DetectProjectManagersResult,
+  type DevDirectPackage,
+  type DevLockParseResult,
+  type DevOutdatedPackage,
   detectProjectManagersFromFiles,
   isMajorUpgrade,
   mergeInstalledWithLockMeta,
@@ -27,18 +31,101 @@ import {
   parseUvLock,
   parseVcpkgProjectManifest,
   parseYarnLock,
+  type SemverUpdateClassification,
 } from '../../shared/dev-projects-logic.ts';
 import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
 import { normalizePythonPackageName } from '../../shared/python-parser.ts';
 import { compareVersions } from '../../shared/version.ts';
-import { runDevManagerCli } from './dev-cli.js';
-import { getDevProject, markDevProjectScanned } from './dev-projects-service.js';
+import type { CreateJobOptions, JobHandle } from '../jobs.ts';
+import { type RunDevManagerCliOptions, runDevManagerCli } from './dev-cli.ts';
+import { type DevProjectWithAvailability, getDevProject, markDevProjectScanned } from './dev-projects-service.ts';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 12000;
 const REGISTRY_VERSIONS_CACHE_TTL_MS = 5 * 60 * 1000;
 const CRATES_USER_AGENT = 'SoftwareKatalogApp (https://github.com/RaptorXilef/SoftwareKatalogApp)';
 
-function encodeNpmPackageNameForUrl(pkgName) {
+interface DevScannerFetchOptions {
+  signal?: AbortSignal | null;
+  timeoutMs?: number;
+  headers?: Record<string, string>;
+}
+
+interface DevScannerCliLikeResult {
+  code: number;
+  stdout?: string;
+  stderr?: string;
+  timedOut?: boolean;
+  aborted?: boolean;
+  notFound?: boolean;
+  usingProjectVenv?: boolean;
+  error?: string | null;
+  errorCode?: string | null;
+}
+
+export interface DevScannerDeps {
+  getProjectFn?: (id: string) => DevProjectWithAvailability | null;
+  markScannedFn?: (id: string, ts?: number) => unknown;
+  createJobFn?: ((spec: CreateJobOptions) => JobHandle | null) | null;
+  runManagerCliFn?: (
+    manager: string,
+    args: string[],
+    opts: RunDevManagerCliOptions
+  ) => Promise<DevScannerCliLikeResult>;
+  fetchJsonFn?: (url: string, opts?: DevScannerFetchOptions) => Promise<unknown>;
+  nowFn?: () => number;
+}
+
+export interface ScanDevProjectOptions {
+  useJob?: boolean;
+  checkUpdates?: boolean;
+  signal?: AbortSignal | null;
+}
+
+type DevScanUpdateItem = DevOutdatedPackage & {
+  semverOptions?: SemverUpdateClassification;
+};
+
+type DevScanDependencyItem = DevLockParseResult['dependencies'][number] & Record<string, unknown>;
+
+export type ScanDevProjectResult = {
+  success: boolean;
+  notFound?: boolean;
+  unavailable?: boolean;
+  alreadyRunning?: boolean;
+  canceled?: boolean;
+  project?: DevProjectWithAvailability | null;
+  managers?: DetectProjectManagersResult['managers'];
+  ecosystems?: DetectProjectManagersResult['ecosystems'];
+  installed?: DevDirectPackage[];
+  dependencies?: DevScanDependencyItem[];
+  updates?: DevScanUpdateItem[];
+  warnings?: string[];
+  scannedAt?: number;
+  error?: string;
+};
+
+export interface DevScannerService {
+  configure: (options?: DevScannerDeps) => void;
+  scanDevProject: (projectId: string, options?: ScanDevProjectOptions) => Promise<ScanDevProjectResult>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function getErrorName(err: unknown): string {
+  if (err instanceof Error) return err.name;
+  if (isRecord(err) && typeof err.name === 'string') return err.name;
+  return '';
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (isRecord(err) && typeof err.message === 'string' && err.message) return err.message;
+  return fallback;
+}
+
+function encodeNpmPackageNameForUrl(pkgName: string): string {
   const clean = String(pkgName || '').trim();
   if (clean.startsWith('@') && clean.includes('/')) {
     const slash = clean.indexOf('/');
@@ -47,13 +134,16 @@ function encodeNpmPackageNameForUrl(pkgName) {
   return encodeURIComponent(clean);
 }
 
-async function defaultFetchJson(url, { signal = null, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, headers = {} } = {}) {
+async function defaultFetchJson(
+  url: string,
+  { signal = null, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, headers = {} }: DevScannerFetchOptions = {}
+): Promise<unknown> {
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
   const controller = new AbortController();
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  const onAbort = () => controller.abort();
+  const onAbort = (): void => controller.abort();
   if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
   try {
@@ -75,7 +165,7 @@ async function defaultFetchJson(url, { signal = null, timeoutMs = DEFAULT_FETCH_
   }
 }
 
-async function readTextIfExists(filePath) {
+async function readTextIfExists(filePath: string): Promise<string | null> {
   try {
     if (!filePath || !fs.existsSync(filePath)) return null;
     return await fs.promises.readFile(filePath, 'utf-8');
@@ -84,11 +174,14 @@ async function readTextIfExists(filePath) {
   }
 }
 
-async function enrichNodePackagesFromNodeModules(projectPath, installedList) {
+async function enrichNodePackagesFromNodeModules(
+  projectPath: string,
+  installedList: DevDirectPackage[]
+): Promise<DevDirectPackage[]> {
   const nodeModulesDir = path.join(projectPath, 'node_modules');
   if (!fs.existsSync(nodeModulesDir)) return installedList;
 
-  const enriched = [];
+  const enriched: DevDirectPackage[] = [];
   for (const pkg of installedList) {
     if (pkg.installedVersion && pkg.description) {
       enriched.push(pkg);
@@ -101,11 +194,12 @@ async function enrichNodePackagesFromNodeModules(projectPath, installedList) {
       continue;
     }
     try {
-      const parsed = JSON.parse(raw);
+      const parsed: unknown = JSON.parse(raw);
+      const parsedObj = isRecord(parsed) ? parsed : {};
       enriched.push({
         ...pkg,
-        installedVersion: pkg.installedVersion || String(parsed?.version || '').trim(),
-        description: pkg.description || String(parsed?.description || '').trim(),
+        installedVersion: pkg.installedVersion || String(parsedObj.version || '').trim(),
+        description: pkg.description || String(parsedObj.description || '').trim(),
       });
     } catch {
       enriched.push(pkg);
@@ -114,11 +208,14 @@ async function enrichNodePackagesFromNodeModules(projectPath, installedList) {
   return enriched;
 }
 
-async function enrichComposerPackagesFromVendor(projectPath, installedList) {
+async function enrichComposerPackagesFromVendor(
+  projectPath: string,
+  installedList: DevDirectPackage[]
+): Promise<DevDirectPackage[]> {
   const vendorDir = path.join(projectPath, 'vendor');
   if (!fs.existsSync(vendorDir)) return installedList;
 
-  const enriched = [];
+  const enriched: DevDirectPackage[] = [];
   for (const pkg of installedList) {
     if (pkg.installedVersion && pkg.description) {
       enriched.push(pkg);
@@ -131,15 +228,16 @@ async function enrichComposerPackagesFromVendor(projectPath, installedList) {
       continue;
     }
     try {
-      const parsed = JSON.parse(raw);
+      const parsed: unknown = JSON.parse(raw);
+      const parsedObj = isRecord(parsed) ? parsed : {};
       enriched.push({
         ...pkg,
         installedVersion:
           pkg.installedVersion ||
-          String(parsed?.version || '')
+          String(parsedObj.version || '')
             .replace(/^v(?=\d)/i, '')
             .trim(),
-        description: pkg.description || String(parsed?.description || '').trim(),
+        description: pkg.description || String(parsedObj.description || '').trim(),
       });
     } catch {
       enriched.push(pkg);
@@ -148,8 +246,11 @@ async function enrichComposerPackagesFromVendor(projectPath, installedList) {
   return enriched;
 }
 
-function buildScopeLookup(installedList, normalizeFn = (name) => String(name || '').toLowerCase()) {
-  const map = new Map();
+function buildScopeLookup(
+  installedList: readonly DevDirectPackage[],
+  normalizeFn: (name: string) => string = (name) => String(name || '').toLowerCase()
+): Map<string, string> {
+  const map = new Map<string, string>();
   for (const pkg of installedList) {
     if (!pkg?.name) continue;
     map.set(normalizeFn(pkg.name), pkg.scope || 'prod');
@@ -157,13 +258,18 @@ function buildScopeLookup(installedList, normalizeFn = (name) => String(name || 
   return map;
 }
 
-async function runWithConcurrency(items, concurrency, fn, signal) {
-  const executing = new Set();
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>,
+  signal: AbortSignal | null
+): Promise<void> {
+  const executing = new Set<Promise<void>>();
   for (const item of items) {
     if (signal?.aborted) break;
     const task = Promise.resolve().then(() => fn(item));
     executing.add(task);
-    task.finally(() => executing.delete(task));
+    void task.finally(() => executing.delete(task));
     if (executing.size >= concurrency) {
       await Promise.race(executing);
     }
@@ -171,28 +277,32 @@ async function runWithConcurrency(items, concurrency, fn, signal) {
   await Promise.all(executing);
 }
 
+function createEmptyLockResult(): DevLockParseResult {
+  return { dependencies: [], versionByName: {}, metaByName: {} };
+}
+
 /**
  * Erzeugt einen testbaren Scanner fuer Entwicklungsprojekte (Manifeste, Lockfiles, Updates).
- * @param {{
- *   getProjectFn?: (id: string) => any,
- *   markScannedFn?: (id: string, ts?: number) => any,
- *   createJobFn?: ((spec: Record<string, any>) => any) | null,
- *   runManagerCliFn?: (manager: string, args: string[], opts: Record<string, any>) => Promise<any>,
- *   fetchJsonFn?: (url: string, opts?: Record<string, any>) => Promise<any>,
- *   nowFn?: () => number,
- * }} [deps]
  */
-export function createDevScanner(deps = {}) {
-  let getProjectFn = typeof deps.getProjectFn === 'function' ? deps.getProjectFn : getDevProject;
-  let markScannedFn = typeof deps.markScannedFn === 'function' ? deps.markScannedFn : markDevProjectScanned;
-  let createJobFn = typeof deps.createJobFn === 'function' ? deps.createJobFn : null;
-  let runManagerCliFn = typeof deps.runManagerCliFn === 'function' ? deps.runManagerCliFn : runDevManagerCli;
-  let fetchJsonFn = typeof deps.fetchJsonFn === 'function' ? deps.fetchJsonFn : defaultFetchJson;
-  let nowFn = typeof deps.nowFn === 'function' ? deps.nowFn : () => Date.now();
-  /** @type {Map<string, { versions: string[], fetchedAt: number }>} */
-  const registryVersionsCache = new Map();
+export function createDevScanner(deps: DevScannerDeps = {}): DevScannerService {
+  let getProjectFn: (id: string) => DevProjectWithAvailability | null =
+    typeof deps.getProjectFn === 'function' ? deps.getProjectFn : getDevProject;
+  let markScannedFn: (id: string, ts?: number) => unknown =
+    typeof deps.markScannedFn === 'function' ? deps.markScannedFn : markDevProjectScanned;
+  let createJobFn: ((spec: CreateJobOptions) => JobHandle | null) | null =
+    typeof deps.createJobFn === 'function' ? deps.createJobFn : null;
+  let runManagerCliFn: (
+    manager: string,
+    args: string[],
+    opts: RunDevManagerCliOptions
+  ) => Promise<DevScannerCliLikeResult> =
+    typeof deps.runManagerCliFn === 'function' ? deps.runManagerCliFn : runDevManagerCli;
+  let fetchJsonFn: (url: string, opts?: DevScannerFetchOptions) => Promise<unknown> =
+    typeof deps.fetchJsonFn === 'function' ? deps.fetchJsonFn : defaultFetchJson;
+  let nowFn: () => number = typeof deps.nowFn === 'function' ? deps.nowFn : () => Date.now();
+  const registryVersionsCache = new Map<string, { versions: string[]; fetchedAt: number }>();
 
-  function configure(options = {}) {
+  function configure(options: DevScannerDeps = {}): void {
     if (typeof options.getProjectFn === 'function') getProjectFn = options.getProjectFn;
     if (typeof options.markScannedFn === 'function') markScannedFn = options.markScannedFn;
     if (typeof options.createJobFn === 'function') createJobFn = options.createJobFn;
@@ -201,7 +311,11 @@ export function createDevScanner(deps = {}) {
     if (typeof options.nowFn === 'function') nowFn = options.nowFn;
   }
 
-  async function fetchRegistryVersionsForUpdate(manager, packageName, signal) {
+  async function fetchRegistryVersionsForUpdate(
+    manager: string,
+    packageName: string,
+    signal: AbortSignal | null
+  ): Promise<string[]> {
     const mgr = String(manager || '')
       .trim()
       .toLowerCase();
@@ -215,8 +329,7 @@ export function createDevScanner(deps = {}) {
       return cached.versions;
     }
 
-    /** @type {string[]} */
-    let versions = [];
+    let versions: string[] = [];
     try {
       if (mgr === 'npm' || mgr === 'pnpm' || mgr === 'yarn' || mgr === 'bun') {
         const url = `https://registry.npmjs.org/${encodeNpmPackageNameForUrl(pkg)}`;
@@ -224,10 +337,12 @@ export function createDevScanner(deps = {}) {
           signal,
           headers: { Accept: 'application/vnd.npm.install-v1+json, application/json' },
         });
-        if (payload?.versions && typeof payload.versions === 'object') {
-          versions = Object.keys(payload.versions);
-        } else if (payload?.version) {
-          versions = [String(payload.version)];
+        if (isRecord(payload)) {
+          if (isRecord(payload.versions)) {
+            versions = Object.keys(payload.versions);
+          } else if (payload.version) {
+            versions = [String(payload.version)];
+          }
         }
       } else if (mgr === 'composer') {
         const cleanComposer = pkg
@@ -235,23 +350,28 @@ export function createDevScanner(deps = {}) {
           .map((seg) => encodeURIComponent(seg))
           .join('/');
         const payload = await fetchJsonFn(`https://repo.packagist.org/p2/${cleanComposer}.json`, { signal });
-        const entries = payload?.packages?.[pkg] || Object.values(payload?.packages || {}).flat();
-        if (Array.isArray(entries)) {
-          versions = entries.map((entry) => String(entry?.version || '').trim()).filter(Boolean);
+        if (isRecord(payload) && isRecord(payload.packages)) {
+          const direct = payload.packages[pkg];
+          const entries = Array.isArray(direct) ? direct : Object.values(payload.packages).flat();
+          versions = entries
+            .map((entry) => (isRecord(entry) ? String(entry.version || '').trim() : ''))
+            .filter(Boolean);
         }
       } else if (mgr === 'pip' || mgr === 'uv') {
         const payload = await fetchJsonFn(`https://pypi.org/pypi/${encodeURIComponent(pkg)}/json`, { signal });
-        if (payload?.releases && typeof payload.releases === 'object') {
-          versions = Object.keys(payload.releases);
-        } else if (payload?.info?.version) {
-          versions = [String(payload.info.version)];
+        if (isRecord(payload)) {
+          if (isRecord(payload.releases)) {
+            versions = Object.keys(payload.releases);
+          } else if (isRecord(payload.info) && payload.info.version) {
+            versions = [String(payload.info.version)];
+          }
         }
       } else if (mgr === 'cargo') {
         const payload = await fetchJsonFn(`https://crates.io/api/v1/crates/${encodeURIComponent(pkg)}`, { signal });
-        if (Array.isArray(payload?.versions)) {
+        if (isRecord(payload) && Array.isArray(payload.versions)) {
           versions = payload.versions
-            .filter((entry) => !entry?.yanked)
-            .map((entry) => String(entry?.num || '').trim())
+            .filter((entry) => !(isRecord(entry) && Boolean(entry.yanked)))
+            .map((entry) => (isRecord(entry) ? String(entry.num || '').trim() : ''))
             .filter(Boolean);
         }
       } else if (mgr === 'dotnet') {
@@ -259,7 +379,7 @@ export function createDevScanner(deps = {}) {
           `https://api.nuget.org/v3-flatcontainer/${encodeURIComponent(pkg.toLowerCase())}/index.json`,
           { signal }
         );
-        if (Array.isArray(payload?.versions)) {
+        if (isRecord(payload) && Array.isArray(payload.versions)) {
           versions = payload.versions.map((v) => String(v || '').trim()).filter(Boolean);
         }
       }
@@ -277,7 +397,10 @@ export function createDevScanner(deps = {}) {
     return versions;
   }
 
-  async function enrichUpdatesWithSemverTiers(updatesList, signal) {
+  async function enrichUpdatesWithSemverTiers(
+    updatesList: DevScanUpdateItem[],
+    signal: AbortSignal | null
+  ): Promise<void> {
     await runWithConcurrency(
       updatesList,
       5,
@@ -292,9 +415,13 @@ export function createDevScanner(deps = {}) {
     );
   }
 
-  async function checkUpdatesViaNpmRegistry(manager, directPkgs, signal) {
-    const updates = [];
-    const candidates = directPkgs.filter((p) => p.installedVersion);
+  async function checkUpdatesViaNpmRegistry(
+    manager: string,
+    directPkgs: readonly DevDirectPackage[],
+    signal: AbortSignal | null
+  ): Promise<DevOutdatedPackage[]> {
+    const updates: DevOutdatedPackage[] = [];
+    const candidates = directPkgs.filter((p) => Boolean(p.installedVersion));
     await runWithConcurrency(
       candidates,
       6,
@@ -305,7 +432,9 @@ export function createDevScanner(deps = {}) {
             ? `https://registry.npmjs.org/${encoded}`
             : `https://registry.npmjs.org/${encoded}/latest`;
           const payload = await fetchJsonFn(url, { signal });
-          const latest = String(payload?.['dist-tags']?.latest || payload?.version || '')
+          const payloadObj = isRecord(payload) ? payload : {};
+          const distTags = isRecord(payloadObj['dist-tags']) ? payloadObj['dist-tags'] : {};
+          const latest = String(distTags.latest || payloadObj.version || '')
             .replace(/^v(?=\d)/i, '')
             .trim();
           if (!latest || compareVersions(latest, pkg.installedVersion, 3) <= 0) return;
@@ -331,16 +460,21 @@ export function createDevScanner(deps = {}) {
     return updates;
   }
 
-  async function checkUpdatesViaPyPi(manager, directPkgs, signal) {
-    const updates = [];
-    const candidates = directPkgs.filter((p) => p.installedVersion);
+  async function checkUpdatesViaPyPi(
+    manager: string,
+    directPkgs: readonly DevDirectPackage[],
+    signal: AbortSignal | null
+  ): Promise<DevOutdatedPackage[]> {
+    const updates: DevOutdatedPackage[] = [];
+    const candidates = directPkgs.filter((p) => Boolean(p.installedVersion));
     await runWithConcurrency(
       candidates,
       6,
       async (pkg) => {
         try {
           const payload = await fetchJsonFn(`https://pypi.org/pypi/${encodeURIComponent(pkg.name)}/json`, { signal });
-          const latest = normalizeProviderVersion(payload?.info?.version) || '';
+          const info = isRecord(payload) && isRecord(payload.info) ? payload.info : {};
+          const latest = normalizeProviderVersion(typeof info.version === 'string' ? info.version : '') || '';
           if (!latest || compareVersions(latest, pkg.installedVersion, 4) <= 0) return;
           const isMajor = isMajorUpgrade(pkg.installedVersion, latest);
           updates.push({
@@ -353,7 +487,7 @@ export function createDevScanner(deps = {}) {
             isMajor,
             hasWantedUpdate: !isMajor,
             hasLatestUpdate: true,
-            description: pkg.description || String(payload?.info?.summary || '').trim(),
+            description: pkg.description || String(info.summary || '').trim(),
           });
         } catch {
           // Einzelne PyPI-Fehler ignorieren
@@ -364,9 +498,12 @@ export function createDevScanner(deps = {}) {
     return updates;
   }
 
-  async function checkUpdatesViaCratesIo(directPkgs, signal) {
-    const updates = [];
-    const candidates = directPkgs.filter((p) => p.installedVersion);
+  async function checkUpdatesViaCratesIo(
+    directPkgs: readonly DevDirectPackage[],
+    signal: AbortSignal | null
+  ): Promise<DevOutdatedPackage[]> {
+    const updates: DevOutdatedPackage[] = [];
+    const candidates = directPkgs.filter((p) => Boolean(p.installedVersion));
     await runWithConcurrency(
       candidates,
       2,
@@ -375,9 +512,10 @@ export function createDevScanner(deps = {}) {
           const payload = await fetchJsonFn(`https://crates.io/api/v1/crates/${encodeURIComponent(pkg.name)}`, {
             signal,
           });
-          const crate = payload?.crate || payload;
-          const latest =
-            normalizeProviderVersion(crate?.max_stable_version || crate?.max_version || crate?.newest_version) || '';
+          const payloadObj = isRecord(payload) ? payload : {};
+          const crate = isRecord(payloadObj.crate) ? payloadObj.crate : payloadObj;
+          const rawVer = crate.max_stable_version || crate.max_version || crate.newest_version;
+          const latest = normalizeProviderVersion(typeof rawVer === 'string' ? rawVer : '') || '';
           if (!latest || compareVersions(latest, pkg.installedVersion, 4) <= 0) return;
           const isMajor = isMajorUpgrade(pkg.installedVersion, latest);
           updates.push({
@@ -390,7 +528,7 @@ export function createDevScanner(deps = {}) {
             isMajor,
             hasWantedUpdate: !isMajor,
             hasLatestUpdate: true,
-            description: pkg.description || String(crate?.description || '').trim(),
+            description: pkg.description || String(crate.description || '').trim(),
           });
         } catch {
           // Einzelne crates.io-Fehler ignorieren
@@ -401,7 +539,13 @@ export function createDevScanner(deps = {}) {
     return updates;
   }
 
-  async function checkEcosystemUpdates(eco, directPkgs, projectPath, signal, warnings) {
+  async function checkEcosystemUpdates(
+    eco: DetectProjectManagersResult['ecosystems'][number],
+    directPkgs: readonly DevDirectPackage[],
+    projectPath: string,
+    signal: AbortSignal | null,
+    warnings: string[]
+  ): Promise<DevOutdatedPackage[]> {
     const mgr = eco.manager;
     const isPython = mgr === 'pip' || mgr === 'uv';
     const scopeMap = buildScopeLookup(directPkgs, isPython ? normalizePythonPackageName : undefined);
@@ -416,12 +560,12 @@ export function createDevScanner(deps = {}) {
       const trimmed = String(res.stdout || '').trim();
       // `npm outdated` gibt Exit-Code 1 zurueck, wenn Updates vorliegen -> normal parsen!
       if ((res.code === 0 || res.code === 1) && (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('['))) {
-        return parseProjectNpmOutdatedJson(res.stdout, { manager: 'npm', directScopeMap: scopeMap });
+        return parseProjectNpmOutdatedJson(res.stdout || '', { manager: 'npm', directScopeMap: scopeMap });
       }
       if (res.code !== 0 && res.code !== 1) {
         warnings.push(`npm outdated fehlgeschlagen: ${(res.stderr || res.error || `Code ${res.code}`).trim()}`);
       }
-      return parseProjectNpmOutdatedJson(res.stdout, { manager: 'npm', directScopeMap: scopeMap });
+      return parseProjectNpmOutdatedJson(res.stdout || '', { manager: 'npm', directScopeMap: scopeMap });
     }
 
     if (mgr === 'pnpm') {
@@ -435,7 +579,7 @@ export function createDevScanner(deps = {}) {
         warnings.push('pnpm CLI nicht gefunden - Update-Pruefung fuer pnpm uebersprungen.');
         return [];
       }
-      const parsed = parseProjectNpmOutdatedJson(res.stdout, { manager: 'pnpm', directScopeMap: scopeMap });
+      const parsed = parseProjectNpmOutdatedJson(res.stdout || '', { manager: 'pnpm', directScopeMap: scopeMap });
       if (res.code !== 0 && res.code !== 1 && parsed.length === 0) {
         warnings.push(`pnpm outdated fehlgeschlagen: ${(res.stderr || res.error || `Code ${res.code}`).trim()}`);
       }
@@ -449,7 +593,7 @@ export function createDevScanner(deps = {}) {
         warnings.push('yarn CLI nicht gefunden - Update-Pruefung fuer yarn uebersprungen.');
         return [];
       }
-      const parsed = parseProjectYarnOutdatedOutput(res.stdout, { directScopeMap: scopeMap });
+      const parsed = parseProjectYarnOutdatedOutput(res.stdout || '', { directScopeMap: scopeMap });
       if (res.code !== 0 && res.code !== 1 && parsed.length === 0) {
         warnings.push(`yarn outdated fehlgeschlagen: ${(res.stderr || res.error || `Code ${res.code}`).trim()}`);
       }
@@ -460,13 +604,13 @@ export function createDevScanner(deps = {}) {
       const res = await runManagerCliFn('bun', ['outdated'], { projectPath, signal, timeoutMs: 60000 });
       if (res.aborted) return [];
       if (!res.notFound && (res.code === 0 || res.code === 1)) {
-        const parsed = parseProjectBunOutdatedOutput(res.stdout, { directScopeMap: scopeMap });
+        const parsed = parseProjectBunOutdatedOutput(res.stdout || '', { directScopeMap: scopeMap });
         if (parsed.length > 0 || (res.code === 0 && !res.stderr)) {
           return parsed;
         }
       }
       // Graceful Fallback ueber npm-Registry falls bun fehlt oder nichts liefert
-      if (directPkgs.some((p) => p.installedVersion)) {
+      if (directPkgs.some((p) => Boolean(p.installedVersion))) {
         return checkUpdatesViaNpmRegistry('bun', directPkgs, signal);
       }
       if (res.notFound) {
@@ -486,7 +630,7 @@ export function createDevScanner(deps = {}) {
         warnings.push('Composer CLI nicht gefunden - Update-Pruefung fuer Composer uebersprungen.');
         return [];
       }
-      const parsed = parseProjectComposerOutdatedJson(res.stdout, { directScopeMap: scopeMap });
+      const parsed = parseProjectComposerOutdatedJson(res.stdout || '', { directScopeMap: scopeMap });
       if (
         res.code !== 0 &&
         parsed.length === 0 &&
@@ -510,7 +654,7 @@ export function createDevScanner(deps = {}) {
         warnings.push('.NET SDK (dotnet) nicht gefunden - NuGet-Update-Pruefung uebersprungen.');
         return [];
       }
-      const parsed = parseProjectDotnetOutdatedJson(res.stdout, { directScopeMap: scopeMap });
+      const parsed = parseProjectDotnetOutdatedJson(res.stdout || '', { directScopeMap: scopeMap });
       if (res.code !== 0 && parsed.length === 0) {
         warnings.push(`dotnet list package fehlgeschlagen: ${(res.stderr || res.error || `Code ${res.code}`).trim()}`);
       }
@@ -528,13 +672,13 @@ export function createDevScanner(deps = {}) {
         const allowedSet = res.usingProjectVenv
           ? null
           : new Set(directPkgs.map((p) => normalizePythonPackageName(p.name)));
-        return parseProjectPipOutdatedJson(res.stdout, {
+        return parseProjectPipOutdatedJson(res.stdout || '', {
           manager: 'pip',
           directScopeMap: scopeMap,
           allowedNamesSet: allowedSet,
         });
       }
-      if (directPkgs.some((p) => p.installedVersion)) {
+      if (directPkgs.some((p) => Boolean(p.installedVersion))) {
         return checkUpdatesViaPyPi('pip', directPkgs, signal);
       }
       if (res.notFound) {
@@ -553,10 +697,10 @@ export function createDevScanner(deps = {}) {
         });
         if (res.aborted) return [];
         if (!res.notFound && res.code === 0) {
-          return parseProjectPipOutdatedJson(res.stdout, { manager: 'uv', directScopeMap: scopeMap });
+          return parseProjectPipOutdatedJson(res.stdout || '', { manager: 'uv', directScopeMap: scopeMap });
         }
       }
-      if (directPkgs.some((p) => p.installedVersion)) {
+      if (directPkgs.some((p) => Boolean(p.installedVersion))) {
         return checkUpdatesViaPyPi('uv', directPkgs, signal);
       }
       warnings.push('uv Update-Pruefung: Keine .venv oder aufgeloesten Versionen in uv.lock gefunden.');
@@ -571,7 +715,7 @@ export function createDevScanner(deps = {}) {
       });
       if (res.aborted) return [];
       if (!res.notFound && res.code === 0) {
-        const parsed = parseProjectCargoOutdatedJson(res.stdout, { directScopeMap: scopeMap });
+        const parsed = parseProjectCargoOutdatedJson(res.stdout || '', { directScopeMap: scopeMap });
         if (
           parsed.length > 0 ||
           String(res.stdout || '')
@@ -581,7 +725,7 @@ export function createDevScanner(deps = {}) {
           return parsed;
         }
       }
-      if (directPkgs.some((p) => p.installedVersion)) {
+      if (directPkgs.some((p) => Boolean(p.installedVersion))) {
         return checkUpdatesViaCratesIo(directPkgs, signal);
       }
       if (res.notFound) {
@@ -601,10 +745,11 @@ export function createDevScanner(deps = {}) {
   /**
    * Scannt ein verknuepftes Entwicklungsprojekt nach Oekosystemen, direkten Paketen,
    * vollstaendigen Lockfile-Abhaengigkeiten und projekt-lokalen Updates.
-   * @param {string} projectId
-   * @param {{ useJob?: boolean, checkUpdates?: boolean, signal?: AbortSignal | null }} [options]
    */
-  async function scanDevProject(projectId, { useJob = true, checkUpdates = true, signal = null } = {}) {
+  async function scanDevProject(
+    projectId: string,
+    { useJob = true, checkUpdates = true, signal = null }: ScanDevProjectOptions = {}
+  ): Promise<ScanDevProjectResult> {
     const cleanId = String(projectId || '').trim();
     const project = getProjectFn(cleanId);
     if (!project) {
@@ -637,7 +782,7 @@ export function createDevScanner(deps = {}) {
       };
     }
 
-    let job = null;
+    let job: JobHandle | null = null;
     if (useJob && createJobFn) {
       job = createJobFn({
         type: 'dev-scan',
@@ -652,10 +797,10 @@ export function createDevScanner(deps = {}) {
     }
 
     const activeSignal = job ? job.signal : signal;
-    const warnings = [];
-    const installed = [];
-    const dependencies = [];
-    const updates = [];
+    const warnings: string[] = [];
+    const installed: DevDirectPackage[] = [];
+    const dependencies: DevScanDependencyItem[] = [];
+    const updates: DevScanUpdateItem[] = [];
 
     try {
       const entries = await fs.promises.readdir(project.path);
@@ -694,7 +839,7 @@ export function createDevScanner(deps = {}) {
         const basePct = 15 + Math.round((i / ecosystems.length) * 75);
         job?.update(basePct, `Lese ${eco.manager} Manifest & Lockfile...`);
 
-        let directPkgs = [];
+        let directPkgs: DevDirectPackage[] = [];
         let rootCargoName = '';
 
         if (eco.ecosystem === 'node') {
@@ -702,7 +847,7 @@ export function createDevScanner(deps = {}) {
           if (manifestRaw) {
             directPkgs = parsePackageJsonDirect(manifestRaw, eco.manager);
           }
-          let lockRes = { dependencies: [], versionByName: {}, metaByName: {} };
+          let lockRes = createEmptyLockResult();
           if (eco.lockfile) {
             const lowerLock = eco.lockfile.toLowerCase();
             if (lowerLock === 'package-lock.json') {
@@ -721,22 +866,22 @@ export function createDevScanner(deps = {}) {
           }
           directPkgs = mergeInstalledWithLockMeta(directPkgs, lockRes.versionByName, lockRes.metaByName);
           directPkgs = await enrichNodePackagesFromNodeModules(project.path, directPkgs);
-          dependencies.push(...lockRes.dependencies);
+          dependencies.push(...lockRes.dependencies.map((d) => ({ ...d })));
         } else if (eco.ecosystem === 'php') {
           const manifestRaw = await readTextIfExists(path.join(project.path, eco.manifestFile));
           if (manifestRaw) {
             directPkgs = parseComposerJsonDirect(manifestRaw);
           }
-          let lockRes = { dependencies: [], versionByName: {}, metaByName: {} };
+          let lockRes = createEmptyLockResult();
           if (eco.lockfile) {
             const lockRaw = await readTextIfExists(path.join(project.path, eco.lockfile));
             if (lockRaw) lockRes = parseComposerLock(lockRaw, directPkgs);
           }
           directPkgs = mergeInstalledWithLockMeta(directPkgs, lockRes.versionByName, lockRes.metaByName);
           directPkgs = await enrichComposerPackagesFromVendor(project.path, directPkgs);
-          dependencies.push(...lockRes.dependencies);
+          dependencies.push(...lockRes.dependencies.map((d) => ({ ...d })));
         } else if (eco.ecosystem === 'python') {
-          const seenPy = new Set();
+          const seenPy = new Set<string>();
           for (const mf of eco.manifestFiles) {
             const raw = await readTextIfExists(path.join(project.path, mf));
             if (!raw) continue;
@@ -751,7 +896,7 @@ export function createDevScanner(deps = {}) {
               directPkgs.push(p);
             }
           }
-          let lockRes = { dependencies: [], versionByName: {}, metaByName: {} };
+          let lockRes = createEmptyLockResult();
           if (eco.lockfile && eco.lockfile.toLowerCase() === 'uv.lock') {
             const lockRaw = await readTextIfExists(path.join(project.path, eco.lockfile));
             if (lockRaw) lockRes = parseUvLock(lockRaw, directPkgs);
@@ -762,7 +907,7 @@ export function createDevScanner(deps = {}) {
             lockRes.metaByName,
             normalizePythonPackageName
           );
-          dependencies.push(...lockRes.dependencies);
+          dependencies.push(...lockRes.dependencies.map((d) => ({ ...d })));
         } else if (eco.ecosystem === 'rust') {
           const manifestRaw = await readTextIfExists(path.join(project.path, eco.manifestFile));
           if (manifestRaw) {
@@ -770,15 +915,15 @@ export function createDevScanner(deps = {}) {
             directPkgs = parsedCargo.packages;
             rootCargoName = parsedCargo.rootPackageName;
           }
-          let lockRes = { dependencies: [], versionByName: {}, metaByName: {} };
+          let lockRes = createEmptyLockResult();
           if (eco.lockfile) {
             const lockRaw = await readTextIfExists(path.join(project.path, eco.lockfile));
             if (lockRaw) lockRes = parseCargoLock(lockRaw, directPkgs, rootCargoName);
           }
           directPkgs = mergeInstalledWithLockMeta(directPkgs, lockRes.versionByName, lockRes.metaByName);
-          dependencies.push(...lockRes.dependencies);
+          dependencies.push(...lockRes.dependencies.map((d) => ({ ...d })));
         } else if (eco.ecosystem === 'dotnet') {
-          const seenDotnet = new Set();
+          const seenDotnet = new Set<string>();
           for (const mf of eco.manifestFiles) {
             const raw = await readTextIfExists(path.join(project.path, mf));
             if (!raw) continue;
@@ -789,13 +934,13 @@ export function createDevScanner(deps = {}) {
               directPkgs.push(p);
             }
           }
-          let lockRes = { dependencies: [], versionByName: {}, metaByName: {} };
+          let lockRes = createEmptyLockResult();
           if (eco.lockfile) {
             const lockRaw = await readTextIfExists(path.join(project.path, eco.lockfile));
             if (lockRaw) lockRes = parseDotnetPackagesLockJson(lockRaw, directPkgs);
           }
           directPkgs = mergeInstalledWithLockMeta(directPkgs, lockRes.versionByName, lockRes.metaByName);
-          dependencies.push(...lockRes.dependencies);
+          dependencies.push(...lockRes.dependencies.map((d) => ({ ...d })));
         } else if (eco.ecosystem === 'cpp') {
           const manifestRaw = await readTextIfExists(path.join(project.path, eco.manifestFile));
           if (manifestRaw) {
@@ -853,8 +998,8 @@ export function createDevScanner(deps = {}) {
         warnings,
         scannedAt,
       };
-    } catch (err) {
-      if (activeSignal?.aborted || err?.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (activeSignal?.aborted || getErrorName(err) === 'AbortError') {
         job?.finish('canceled', 'DEV-Scan abgebrochen.', { autoRemoveMs: 3000 });
         return {
           success: false,
@@ -868,7 +1013,8 @@ export function createDevScanner(deps = {}) {
           warnings,
         };
       }
-      job?.finish('error', err?.message || 'DEV-Scan fehlgeschlagen.', { autoRemoveMs: 5000 });
+      const errMsg = getErrorMessage(err, 'DEV-Scan fehlgeschlagen.');
+      job?.finish('error', errMsg, { autoRemoveMs: 5000 });
       return {
         success: false,
         project,
@@ -878,7 +1024,7 @@ export function createDevScanner(deps = {}) {
         dependencies,
         updates,
         warnings,
-        error: err?.message || 'DEV-Scan fehlgeschlagen.',
+        error: errMsg,
       };
     }
   }
@@ -891,5 +1037,6 @@ export function createDevScanner(deps = {}) {
 
 const defaultScanner = createDevScanner();
 
-export const configureDevScanner = (options) => defaultScanner.configure(options);
-export const scanDevProject = (projectId, options) => defaultScanner.scanDevProject(projectId, options);
+export const configureDevScanner = (options?: DevScannerDeps): void => defaultScanner.configure(options);
+export const scanDevProject = (projectId: string, options?: ScanDevProjectOptions): Promise<ScanDevProjectResult> =>
+  defaultScanner.scanDevProject(projectId, options);

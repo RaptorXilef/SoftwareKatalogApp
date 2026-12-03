@@ -1,31 +1,95 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
+import net, { type Server, type Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
 const CMD_METACHAR_RE = /[&|<>^()]/;
 
-function stripBom(text) {
+interface WorkerConfig {
+  pipeName?: unknown;
+  token?: unknown;
+  parentPid?: unknown;
+  cancelDir?: unknown;
+}
+
+interface SafeExecSpec {
+  command: string;
+  args: string[];
+  spawnOptions: {
+    shell: false;
+    windowsVerbatimArguments?: boolean;
+  };
+}
+
+interface WorkerRequest {
+  id?: unknown;
+  token?: unknown;
+  action?: unknown;
+  command?: unknown;
+  args?: unknown;
+  script?: unknown;
+  filePath?: unknown;
+  argumentList?: unknown;
+  cwd?: unknown;
+  timeoutMs?: unknown;
+  windowsHide?: unknown;
+  shell?: unknown;
+}
+
+interface WorkerResponse {
+  id: string;
+  ok: boolean;
+  code: number;
+  stdout?: string;
+  stderr?: string;
+  timedOut?: boolean;
+  aborted?: boolean;
+  canceled?: boolean;
+  notFound?: boolean;
+  pid?: number;
+  error?: string | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function getErrorCode(err: unknown): string | null {
+  if (isRecord(err) && typeof err.code === 'string') {
+    return err.code;
+  }
+  return null;
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (isRecord(err) && typeof err.message === 'string' && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function stripBom(text: unknown): string {
   return typeof text === 'string' && text.startsWith('\uFEFF') ? text.slice(1) : String(text || '');
 }
 
-function escapeSingleQuotedPs(value) {
+function escapeSingleQuotedPs(value: string): string {
   return String(value || '').replace(/'/g, "''");
 }
 
-function isParentAlive(targetPid) {
+function isParentAlive(targetPid: number): boolean {
   if (!Number.isInteger(targetPid) || targetPid <= 0) return false;
   try {
     process.kill(targetPid, 0);
     return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
+  } catch (err: unknown) {
+    return getErrorCode(err) === 'EPERM';
   }
 }
 
-function validateToken(expected, provided) {
+function validateToken(expected: unknown, provided: unknown): boolean {
   if (typeof expected !== 'string' || typeof provided !== 'string') return false;
   if (!expected || !provided) return false;
   const expectedBuf = Buffer.from(expected, 'utf8');
@@ -34,7 +98,7 @@ function validateToken(expected, provided) {
   return crypto.timingSafeEqual(expectedBuf, providedBuf);
 }
 
-function escapeCmdExeArg(arg) {
+function escapeCmdExeArg(arg: unknown): string {
   const raw = String(arg ?? '').replace(/[\r\n\0]/g, '');
   if (raw.length === 0) return '""';
   if (/^[A-Za-z0-9._:/@=+,-]+$/.test(raw)) return raw;
@@ -74,7 +138,7 @@ function escapeCmdExeArg(arg) {
   return out;
 }
 
-function buildCmdExeCommandLine(command, args = []) {
+function buildCmdExeCommandLine(command: string, args: readonly unknown[] = []): string {
   const cleanCommand = String(command || '')
     .replace(/[\r\n\0"]/g, '')
     .trim();
@@ -84,7 +148,7 @@ function buildCmdExeCommandLine(command, args = []) {
   return `"${inner}"`;
 }
 
-function buildSafeExecSpec(command, args = [], useShell = false) {
+function buildSafeExecSpec(command: string, args: readonly unknown[] = [], useShell = false): SafeExecSpec {
   const cleanCommand = String(command || '').trim();
   const cleanArgs = Array.isArray(args) ? args.map((a) => String(a ?? '')) : [];
   const isBatch = /\.(cmd|bat)$/i.test(cleanCommand);
@@ -110,7 +174,7 @@ function buildSafeExecSpec(command, args = [], useShell = false) {
   };
 }
 
-function killProcessTree(child) {
+function killProcessTree(child: ChildProcess | null): void {
   if (!child) return;
   if (process.platform === 'win32' && child.pid) {
     try {
@@ -136,10 +200,14 @@ if (!configPath || !fs.existsSync(configPath)) {
   process.exit(2);
 }
 
-let config = null;
+let config: WorkerConfig | null = null;
 try {
   const raw = stripBom(fs.readFileSync(configPath, 'utf8'));
-  config = JSON.parse(raw);
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed)) {
+    process.exit(2);
+  }
+  config = parsed;
 } catch {
   process.exit(2);
 } finally {
@@ -161,11 +229,11 @@ if (!pipeName || !token || !Number.isInteger(parentPid) || parentPid <= 0) {
   process.exit(3);
 }
 
-const activeChildren = new Set();
-let server = null;
+const activeChildren = new Set<ChildProcess>();
+let server: Server | null = null;
 let shuttingDown = false;
 
-function shutdownWorker(exitCode = 0) {
+function shutdownWorker(exitCode = 0): void {
   if (shuttingDown) return;
   shuttingDown = true;
   for (const child of activeChildren) {
@@ -191,17 +259,21 @@ const parentWatchdog = setInterval(() => {
 }, 1000);
 parentWatchdog.unref();
 
-function getCancelFlagPath(reqId) {
+function getCancelFlagPath(reqId: string): string {
   const safeId = String(reqId || '').replace(/[^A-Za-z0-9_.-]/g, '_');
   return path.join(cancelDir, `sk_elev_cancel_${pipeName}_${safeId}.flag`);
 }
 
-function runExec(req) {
+function parseTimeoutMs(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+}
+
+function runExec(req: WorkerRequest): Promise<WorkerResponse> {
   const reqId = String(req?.id || '');
   const cleanCommand = String(req?.command || '').trim();
   const args = Array.isArray(req?.args) ? req.args.map((a) => String(a ?? '')) : [];
   const cwd = req?.cwd ? String(req.cwd) : undefined;
-  const timeoutMs = Number.isFinite(req?.timeoutMs) && req.timeoutMs > 0 ? Math.trunc(req.timeoutMs) : 0;
+  const timeoutMs = parseTimeoutMs(req?.timeoutMs);
   const windowsHide = req?.windowsHide !== false;
   const useShell = Boolean(req?.shell);
 
@@ -223,17 +295,16 @@ function runExec(req) {
   return new Promise((resolve) => {
     const spec = buildSafeExecSpec(cleanCommand, args, useShell);
     const cancelFile = getCancelFlagPath(reqId);
-    /** @type {any} */
-    let child = null;
+    let child: ChildProcess | null = null;
     let stdout = '';
     let stderr = '';
     let settled = false;
     let timedOut = false;
     let aborted = false;
-    let timer = null;
-    let pollTimer = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-    const finish = (payload) => {
+    const finish = (payload: Partial<WorkerResponse>): void => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
@@ -260,13 +331,13 @@ function runExec(req) {
         ...spec.spawnOptions,
       });
       activeChildren.add(child);
-    } catch (err) {
-      const errCode = err?.code || null;
+    } catch (err: unknown) {
+      const errCode = getErrorCode(err);
       finish({
         ok: false,
         code: -1,
         notFound: errCode === 'ENOENT',
-        error: err?.message || 'Prozess konnte nicht gestartet werden.',
+        error: getErrorMessage(err, 'Prozess konnte nicht gestartet werden.'),
       });
       return;
     }
@@ -313,20 +384,21 @@ function runExec(req) {
       }
     }, 150);
 
-    child.stdout?.on('data', (chunk) => {
+    child.stdout?.on('data', (chunk: Buffer | string) => {
       stdout += chunk.toString('utf8');
     });
-    child.stderr?.on('data', (chunk) => {
+    child.stderr?.on('data', (chunk: Buffer | string) => {
       stderr += chunk.toString('utf8');
     });
-    child.on('error', (err) => {
-      const errCode = err?.code || null;
+    child.on('error', (err: unknown) => {
+      const errCode = getErrorCode(err);
+      const errMsg = getErrorMessage(err, 'Prozessfehler.');
       finish({
         ok: false,
         code: -1,
         notFound: errCode === 'ENOENT',
-        stderr: stderr || err?.message || '',
-        error: err?.message || 'Prozessfehler.',
+        stderr: stderr || errMsg,
+        error: errMsg,
       });
     });
     child.on('close', (code) => {
@@ -343,9 +415,9 @@ function runExec(req) {
   });
 }
 
-async function runPowerShell(req) {
+async function runPowerShell(req: WorkerRequest): Promise<WorkerResponse> {
   const reqId = String(req?.id || '');
-  const timeoutMs = Number.isFinite(req?.timeoutMs) && req.timeoutMs > 0 ? Math.trunc(req.timeoutMs) : 0;
+  const timeoutMs = parseTimeoutMs(req?.timeoutMs);
   const cwd = req?.cwd ? String(req.cwd) : undefined;
   const scriptBody = String(req?.script || '');
   const fullScript = [
@@ -377,11 +449,11 @@ async function runPowerShell(req) {
   }
 }
 
-async function runStartProcess(req) {
+async function runStartProcess(req: WorkerRequest): Promise<WorkerResponse> {
   const reqId = String(req?.id || '');
   const filePath = String(req?.filePath || '').trim();
   const argumentList = String(req?.argumentList || '');
-  const timeoutMs = Number.isFinite(req?.timeoutMs) && req.timeoutMs > 0 ? Math.trunc(req.timeoutMs) : 0;
+  const timeoutMs = parseTimeoutMs(req?.timeoutMs);
   const cwd = req?.cwd ? String(req.cwd) : undefined;
 
   if (!filePath) {
@@ -482,23 +554,28 @@ async function runStartProcess(req) {
   };
 }
 
-async function handleRequestLine(rawLine, socket) {
-  let req = null;
+async function handleRequestLine(rawLine: string, socket: Socket): Promise<void> {
+  let req: WorkerRequest | null = null;
   try {
-    req = JSON.parse(stripBom(rawLine).trim());
+    const parsed: unknown = JSON.parse(stripBom(rawLine).trim());
+    if (!isRecord(parsed)) {
+      socket.end(`${JSON.stringify({ id: '', ok: false, code: -1, error: 'INVALID_JSON' })}\n`);
+      return;
+    }
+    req = parsed;
   } catch {
     socket.end(`${JSON.stringify({ id: '', ok: false, code: -1, error: 'INVALID_JSON' })}\n`);
     return;
   }
 
-  const reqId = String(req?.id || '');
-  const reqToken = String(req?.token || '');
+  const reqId = String(req.id || '');
+  const reqToken = String(req.token || '');
   if (!validateToken(token, reqToken)) {
     socket.end(`${JSON.stringify({ id: reqId, ok: false, code: -1, error: 'UNAUTHORIZED' })}\n`);
     return;
   }
 
-  const action = String(req?.action || '');
+  const action = String(req.action || '');
   if (action === 'ping') {
     socket.end(`${JSON.stringify({ id: reqId, ok: true, code: 0, stdout: 'PONG', stderr: '', pid: process.pid })}\n`);
     return;
@@ -511,7 +588,7 @@ async function handleRequestLine(rawLine, socket) {
     return;
   }
 
-  let response;
+  let response: WorkerResponse;
   if (action === 'exec') {
     response = await runExec(req);
   } else if (action === 'powershell') {
@@ -532,7 +609,7 @@ const pipePath = process.platform === 'win32' ? `\\\\.\\pipe\\${pipeName}` : pat
 server = net.createServer((socket) => {
   let buf = '';
   let handled = false;
-  socket.on('data', (chunk) => {
+  socket.on('data', (chunk: Buffer | string) => {
     if (handled) return;
     buf += chunk.toString('utf8');
     const nl = buf.indexOf('\n');

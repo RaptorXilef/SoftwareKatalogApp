@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { extractExeFingerprint, isFingerprintCacheValid } from '../src/scanner/binary-metadata-reader.mjs';
+import { extractExeFingerprint, isFingerprintCacheValid } from '../src/scanner/binary-metadata-reader.ts';
 import {
   locatePeVersionInfoInRsrcSection,
   parsePeResourceTableLocation,

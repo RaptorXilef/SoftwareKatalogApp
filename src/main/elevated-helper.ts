@@ -251,7 +251,8 @@ function getErrorMessage(err: unknown, fallback: string): string {
 }
 
 /**
- * Loest den Standardpfad zu `elevated-worker.mjs` fuer Dev-Modus und gepackten Build auf.
+ * Loest den Standardpfad zum Elevated-Worker fuer Dev-Modus (`src/main/elevated-worker.ts`)
+ * und gepackten Build (`resources/elevated-worker.mjs`) auf.
  */
 export function resolveDefaultWorkerPath({
   isPackaged = false,
@@ -265,9 +266,10 @@ export function resolveDefaultWorkerPath({
         appPath ? path.join(appPath, 'resources', 'elevated-worker.mjs') : '',
       ]
     : [
-        appPath ? path.join(appPath, 'src', 'main', 'elevated-worker.mjs') : '',
-        moduleDir ? path.resolve(moduleDir, 'elevated-worker.mjs') : '',
-        moduleDir ? path.resolve(moduleDir, '../../src/main/elevated-worker.mjs') : '',
+        appPath ? path.join(appPath, 'src', 'main', 'elevated-worker.ts') : '',
+        moduleDir ? path.resolve(moduleDir, 'elevated-worker.ts') : '',
+        moduleDir ? path.resolve(moduleDir, '../../src/main/elevated-worker.ts') : '',
+        appPath ? path.join(appPath, 'out', 'worker', 'elevated-worker.mjs') : '',
       ];
 
   const filtered = candidates.filter(Boolean);
@@ -280,7 +282,7 @@ export function resolveDefaultWorkerPath({
       // Ignorieren
     }
   }
-  return filtered[0] || path.resolve(process.cwd(), 'src', 'main', 'elevated-worker.mjs');
+  return filtered[0] || path.resolve(process.cwd(), 'src', 'main', 'elevated-worker.ts');
 }
 
 /**

@@ -12,6 +12,6 @@
     "useUnknownInCatchVariables": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src/shared/**/*.ts", "src/main/**/*.ts", "src/preload/**/*.ts", "tests/**/*.ts"],
+  "include": ["src/shared/**/*.ts", "src/main/**/*.ts", "src/preload/**/*.ts", "src/scanner/**/*.ts", "tests/**/*.ts"],
   "exclude": ["node_modules", "out", "dist", "data", "src/renderer"]
 }
