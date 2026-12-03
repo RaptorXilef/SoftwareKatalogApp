@@ -18,7 +18,7 @@ import {
   resolveDefaultWorkerPath,
   serializePipeMessage,
   validateSessionToken,
-} from '../src/main/elevated-helper.js';
+} from '../src/main/elevated-helper.ts';
 
 describe('elevated-helper: Token-Generierung & -Validierung', () => {
   it('erzeugt eindeutige 256-Bit-Tokens und Pipe-Namen mit Praefix', () => {

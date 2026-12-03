@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { AUTO_RESOLVER_TTL_MS, createArchiveAutoResolver } from '../src/main/auto-resolver-core.js';
+import { AUTO_RESOLVER_TTL_MS, createArchiveAutoResolver } from '../src/main/auto-resolver-core.ts';
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'sk-auto-resolver-test-'));

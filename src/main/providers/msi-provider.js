@@ -9,11 +9,11 @@ import {
 } from '../../shared/msi-parser.ts';
 import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
 import { extractVersion } from '../../shared/version.ts';
-import { checkArchiveTargetCollision, linkPackageToArchive } from '../archive-linker.js';
-import { evaluatePackageAccess } from '../auth-service.js';
-import { verifyInstallerBinary } from '../binary-integrity.js';
-import { isAdminSessionActive, runStartProcessElevated } from '../elevated-helper.js';
-import { createJob } from '../jobs.js';
+import { checkArchiveTargetCollision, linkPackageToArchive } from '../archive-linker.ts';
+import { evaluatePackageAccess } from '../auth-service.ts';
+import { verifyInstallerBinary } from '../binary-integrity.ts';
+import { isAdminSessionActive, runStartProcessElevated } from '../elevated-helper.ts';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runPowerShellScript } from './cli-runner.js';
 
 const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;

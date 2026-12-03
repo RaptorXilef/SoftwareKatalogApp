@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { collectCleanupPlanFromFolders, executeArchiveSubdirMove } from '../src/main/archive-cleaner-core.js';
+import { collectCleanupPlanFromFolders, executeArchiveSubdirMove } from '../src/main/archive-cleaner-core.ts';
 
 describe('archive-cleaner (Dateisystem-Integration)', () => {
   let tempRoot;

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { checkAuthenticodeSignature, computeFileSha256, verifyInstallerBinary } from '../src/main/binary-integrity.js';
+import { checkAuthenticodeSignature, computeFileSha256, verifyInstallerBinary } from '../src/main/binary-integrity.ts';
 import { evaluateBinaryIntegrity, parseAuthenticodeJson } from '../src/shared/binary-integrity-logic.ts';
 import { classifyInstallerExitCode } from '../src/shared/installer-logic.ts';
 

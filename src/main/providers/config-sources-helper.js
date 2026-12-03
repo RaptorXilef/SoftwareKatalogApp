@@ -5,7 +5,7 @@ import {
   normalizeSourceUrl,
   PROVIDER_SOURCE_TEMPLATES,
 } from '../../shared/provider-sources-parser.ts';
-import { getConfig, saveConfig } from '../config.js';
+import { getConfig, saveConfig } from '../config.ts';
 
 /**
  * Liefert alle konfigurierten Custom-Registry-Quellen fuer einen Provider (`providerSettings.<id>.customSources`).

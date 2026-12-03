@@ -7,7 +7,7 @@ import {
   parseBunGlobalPackageJson,
   parseBunPmLsOutput,
 } from '../../shared/npm-parser.ts';
-import { createJob } from '../jobs.js';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createConfigSourceManager, getPrimaryCustomRegistryUrl } from './config-sources-helper.js';
 import {

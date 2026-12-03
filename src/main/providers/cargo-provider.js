@@ -8,7 +8,7 @@ import {
   parseCratesIoShowJson,
 } from '../../shared/cargo-parser.ts';
 import { compareVersions } from '../../shared/version.ts';
-import { createJob } from '../jobs.js';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';
 import { getWingetCache } from './winget-provider.js';

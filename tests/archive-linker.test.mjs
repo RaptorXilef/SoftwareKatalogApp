@@ -7,7 +7,7 @@ import {
   buildAutoIdFolderName,
   inspectArchiveTargetCollision,
   writeLinkedMetaToTarget,
-} from '../src/main/archive-linker-core.js';
+} from '../src/main/archive-linker-core.ts';
 
 describe('archive-linker (Kollision, Link-Modus & auto-id)', () => {
   let archiveRoot;

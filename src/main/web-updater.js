@@ -13,14 +13,14 @@ import { normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
 import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.ts';
 import { buildArchiveFilename, extractVersion } from '../shared/version.ts';
 import { extractLinkFromHtml, extractVersionFromHtml } from '../shared/web-scraper-logic.ts';
-import { resolveArchiveProviders } from './auto-resolver.js';
-import { persistWebVersion, readCatalogItemsSync, writeCatalogAtomic } from './catalog-service.js';
-import { getConfig } from './config.js';
-import { createJob } from './jobs.js';
-import { getProvider } from './providers/registry.js';
+import { resolveArchiveProviders } from './auto-resolver.ts';
+import { persistWebVersion, readCatalogItemsSync, writeCatalogAtomic } from './catalog-service.ts';
+import { getConfig } from './config.ts';
+import { createJob } from './jobs.ts';
+import { getProvider } from './providers/registry.ts';
 import { wingetProvider } from './providers/winget-provider.js';
-import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.js';
-import { scanSingleFolder } from './scanner-bridge.js';
+import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.ts';
+import { scanSingleFolder } from './scanner-bridge.ts';
 import { getFileVersion } from './windows-tools.js';
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
@@ -491,6 +491,7 @@ export async function checkAllWebVersions({ silent = false, runAutoResolve = tru
               fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: item.name },
               validator: (parsed) => validateMetaJson(parsed, item.name),
             });
+            /** @type {Record<string, any>} */
             const meta = { ...(readRes.data || {}), schemaVersion: SCHEMA_VERSIONS.meta };
             if (versionChanged) meta.webVersion = resolvedVersion;
             if (updatedBindings.length > 0) meta.providerBindings = nextBindings;
@@ -847,6 +848,16 @@ async function computeSha256(filePath) {
   });
 }
 
+/**
+ * @param {import('../shared/ipc-contract.ts').CatalogItem} item
+ * @param {{
+ *   saveIntoLastFolder?: boolean,
+ *   useJob?: boolean,
+ *   signal?: AbortSignal | null,
+ *   onProgress?: ((pct: number | null, detail: string) => void) | null,
+ *   version?: string,
+ * }} [options]
+ */
 export async function downloadWebUpdate(
   item,
   { saveIntoLastFolder = false, useJob = true, signal = null, onProgress = null, version = '' } = {}
@@ -1022,6 +1033,7 @@ export async function downloadWebUpdate(
               fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: item.name },
               validator: (parsed) => validateMetaJson(parsed, item.name),
             });
+            /** @type {Record<string, any>} */
             const meta = { ...(readRes.data || {}), schemaVersion: SCHEMA_VERSIONS.meta };
             meta.fileHashes = {
               ...(meta.fileHashes && typeof meta.fileHashes === 'object' ? meta.fileHashes : {}),

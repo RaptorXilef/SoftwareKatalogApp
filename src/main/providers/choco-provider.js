@@ -12,7 +12,7 @@ import {
   PROVIDER_SOURCE_TEMPLATES,
   parseChocoSourceListOutput,
 } from '../../shared/provider-sources-parser.ts';
-import { createJob } from '../jobs.js';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runCli, runElevatedPowerShell } from './cli-runner.js';
 import { createCliAvailabilityChecker, createPowerShellBootstrapRunner } from './manager-bootstrap.js';
 import { getWingetCache } from './winget-provider.js';

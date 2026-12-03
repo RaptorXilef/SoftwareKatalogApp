@@ -10,7 +10,7 @@ import {
   parseWingetShowOutput,
   parseWingetUpgradeOutput,
 } from '../../shared/winget-parser.ts';
-import { createJob } from '../jobs.js';
+import { createJob } from '../jobs.ts';
 import { runCli } from './cli-runner.js';
 import { getWingetCache, wingetProvider } from './winget-provider.js';
 

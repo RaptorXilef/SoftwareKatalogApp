@@ -8,7 +8,7 @@ import {
   anonymizeDiagnosticText,
   buildDiagnosticBundlePayload,
   createRotatingLogger,
-} from '../src/main/logger-core.js';
+} from '../src/main/logger-core.ts';
 
 const tempDirs = [];
 

@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, it } from 'node:test';
-import { createRotatingLogger } from '../src/main/logger-core.js';
-import { readJsonWithBackupAsync, writeJsonAtomicAsync } from '../src/main/safe-json-store.js';
+import { createRotatingLogger } from '../src/main/logger-core.ts';
+import { readJsonWithBackupAsync, writeJsonAtomicAsync } from '../src/main/safe-json-store.ts';
 import { mergeInstalledSoftware } from '../src/shared/installed-merger.ts';
 import { clusterInstalledPackages } from '../src/shared/multi-provider-logic.ts';
 import { buildUnifiedPackages } from '../src/shared/unified-packages.ts';
@@ -204,14 +204,18 @@ describe('Performance bei realistischen grossen Datenmengen (300+ PC-Programme +
 
   it('buildUnifiedPackages() verknuepft 320 PC-Programme mit 200 Archiv-Eintraegen schnell (< 50 ms)', () => {
     const { installedPrograms, catalogItems } = createLargeDataset();
-
-    const start = performance.now();
-    const unified = buildUnifiedPackages({
+    const opts = {
       catalogItems,
       installedApps: installedPrograms,
       providerPriority: ['winget', 'chocolatey', 'scoop', 'msstore'],
       strictOriginLock: true,
-    });
+    };
+
+    // Einmaliger JIT-Warmup gegen Kaltstart-Schwankungen bei parallelen Test-Workern
+    buildUnifiedPackages(opts);
+
+    const start = performance.now();
+    const unified = buildUnifiedPackages(opts);
     const elapsedMs = performance.now() - start;
 
     assert.ok(elapsedMs < 50, `buildUnifiedPackages dauerte ${elapsedMs.toFixed(1)} ms (Limit: 50 ms)`);
@@ -221,9 +225,7 @@ describe('Performance bei realistischen grossen Datenmengen (300+ PC-Programme +
 
   it('mergeInstalledSoftware() verarbeitet 320 Registry-Eintraege + 150 Winget-Pakete + 200 Archiv-Eintraege schnell (< 80 ms)', () => {
     const { registryEntries, wingetExports, catalogItems } = createLargeDataset();
-
-    const start = performance.now();
-    const merged = mergeInstalledSoftware({
+    const opts = {
       wingetExports,
       wingetUpgrades: [],
       registryEntries,
@@ -231,7 +233,13 @@ describe('Performance bei realistischen grossen Datenmengen (300+ PC-Programme +
       includeSystemComponents: false,
       providerPriority: ['winget', 'chocolatey', 'scoop', 'msstore'],
       strictOriginLock: true,
-    });
+    };
+
+    // Einmaliger JIT-Warmup gegen Kaltstart-Schwankungen bei parallelen Test-Workern
+    mergeInstalledSoftware(opts);
+
+    const start = performance.now();
+    const merged = mergeInstalledSoftware(opts);
     const elapsedMs = performance.now() - start;
 
     assert.ok(elapsedMs < 80, `mergeInstalledSoftware dauerte ${elapsedMs.toFixed(1)} ms (Limit: 80 ms)`);

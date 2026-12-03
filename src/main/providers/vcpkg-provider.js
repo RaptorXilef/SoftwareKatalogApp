@@ -11,8 +11,8 @@ import {
   parseVcpkgUpgradeOutput,
   parseVcpkgVersionOutput,
 } from '../../shared/vcpkg-parser.ts';
-import { getConfig, saveConfig } from '../config.js';
-import { createJob } from '../jobs.js';
+import { getConfig, saveConfig } from '../config.ts';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { getWingetCache } from './winget-provider.js';
 

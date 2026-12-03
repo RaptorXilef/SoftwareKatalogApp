@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { createI18nService, loadLocalesFromDirs } from '../src/main/i18n-core.js';
+import { createI18nService, loadLocalesFromDirs } from '../src/main/i18n-core.ts';
 import { formatInstallModeInfo } from '../src/shared/app-update-logic.ts';
 import { formatBytes } from '../src/shared/archive-cleaner-logic.ts';
 import { evaluateBundleStatus, planBundleExecution } from '../src/shared/bundles-logic.ts';

@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { scoreCatalogItem } from '../../shared/search.ts';
 import { compareVersions, extractVersion } from '../../shared/version.ts';
-import { loadCatalogWithLiveStatus } from '../catalog-service.js';
-import { getConfig } from '../config.js';
+import { loadCatalogWithLiveStatus } from '../catalog-service.ts';
+import { getConfig } from '../config.ts';
 import { executeAndVerifyInstaller } from '../windows-tools.js';
 
 function getPrimarySetupFile(item) {

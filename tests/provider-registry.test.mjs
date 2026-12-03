@@ -66,7 +66,7 @@ const {
   getEnabledProviders,
   setProviderEnabled,
   listProvidersInfo,
-} = await import('../src/main/providers/registry.js');
+} = await import('../src/main/providers/registry.ts');
 
 describe('provider-registry', () => {
   beforeEach(() => {

@@ -44,7 +44,7 @@ export interface IpcEventWindowLike {
 }
 
 /**
- * Erstellt einen strikt typsicheren `handleIpc`-Registrar fuer `src/main/index.js`,
+ * Erstellt einen strikt typsicheren `handleIpc`-Registrar fuer `src/main/index.ts`,
  * der Admin-Zugriffspruefung und den zentralen `IpcInvokeMap`-Vertrag lueckenlos erzwingt.
  */
 export function createTypedIpcRegistrar(

@@ -1,7 +1,7 @@
 import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
-import { createJob } from '../jobs.js';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runCli, runElevatedPowerShell, runPowerShellScript } from './cli-runner.js';
-import { checkProviderAvailability, getProvider } from './registry.js';
+import { checkProviderAvailability, getProvider } from './registry.ts';
 
 function extractDefaultVersion(stdout) {
   const clean = String(stdout || '').trim();

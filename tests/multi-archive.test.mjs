@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { inspectArchiveTargetCollision } from '../src/main/archive-linker-core.js';
+import { inspectArchiveTargetCollision } from '../src/main/archive-linker-core.ts';
 import {
   formatMultiRootFileLabel,
   getArchiveRootLabel,

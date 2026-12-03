@@ -47,32 +47,32 @@ import {
 } from '../shared/scan-progress-logic.ts';
 import { validateRegistryDumpJson } from '../shared/schema-validator.ts';
 import { compareVersions, extractVersion } from '../shared/version.ts';
-import { clearArchiveIconCache, getArchiveIconCacheStats, invalidateArchiveIcon } from './archive-icon-cache.js';
-import { evaluatePackageAccess } from './auth-service.js';
-import { verifyInstallerBinary } from './binary-integrity.js';
+import { clearArchiveIconCache, getArchiveIconCacheStats, invalidateArchiveIcon } from './archive-icon-cache.ts';
+import { evaluatePackageAccess } from './auth-service.ts';
+import { verifyInstallerBinary } from './binary-integrity.ts';
 import {
   crossLearnArchiveBindingsAsync,
   loadCatalogWithLiveStatus,
   loadCatalogWithLiveStatusAsync,
   readCatalogItemsAsync,
   saveMetaJson,
-} from './catalog-service.js';
-import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig, saveConfigAsync } from './config.js';
-import { isAdminSessionActive, runStartProcessElevated } from './elevated-helper.js';
-import { loadInstalledSnapshotAsync, saveInstalledSnapshotAsync } from './installed-snapshot.js';
-import { detectInstallerFile } from './installer-detector.js';
+} from './catalog-service.ts';
+import { getConfig, getIconCacheDir, isInsideTargetDir, saveConfig, saveConfigAsync } from './config.ts';
+import { isAdminSessionActive, runStartProcessElevated } from './elevated-helper.ts';
+import { loadInstalledSnapshotAsync, saveInstalledSnapshotAsync } from './installed-snapshot.ts';
+import { detectInstallerFile } from './installer-detector.ts';
 import { broadcastIpcEvent } from './ipc-typed.ts';
-import { createJob } from './jobs.js';
-import { appLog } from './logger.js';
+import { createJob } from './jobs.ts';
+import { appLog } from './logger.ts';
 import {
   getCachedProviderAvailability,
   getEnabledProviders,
   getProvider,
   initDefaultProviders,
   isProviderEnabled,
-} from './providers/registry.js';
+} from './providers/registry.ts';
 import { getWingetCache, wingetProvider } from './providers/winget-provider.js';
-import { scanSingleFolder } from './scanner-bridge.js';
+import { scanSingleFolder } from './scanner-bridge.ts';
 
 function runPowerShell(script, { signal = null, asTempFile = false } = {}) {
   return new Promise((resolve) => {
@@ -559,6 +559,22 @@ async function runProcessAndGetExitCode(filePath, argsStr = '', { signal = null 
  * Kopiert das Setup lokal ins Temp-Verzeichnis, wartet auf den Abschluss,
  * wertet den Windows-ExitCode aus und verifiziert anschließend die installierte Version.
  * Respektiert `installMode` (`interactive` | `silent` | `interactive-required`) und optionale Inno-`.inf`-Dateien.
+ * @param {{
+ *   itemId?: string,
+ *   itemName?: string,
+ *   sourcePath: string,
+ *   targetVersion?: string | null,
+ *   useJob?: boolean,
+ *   onProgress?: ((pct: number | null, detail: string) => void) | null,
+ *   signal?: AbortSignal | null,
+ *   allowSilent?: boolean,
+ *   silent?: boolean | null,
+ *   installMode?: string | null,
+ *   silentArgs?: string | null,
+ *   innoInfFile?: string | null,
+ *   itemPath?: string | null,
+ *   action?: string | null,
+ * }} params
  */
 export async function executeAndVerifyInstaller({
   itemId,
@@ -978,6 +994,9 @@ export async function recordInnoInfFile({
 // ==========================================
 // ERWEITERTER PC-SCANNER, ICON-CACHE & DEINSTALLATION
 // ==========================================
+/**
+ * @param {AbortSignal | null} [signal]
+ */
 export async function readRegistryUninstallEntries(signal = null) {
   const psScript = `
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -1324,8 +1343,10 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
     };
 
     try {
-      const emptyInstalled = { success: false, packages: [] };
-      const emptyUpgrades = { success: true, upgrades: [] };
+      /** @type {import('./providers/registry.ts').ProviderListInstalledResponse} */
+      const emptyInstalled = { success: false, packages: [], error: '' };
+      /** @type {import('./providers/registry.ts').ProviderListUpgradesResponse} */
+      const emptyUpgrades = { success: true, upgrades: [], error: '' };
 
       const registryTask = readRegistryUninstallEntries(signal).then((entries) => {
         completeSource('registry', { ok: true });
@@ -1340,6 +1361,7 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
             })
           : Promise.resolve([]);
 
+      /** @type {Promise<[import('./providers/registry.ts').ProviderListInstalledResponse, import('./providers/registry.ts').ProviderListUpgradesResponse]>} */
       const wingetTask = wingetEnabled
         ? Promise.all([
             wingetProvider.listInstalled({ signal, online: checkOnline }),
@@ -1349,10 +1371,18 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
               ok: checkOnline ? Boolean(upg?.success) : Boolean(inst?.success),
               error: checkOnline ? upg?.error || '' : inst?.error || '',
             });
-            return [inst, upg];
+            /** @type {[import('./providers/registry.ts').ProviderListInstalledResponse, import('./providers/registry.ts').ProviderListUpgradesResponse]} */
+            const pair = [inst, upg];
+            return pair;
           })
-        : Promise.resolve([emptyInstalled, emptyUpgrades]);
+        : Promise.resolve(
+            /** @type {[import('./providers/registry.ts').ProviderListInstalledResponse, import('./providers/registry.ts').ProviderListUpgradesResponse]} */ ([
+              emptyInstalled,
+              emptyUpgrades,
+            ])
+          );
 
+      /** @type {Promise<[import('./providers/registry.ts').ProviderListInstalledResponse, import('./providers/registry.ts').ProviderListUpgradesResponse]>} */
       const msstoreTask = msstoreProv
         ? Promise.all([
             msstoreProv.listInstalled({ signal, online: checkOnline }),
@@ -1362,9 +1392,16 @@ export async function scanInstalledSoftware({ includeSystemComponents = false, s
               ok: checkOnline ? Boolean(upg?.success) : Boolean(inst?.success),
               error: checkOnline ? upg?.error || '' : inst?.error || '',
             });
-            return [inst, upg];
+            /** @type {[import('./providers/registry.ts').ProviderListInstalledResponse, import('./providers/registry.ts').ProviderListUpgradesResponse]} */
+            const pair = [inst, upg];
+            return pair;
           })
-        : Promise.resolve([emptyInstalled, emptyUpgrades]);
+        : Promise.resolve(
+            /** @type {[import('./providers/registry.ts').ProviderListInstalledResponse, import('./providers/registry.ts').ProviderListUpgradesResponse]} */ ([
+              emptyInstalled,
+              emptyUpgrades,
+            ])
+          );
 
       const extraTasks = Promise.all(
         extraProviders.map(async (provider) => {
@@ -2469,6 +2506,21 @@ async function findAppxLogoInInstallLocation(installLocation, cachedLogoCandidat
  * 1.5. AppX-/MS-Store-Manifest-Logos (`AppxManifest.xml` inkl. `.scale-200.png` / `.targetsize-48`)
  * 2. Installationsordner (inkl. Scoop-Apps) & Startmenü-.lnk-Ziele
  * 3. Optionaler Online-Favicon-/GitHub-Avatar-Fallback über bekannte oder per `show()` geladene Homepage-URLs
+ * @param {{
+ *   id: string,
+ *   name?: string,
+ *   displayIcon?: string,
+ *   installLocation?: string,
+ *   executablePath?: string,
+ *   uninstallString?: string,
+ *   packageManager?: string,
+ *   packageId?: string,
+ *   appxPackageFamilyName?: string,
+ *   homepage?: string,
+ *   webVersionUrl?: string,
+ *   links?: unknown[],
+ *   allowOnlineFallback?: boolean,
+ * }} params
  */
 export async function extractCachedAppIcon({
   id,
@@ -2817,6 +2869,18 @@ function clearAndRefreshAffectedItems({ archiveItemId = null, packageId = '' }) 
 /**
  * Deinstalliert ein Programm (bevorzugt über `winget uninstall --id <ID> --exact`, sonst Registry UninstallString),
  * wartet auf Abschluss über den Job-Manager und aktualisiert den PC-Status.
+ * @param {{
+ *   packageId?: string,
+ *   packageManager?: string,
+ *   uninstallString?: string,
+ *   quietUninstallString?: string,
+ *   itemName?: string,
+ *   archiveItemId?: string | null,
+ *   silent?: boolean,
+ *   useJob?: boolean,
+ *   signal?: AbortSignal | null,
+ *   onProgress?: ((pct: number | null, detail: string) => void) | null,
+ * }} params
  */
 export async function uninstallSoftware({
   packageId = '',

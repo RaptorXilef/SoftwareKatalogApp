@@ -21,8 +21,8 @@ import {
   parseWingetUpgradeOutput,
   parseWingetVersionsOutput,
 } from '../../shared/winget-parser.ts';
-import { isAdminSessionActive } from '../elevated-helper.js';
-import { createJob } from '../jobs.js';
+import { isAdminSessionActive } from '../elevated-helper.ts';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runCli, runElevatedPowerShell } from './cli-runner.js';
 
 const DEFAULT_TIMEOUT_MS = 45000;
@@ -194,6 +194,10 @@ export const wingetProvider = {
     return { success: false, error: 'Winget wird über den Microsoft Store (App-Installer) verwaltet.' };
   },
 
+  /**
+   * @param {string} query
+   * @param {{ limit?: number, signal?: AbortSignal | null }} [options]
+   */
   async search(query, { limit = 25, signal = null } = {}) {
     if (!query || query.trim().length < 2) {
       return { success: false, results: [], error: 'Bitte mindestens 2 Zeichen eingeben.' };
@@ -216,6 +220,9 @@ export const wingetProvider = {
     };
   },
 
+  /**
+   * @param {{ signal?: AbortSignal | null, online?: boolean }} [options]
+   */
   async listInstalled({ signal = null, online = true } = {}) {
     const tempFile = path.join(
       app.getPath('temp'),

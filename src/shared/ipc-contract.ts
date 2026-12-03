@@ -55,6 +55,7 @@ export interface CatalogItem {
   subCategories?: string[];
   tags?: string[];
   os?: string[];
+  searchNames?: string[];
   installPaths?: string[];
   autoPaths?: string[];
   lastFiles?: string[];
@@ -297,7 +298,7 @@ export interface AuthStatus {
 
 export interface DevScanResult extends IpcResultBase {
   unavailable?: boolean;
-  project?: DevProjectRecord | (Partial<DevProjectRecord> & Record<string, unknown>);
+  project?: DevProjectRecord | (Partial<DevProjectRecord> & Record<string, unknown>) | null;
   installed?: unknown[];
   updates?: unknown[];
 }
@@ -373,9 +374,9 @@ export interface WingetMatcherCandidate {
 }
 
 export interface WingetMatcherEntry {
-  itemId: string;
+  itemId?: string;
   itemName: string;
-  itemPath: string;
+  itemPath?: string | null;
   folderName?: string;
   stage: string;
   preselected?: boolean;
@@ -391,7 +392,7 @@ export interface DetectInstallerResult extends IpcResultBase {
   type?: string;
   label?: string;
   suggestedArgs?: string;
-  matchedSignature?: string;
+  matchedSignature?: string | null;
   hint?: string;
   adwareWarning?: { flagged?: boolean; reason?: string };
 }
@@ -425,16 +426,18 @@ export interface IgnoredUpdatesResult extends IpcResultBase {
 }
 
 export interface ProviderShowResult extends DynamicResponse {
-  package?: {
-    name?: string;
-    version?: string;
-    installerType?: string;
-    releaseDate?: string;
-    sha256?: string;
-    homepage?: string;
-    publisherUrl?: string;
-    repositoryUrl?: string;
-  } & Record<string, unknown>;
+  package?:
+    | ({
+        name?: string;
+        version?: string;
+        installerType?: string;
+        releaseDate?: string;
+        sha256?: string;
+        homepage?: string;
+        publisherUrl?: string;
+        repositoryUrl?: string;
+      } & Record<string, unknown>)
+    | null;
   fromCache?: boolean;
   isStale?: boolean;
   updatedAt?: number;
@@ -467,7 +470,7 @@ export interface ArchiveCollisionResult extends DynamicResponse {
   valid?: boolean;
   targetDir?: string;
   hasMetadata?: boolean;
-  existingMeta?: Record<string, unknown>;
+  existingMeta?: Record<string, unknown> | null;
 }
 
 export interface WingetMatcherScanResult extends DynamicResponse {
@@ -593,7 +596,17 @@ export interface IpcInvokeMap {
     return: { providers: ProviderInfo[]; planned: Array<{ id?: string; name?: string } & Record<string, unknown>> };
   };
   'providers-set-enabled': { args: [id: string, enabled: boolean]; return: IpcResultBase };
-  'providers-check-availability': { args: [id: string]; return: DynamicResponse };
+  'providers-check-availability': {
+    args: [id: string];
+    return: {
+      available: boolean;
+      version: string | null;
+      binaryPath?: string | null;
+      error: string | null;
+      checkedAt?: number;
+      [key: string]: unknown;
+    };
+  };
   'providers-check-all-availability': { args: []; return: IpcResultBase & { providers?: ProviderInfo[] } };
   'providers-install-manager': { args: [providerId: string]; return: IpcResultBase };
   'providers-uninstall-manager': { args: [providerId: string]; return: IpcResultBase };
@@ -627,7 +640,7 @@ export interface IpcInvokeMap {
   'archive-find-link': { args: [packageManager: string, packageId: string]; return: CatalogItem | null };
   'archive-link-package': {
     args: [payload: DynamicPayload];
-    return: DynamicResponse & { item?: { id?: string } & Record<string, unknown> };
+    return: DynamicResponse & { item?: ({ id?: string } & Record<string, unknown>) | null };
   };
 
   // Power-Werkzeuge (7)

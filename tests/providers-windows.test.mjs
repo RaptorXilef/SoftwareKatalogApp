@@ -86,7 +86,7 @@ const { buildUnifiedPackages, getPackageStatus, getProviderBadgeInfo, matchesPro
 const { buildBundleDraftFromInstalled, evaluateBundleStatus, planBundleExecution, sortBundleItems } = await import(
   '../src/shared/bundles-logic.ts'
 );
-const { getProvider, isProviderEnabled, listProvidersInfo } = await import('../src/main/providers/registry.js');
+const { getProvider, isProviderEnabled, listProvidersInfo } = await import('../src/main/providers/registry.ts');
 
 after(() => {
   electronHook.deregister();

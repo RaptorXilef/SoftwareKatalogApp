@@ -8,7 +8,7 @@ import {
   readJsonWithBackupSync,
   writeJsonAtomicAsync,
   writeJsonAtomicSync,
-} from '../src/main/safe-json-store.js';
+} from '../src/main/safe-json-store.ts';
 
 const tempDirs = [];
 

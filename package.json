@@ -32,7 +32,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.strict.json",
     "typecheck:strict": "tsc -p tsconfig.strict.json",
     "chk:unused": "knip",
-    "uebersicht": "npx repomix --include \"src/**,tests/**\" --style markdown -o projekt-uebersicht.md",
+    "uebersicht": "repomix --include \"src/**,tests/**\" --style markdown -o projekt-uebersicht.md",
     "release": "release-it"
   },
   "keywords": [
@@ -56,6 +56,7 @@
     "husky": "^9.1.7",
     "knip": "^6.48.0",
     "release-it": "^21.1.2",
+    "repomix": "^1.19.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
   },

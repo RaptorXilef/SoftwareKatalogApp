@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { detectInstallerFile } from '../src/main/installer-detector.js';
+import { detectInstallerFile } from '../src/main/installer-detector.ts';
 import {
   DETAIL_SILENT_LOCK_TOOLTIP,
   detectAdwareSignals,

@@ -7,7 +7,7 @@ import {
   parseNvmListAvailableOutput,
   parseNvmListOutput,
 } from '../../shared/nvm-parser.ts';
-import { createJob } from '../jobs.js';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runCli, runElevatedPowerShell } from './cli-runner.js';
 import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';
 

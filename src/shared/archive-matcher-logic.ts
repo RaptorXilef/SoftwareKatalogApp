@@ -33,13 +33,13 @@ export interface WingetSearchResultLike {
 
 type ArchiveMatchCandidateSource = 'winget-export' | 'winget-search';
 
-interface ArchiveMatchCandidate {
+type ArchiveMatchCandidate = {
   packageManager: 'winget';
   packageId: string;
   name: string;
   version: string;
   source: ArchiveMatchCandidateSource;
-}
+};
 
 export interface RankedArchiveMatchCandidate extends ArchiveMatchCandidate {
   source: 'winget-search';
@@ -59,11 +59,11 @@ type ArchiveMatchReasonKey =
   | 'archiveMatcher.reasonNoHitQuery'
   | 'archiveMatcher.reasonNoHit';
 
-interface ArchiveMatchReasonParams {
+type ArchiveMatchReasonParams = {
   query?: string;
-}
+};
 
-export interface ArchiveMatchEntry<TCandidate extends ArchiveMatchCandidate = ArchiveMatchCandidate> {
+export type ArchiveMatchEntry<TCandidate extends ArchiveMatchCandidate = ArchiveMatchCandidate> = {
   itemId: string | undefined;
   itemName: string;
   itemPath: string | null | undefined;
@@ -76,7 +76,7 @@ export interface ArchiveMatchEntry<TCandidate extends ArchiveMatchCandidate = Ar
   matchReasonParams: ArchiveMatchReasonParams;
   selectedPackageId: string;
   candidates: TCandidate[];
-}
+};
 
 export interface ArchiveInstalledMatchResult<TItem extends ArchiveMatcherItemLike = ArchiveMatcherItemLike> {
   matched: ArchiveMatchEntry<ArchiveMatchCandidate>[];

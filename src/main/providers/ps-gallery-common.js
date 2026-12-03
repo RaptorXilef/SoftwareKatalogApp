@@ -13,7 +13,7 @@ import {
   parsePsInstalledModulesJson,
 } from '../../shared/psgallery-parser.ts';
 import { compareVersions } from '../../shared/version.ts';
-import { createJob } from '../jobs.js';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createWingetBootstrapRunner } from './manager-bootstrap.js';
 import { getWingetCache } from './winget-provider.js';

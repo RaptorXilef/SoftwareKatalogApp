@@ -8,7 +8,7 @@ import {
   isProcessElevated,
   runCommandElevated,
   runPowerShellElevated,
-} from '../elevated-helper.js';
+} from '../elevated-helper.ts';
 
 const DEFAULT_CLI_TIMEOUT_MS = 45000;
 

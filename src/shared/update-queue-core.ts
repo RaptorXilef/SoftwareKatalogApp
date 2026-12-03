@@ -17,7 +17,7 @@ interface QueueProviderResolution {
 
 type QueueProviderBinding = Record<string, unknown>;
 
-interface UpdateQueueItemInput {
+export interface UpdateQueueItemInput {
   itemId?: string | null;
   id?: string | null;
   name?: string | null;
@@ -97,12 +97,12 @@ interface UpdateQueueDrainedSummary {
   state: UpdateQueueState;
 }
 
-interface UpdateQueueExecutorContext {
+export interface UpdateQueueExecutorContext {
   signal: AbortSignal;
   onProgress: (pct: number | null, detailText?: string) => void;
 }
 
-interface UpdateQueueExecutionResult {
+export interface UpdateQueueExecutionResult {
   success?: boolean;
   canceled?: boolean;
   error?: string;
@@ -122,13 +122,13 @@ export interface UpdateQueueManagerOptions {
   generateId?: () => string;
 }
 
-interface EnqueueUpdatesOptions {
+export interface EnqueueUpdatesOptions {
   silent?: boolean;
   forceInteractive?: boolean;
   uninstallBeforeUpdate?: boolean;
 }
 
-interface EnqueueUpdatesResult {
+export interface EnqueueUpdatesResult {
   success: true;
   added: number;
   skippedDuplicates: number;

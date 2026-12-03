@@ -43,7 +43,7 @@ function extractMatches(source: string, pattern: RegExp): string[] {
 
 describe('IPC-Vertrag Konsistenz (Main <-> Preload <-> ipc-contract.ts)', () => {
   it('hat 100 % Paritaet aller Invoke-Channels zwischen Main, Preload und IpcInvokeMap', () => {
-    const mainSource = fs.readFileSync(path.join(ROOT_DIR, 'src/main/index.js'), 'utf-8');
+    const mainSource = fs.readFileSync(path.join(ROOT_DIR, 'src/main/index.ts'), 'utf-8');
     const preloadSource = fs.readFileSync(path.join(ROOT_DIR, 'src/preload/index.ts'), 'utf-8');
 
     const mainChannels = extractMatches(mainSource, /\bhandleIpc\(\s*'([^']+)'/g);
@@ -54,7 +54,7 @@ describe('IPC-Vertrag Konsistenz (Main <-> Preload <-> ipc-contract.ts)', () => 
     const contractSet = new Set<string>(ALL_IPC_INVOKE_CHANNELS);
 
     // Keine Duplikate innerhalb derselben Registrierungsquelle
-    assert.equal(mainChannels.length, mainSet.size, 'Doppelte handleIpc()-Registrierung in src/main/index.js');
+    assert.equal(mainChannels.length, mainSet.size, 'Doppelte handleIpc()-Registrierung in src/main/index.ts');
     assert.equal(preloadChannels.length, preloadSet.size, 'Doppelte invoke()-Bindung in src/preload/index.ts');
 
     const missingInMain = [...preloadSet].filter((ch) => !mainSet.has(ch));
@@ -86,7 +86,7 @@ describe('IPC-Vertrag Konsistenz (Main <-> Preload <-> ipc-contract.ts)', () => 
   });
 
   it('hat 100 % Paritaet aller Fire-and-Forget Send-Channels zwischen Main, Preload und IpcSendMap', () => {
-    const mainSource = fs.readFileSync(path.join(ROOT_DIR, 'src/main/index.js'), 'utf-8');
+    const mainSource = fs.readFileSync(path.join(ROOT_DIR, 'src/main/index.ts'), 'utf-8');
     const preloadSource = fs.readFileSync(path.join(ROOT_DIR, 'src/preload/index.ts'), 'utf-8');
 
     const mainSend = new Set(extractMatches(mainSource, /\bonIpc\(\s*'([^']+)'/g));

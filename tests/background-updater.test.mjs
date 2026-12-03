@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { createAutostartService } from '../src/main/autostart-core.js';
-import { createBackgroundUpdater } from '../src/main/background-updater-core.js';
+import { createAutostartService } from '../src/main/autostart-core.ts';
+import { createBackgroundUpdater } from '../src/main/background-updater-core.ts';
 import {
   AUTOSTART_TASK_NAME,
   buildTrayMenuDescriptors,

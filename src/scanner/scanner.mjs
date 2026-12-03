@@ -2,7 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readJsonWithBackupAsync, writeJsonAtomicAsync } from '../main/safe-json-store.js';
+import { readJsonWithBackupAsync, writeJsonAtomicAsync } from '../main/safe-json-store.ts';
 import {
   buildSoftwareMergeKeys,
   getArchiveRootLabel,
@@ -212,6 +212,7 @@ async function parseSoftwareMetadata(softwareDir, metaDir, config, rootInfo, exi
           fallback: {},
           validator: (parsed) => validateMetaJson(parsed, path.basename(softwareDir)),
         });
+        /** @type {Record<string, any>} */
         const data = metaRes.data || {};
 
         if (data.name) customName = data.name;

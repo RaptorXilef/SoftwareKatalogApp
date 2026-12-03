@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { isValidNpmPackageName, parsePnpmListJson } from '../../shared/npm-parser.ts';
-import { createJob } from '../jobs.js';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createConfigSourceManager, getPrimaryCustomRegistryUrl } from './config-sources-helper.js';
 import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';

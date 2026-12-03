@@ -7,7 +7,7 @@ import {
   parsePackagistShowJson,
 } from '../../shared/composer-parser.ts';
 import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
-import { createJob } from '../jobs.js';
+import { createJob } from '../jobs.ts';
 import { findBinaryPath, runCli } from './cli-runner.js';
 import { createCliAvailabilityChecker, createWingetBootstrapRunner } from './manager-bootstrap.js';
 import { fetchRegistryJson } from './npm-registry-client.js';
