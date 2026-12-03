@@ -1,5 +1,38 @@
 const ARCH_OR_NOISE_RE =
-  /(?:^|[\s._(\-[/])(?:x64|x86|amd64|arm64|win64|win32|win10|win11|ia32|64-?bit|32-?bit|sha256|sha512|md5|utf-?8|mp3|mp4|7z)(?=$|[\s._)\-[/])/gi;
+  /(?:^|[\s._(\-[/])(?:x64|x86|amd64|arm64|aarch64|win64|win32|win10|win11|ia32|i386|i586|i686|64-?bit|32-?bit|sha256|sha512|sha1|md5|utf-?8|utf-?16|mp3|mp4|h264|h265|x264|x265|7z)(?=$|[\s._)\-[/])/gi;
+
+const KNOWN_FILE_EXT_RE = /\.(?:tar\.gz|tar\.xz|tar\.bz2|exe|msi|msix|msixbundle|appx|zip|7z|rar|gz|xz|cab|iso)$/i;
+
+const PRERELEASE_RANKS: Readonly<Record<string, number>> = Object.freeze({
+  dev: 1,
+  nightly: 1,
+  canary: 1,
+  snapshot: 1,
+  alpha: 2,
+  beta: 3,
+  pre: 4,
+  preview: 4,
+  rc: 5,
+});
+
+const PLAIN_DOTTED_VERSION_RE = /^\d+(?:\.\d+)+$/;
+const PLAIN_NUMERIC_VERSION_RE = /^\d+(?:\.\d+)*$/;
+const PRERELEASE_SUFFIX_RE = /[-._]?(alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?(\d+))?$/i;
+const REVISION_LETTER_RE = /^(.+?\d)([a-z])$/i;
+const DASH_BUILD_RE = /^(\d+)-(\d+)$/;
+const LEADING_DIGITS_RE = /^(\d+)/;
+
+const DOTTED_VERSION_RE =
+  /(\d+(?:\.\d+)+(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?(?=$|[\s._)\-[/]))/i;
+
+const EXACT_SINGLE_VERSION_RE =
+  /^v?(\d+(?:-\d+)?(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?)$/i;
+
+const MARKED_SINGLE_VERSION_RE =
+  /(?:^|[\s._(\-[/])(?:v(?:er(?:sion)?)?|release|rev|build)[\s._:-]*(\d+(?:-\d+)?(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?)(?=$|[\s._)\-[/])/i;
+
+const DELIMITED_SINGLE_VERSION_RE =
+  /(?:[\s._(\-[/])(\d+(?:-\d+)?(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?)(?=$|[\s._)\-[/])/i;
 
 export type VersionComparison = -1 | 0 | 1;
 
@@ -11,53 +44,112 @@ export interface ArchiveFilenameOptions {
   keepIfVersionPresent?: boolean;
 }
 
+interface ParsedPrerelease {
+  rank: number;
+  num: number;
+}
+
+interface ParsedVersion {
+  numeric: number[];
+  revisionRank: number;
+  prerelease: ParsedPrerelease | null;
+}
+
 /**
- * Extrahiert die erste gueltige Versionsnummer mit 1, 2, 3 oder 4+ Stellen
- * (z. B. 1, 1.3, 1.3.5, 1.3.4.21) aus einem String.
+ * Extrahiert die erste gueltige Versionsnummer aus einem String oder Dateinamen:
+ * - klassische Punkt-Versionen (1.3, 1.3.5, 1.3.4.21, 1.34a, 24.08b, 1.0-rc1)
+ * - Ganzzahl-Versionen / Build-IDs (1805, 1805b, 2412, 2412-123, 1805-beta)
+ * Ignoriert Architektur- und Plattform-Tokens (x64, x86, arm64, win32, 64bit, i386, ...).
  */
 export function extractVersion(text: unknown): string | null {
   if (!text || typeof text !== 'string') return null;
-  const cleaned = text.replace(/,\s*/g, '.').trim();
-  if (!cleaned) return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (PLAIN_DOTTED_VERSION_RE.test(trimmed)) return trimmed;
 
-  // 1. Mehrteilige Versionsnummern (2, 3, 4+ Stellen: 1.3, 1.3.5, 1.3.4.21)
-  const multiMatch = cleaned.match(/(\d+(?:\.\d+)+)/);
+  const cleaned = trimmed.includes(',') ? trimmed.replace(/,\s*/g, '.') : trimmed;
+  if (PLAIN_DOTTED_VERSION_RE.test(cleaned)) return cleaned;
+
+  const withoutExt = cleaned.replace(KNOWN_FILE_EXT_RE, '').trim();
+  if (!withoutExt) return null;
+
+  const strippedNoise = withoutExt.replace(ARCH_OR_NOISE_RE, ' ');
+  const trimmedNoise = strippedNoise.trim();
+  if (!trimmedNoise) return null;
+
+  // 1. Mehrteilige Versionsnummern (2, 3, 4+ Stellen inkl. Revisionsbuchstabe oder Pre-Release)
+  const multiMatch = strippedNoise.match(DOTTED_VERSION_RE);
   if (multiMatch?.[1]) return multiMatch[1];
 
-  // 2. Reiner einstelliger Versions-String (z. B. "1", "v2")
-  const exactSingle = cleaned.match(/^v?(\d+)$/i);
+  // 2. Reiner Versions-String (z. B. "1", "v2", "1805", "1805b", "2412-123", "1805-beta")
+  const exactSingle = trimmedNoise.match(EXACT_SINGLE_VERSION_RE);
   if (exactSingle?.[1]) return exactSingle[1];
 
-  // 3. Einstellige Version mit explizitem Marker (z. B. "App_v1.exe", "Version 2", "Release 3 (64-bit)")
-  const strippedNoise = cleaned.replace(ARCH_OR_NOISE_RE, ' ');
-  const markedSingle = strippedNoise.match(
-    /(?:^|[\s._(\-[/])(?:v(?:er(?:sion)?)?|release|rev)[\s._:-]*(\d+)(?=$|[\s._)\-[/])/i
-  );
+  // 3. Version mit explizitem Marker (z. B. "App_v1.exe", "Version 2", "Build 2412-123")
+  const markedSingle = strippedNoise.match(MARKED_SINGLE_VERSION_RE);
   if (markedSingle?.[1]) return markedSingle[1];
 
-  // 4. Freistehende Zahl nach Trennzeichen (z. B. "App_2.exe", "Tool - 3 (x64)")
-  const withoutExt = strippedNoise.replace(/\.(?:tar\.gz|tar\.xz|exe|msi|msix|zip|7z|rar|gz)$/i, '');
-  const delimitedSingle = withoutExt.match(/(?:[\s._(\-[/])(\d+)(?=$|[\s._)\-[/])/);
+  // 4. Freistehende Ganzzahl-/Build-/Revision-Version nach Trennzeichen (z. B. "EOS_R6_1805b.7z", "HP_BIOS_1805.rar")
+  const delimitedSingle = strippedNoise.match(DELIMITED_SINGLE_VERSION_RE);
   if (delimitedSingle?.[1]) return delimitedSingle[1];
 
   return null;
 }
 
-function parseVersionParts(version: string | number): number[] {
-  return String(version)
-    .trim()
-    .replace(/^v(?=\d)/i, '')
-    .replace(/,\s*/g, '.')
-    .split('.')
-    .map((seg) => {
-      const m = seg.trim().match(/^(\d+)/);
-      return m?.[1] ? Number(m[1]) : 0;
-    });
+function parseVersion(version: string | number): ParsedVersion {
+  const raw = typeof version === 'string' ? version.trim() : String(version).trim();
+  if (PLAIN_NUMERIC_VERSION_RE.test(raw)) {
+    const parts = raw.split('.');
+    const numeric: number[] = new Array(parts.length);
+    for (let i = 0; i < parts.length; i++) {
+      numeric[i] = Number(parts[i]);
+    }
+    return { numeric, revisionRank: 0, prerelease: null };
+  }
+
+  let working = raw.replace(/^v(?=\d)/i, '').replace(/,\s*/g, '.');
+  let prerelease: ParsedPrerelease | null = null;
+  let revisionRank = 0;
+
+  // Ausgeschriebene Pre-Release-Marker (z. B. -beta, -alpha, -rc1, -beta.2) zaehlen niedriger als Final
+  const preMatch = working.match(PRERELEASE_SUFFIX_RE);
+  if (preMatch?.[1]) {
+    const tag = preMatch[1].toLowerCase();
+    const num = preMatch[2] ? Number(preMatch[2]) : 0;
+    prerelease = {
+      rank: PRERELEASE_RANKS[tag] ?? 1,
+      num: Number.isFinite(num) ? num : 0,
+    };
+    working = working.slice(0, working.length - preMatch[0].length);
+  }
+
+  // Direkt angehaengter einzelner Revisions-Buchstabe (z. B. 1805a, 1805b, 2.0a) zaehlt als hoehere Nachfolge-Revision
+  const revMatch = working.match(REVISION_LETTER_RE);
+  if (revMatch?.[1] && revMatch?.[2]) {
+    revisionRank = revMatch[2].toLowerCase().charCodeAt(0) - 96;
+    working = revMatch[1];
+  }
+
+  const numeric: number[] = [];
+  for (const rawSeg of working.split('.')) {
+    const seg = rawSeg.trim();
+    if (!seg) continue;
+    const dashBuild = seg.match(DASH_BUILD_RE);
+    if (dashBuild?.[1] && dashBuild?.[2]) {
+      numeric.push(Number(dashBuild[1]), Number(dashBuild[2]));
+      continue;
+    }
+    const numMatch = seg.match(LEADING_DIGITS_RE);
+    numeric.push(numMatch?.[1] ? Number(numMatch[1]) : 0);
+  }
+
+  return { numeric, revisionRank, prerelease };
 }
 
 /**
  * Vergleicht zwei Versionsnummern bis zur konfigurierten Stellentiefe.
  * Rueckgabe: 1 (v1 > v2), -1 (v1 < v2), 0 (gleich).
+ * Reihenfolge bei gleichem numerischem Kern: Pre-Release (-alpha < -beta < -rc1) < Final < Revisions-Buchstabe (a < b < c).
  */
 export function compareVersions(
   v1: string | number | null | undefined,
@@ -65,16 +157,33 @@ export function compareVersions(
   maxDepth = 3
 ): VersionComparison {
   if (!v1 || !v2) return 0;
-  const p1 = parseVersionParts(v1);
-  const p2 = parseVersionParts(v2);
-  const depth = maxDepth > 0 ? maxDepth : Math.max(p1.length, p2.length);
+  const p1 = parseVersion(v1);
+  const p2 = parseVersion(v2);
+  const depth = maxDepth > 0 ? maxDepth : Math.max(p1.numeric.length, p2.numeric.length);
 
   for (let i = 0; i < depth; i++) {
-    const n1 = p1[i] || 0;
-    const n2 = p2[i] || 0;
+    const n1 = p1.numeric[i] || 0;
+    const n2 = p2.numeric[i] || 0;
     if (n1 > n2) return 1;
     if (n1 < n2) return -1;
   }
+
+  const withinDepth1 = maxDepth <= 0 || p1.numeric.length <= maxDepth;
+  const withinDepth2 = maxDepth <= 0 || p2.numeric.length <= maxDepth;
+
+  const r1 = withinDepth1 ? p1.revisionRank : 0;
+  const r2 = withinDepth2 ? p2.revisionRank : 0;
+  if (r1 !== r2) return r1 > r2 ? 1 : -1;
+
+  const pre1 = withinDepth1 ? p1.prerelease : null;
+  const pre2 = withinDepth2 ? p2.prerelease : null;
+  if (pre1 === null && pre2 !== null) return 1;
+  if (pre1 !== null && pre2 === null) return -1;
+  if (pre1 !== null && pre2 !== null) {
+    if (pre1.rank !== pre2.rank) return pre1.rank > pre2.rank ? 1 : -1;
+    if (pre1.num !== pre2.num) return pre1.num > pre2.num ? 1 : -1;
+  }
+
   return 0;
 }
 

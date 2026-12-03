@@ -53,7 +53,9 @@ function isAbortError(err: unknown): boolean {
 
 async function collectLiveArchiveProgramEntries(): Promise<ScannedArchiveProgramEntry[]> {
   const cfg = getConfig();
-  const autoExtensions = Array.isArray(cfg.autoExtensions) ? cfg.autoExtensions : ['.exe', '.msi', '.zip'];
+  const autoExtensions = Array.isArray(cfg.autoExtensions)
+    ? cfg.autoExtensions
+    : ['.exe', '.msi', '.zip', '.7z', '.rar'];
   const catalog = loadCatalogWithLiveStatus();
   const entries: ScannedArchiveProgramEntry[] = [];
 

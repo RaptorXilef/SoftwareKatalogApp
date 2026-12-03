@@ -6,7 +6,7 @@ import {
   normalizeBackgroundSettings,
 } from './background-update-logic.ts';
 import { normalizeConfiguredLanguage } from './i18n.ts';
-import { normalizeArchivePaths } from './multi-archive-logic.ts';
+import { DEFAULT_AUTO_EXTENSIONS, normalizeArchivePaths } from './multi-archive-logic.ts';
 import {
   type MultiProviderStrategy,
   normalizeEnabledProviders,
@@ -212,7 +212,6 @@ export const SETTINGS_TABS: readonly SettingsTabDescriptor[] = Object.freeze([
 const VALID_SETTINGS_TAB_IDS: ReadonlySet<string> = new Set(SETTINGS_TABS.map((t) => t.id));
 const VALID_ARCHIVE_SAVE_MODES: ReadonlySet<string> = new Set<ArchiveSaveMode>(['ask', 'auto-id', 'none']);
 const VALID_UPDATE_INTERVALS: ReadonlySet<number> = new Set([0, 24, 168, 720, -1]);
-const DEFAULT_AUTO_EXTENSIONS: readonly string[] = ['.exe', '.msi', '.zip'];
 const DEFAULT_FILENAME_PATTERN = '{Name}_v{Version}{Arch}{Ext}';
 
 function isRecord(value: unknown): value is Record<string, unknown> {

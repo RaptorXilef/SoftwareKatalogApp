@@ -25,6 +25,12 @@ import {
 import { validateRegistryDumpJson } from '../shared/schema-validator.ts';
 import { compareVersions, extractVersion } from '../shared/version.ts';
 import {
+  buildVerifiedVersionKeys,
+  isShortRegistryVersion,
+  resolveEffectiveInstalledVersion,
+  type VerifiedUpdateVersionMap,
+} from '../shared/version-refinement-logic.ts';
+import {
   crossLearnArchiveBindingsAsync,
   loadCatalogWithLiveStatusAsync,
   readCatalogItemsAsync,
@@ -34,6 +40,11 @@ import { getConfig, saveConfigAsync } from './config.ts';
 import { loadInstalledSnapshotAsync, saveInstalledSnapshotAsync } from './installed-snapshot.ts';
 import { broadcastIpcEvent } from './ipc-typed.ts';
 import { createJob, type JobHandle } from './jobs.ts';
+import {
+  clearPeVersionCache,
+  refineRegistryEntriesWithPeVersions,
+  refineShortVersionFromExe,
+} from './pe-version-refiner.ts';
 import {
   getCachedProviderAvailability,
   getEnabledProviders,
@@ -56,7 +67,9 @@ import {
 } from './windows-icon-extractor.ts';
 import { runPowerShell } from './windows-process-runner.ts';
 
-type RegistryEntry = ReturnType<typeof validateRegistryDumpJson>['entries'][number];
+type RegistryEntry = ReturnType<typeof validateRegistryDumpJson>['entries'][number] & {
+  registryDisplayVersion?: string;
+};
 
 export interface ScanLocalVersionsResult {
   success: boolean;
@@ -108,7 +121,7 @@ export async function scanLocalVersions({
   itemIds?: string[] | null;
   silent?: boolean;
 } = {}): Promise<ScanLocalVersionsResult> {
-  const { installedVersions } = getConfig();
+  const { installedVersions, verifiedUpdateVersions } = getConfig();
   const data = await readCatalogItemsAsync();
   if (data.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
 
@@ -213,19 +226,63 @@ export async function scanLocalVersions({
     const { stdout } = await runPowerShell(psScript, { signal: job?.signal, asTempFile: true });
     if (job?.signal.aborted) return { success: false, canceled: true };
 
+    const targetById = new Map(targets.map((t) => [t.id, t]));
+    const catalogById = new Map(data.filter((item) => item.id).map((item) => [String(item.id), item]));
+    const staleVerifiedKeys = new Set<string>();
     let updatedCount = 0;
+
     for (const line of stdout.split(/\r?\n/)) {
-      const [id, rawVer] = line.split('|');
-      if (id && rawVer) {
-        const ver = extractVersion(rawVer);
-        if (ver) {
-          updatedVersions[id.trim()] = ver;
-          updatedCount++;
+      const [rawId, rawVer] = line.split('|');
+      const id = rawId ? rawId.trim() : '';
+      if (!id || !rawVer) continue;
+      let ver = extractVersion(rawVer);
+      if (!ver) continue;
+
+      const target = targetById.get(id);
+      if (target?.path && isShortRegistryVersion(ver)) {
+        const refined = await refineShortVersionFromExe(ver, target.path);
+        if (refined) {
+          ver = refined;
         }
+      }
+
+      const catItem = catalogById.get(id);
+      const keys = buildVerifiedVersionKeys({
+        id,
+        archiveItemId: id,
+        packageManager: catItem?.packageManager,
+        packageId: catItem?.packageId,
+        wingetId: catItem?.wingetId,
+      });
+      const resolved = resolveEffectiveInstalledVersion({
+        reportedVersion: ver,
+        keys,
+        verifiedMap: verifiedUpdateVersions,
+      });
+      for (const staleKey of resolved.staleKeys) {
+        staleVerifiedKeys.add(staleKey);
+      }
+
+      updatedVersions[id] = resolved.version || ver;
+      updatedCount++;
+    }
+
+    const configPatch: Record<string, unknown> = { installedVersions: updatedVersions };
+    if (staleVerifiedKeys.size > 0 && verifiedUpdateVersions) {
+      const nextVerified: VerifiedUpdateVersionMap = { ...verifiedUpdateVersions };
+      let pruned = false;
+      for (const k of staleVerifiedKeys) {
+        if (Object.hasOwn(nextVerified, k)) {
+          delete nextVerified[k];
+          pruned = true;
+        }
+      }
+      if (pruned) {
+        configPatch.verifiedUpdateVersions = nextVerified;
       }
     }
 
-    await saveConfigAsync({ installedVersions: updatedVersions });
+    await saveConfigAsync(configPatch);
     job?.finish('done', `${updatedCount} installierte Versionen aktualisiert.`);
     return { success: true, count: updatedCount, versions: updatedVersions };
   } catch (e: unknown) {
@@ -474,7 +531,7 @@ export async function readRegistryUninstallEntries(signal: AbortSignal | null = 
     if (validated.warnings.length > 0) {
       console.warn('Registry-Dump Validierungshinweise:', validated.warnings.slice(0, 5).join('; '));
     }
-    return validated.entries;
+    return await refineRegistryEntriesWithPeVersions(validated.entries, { signal });
   } catch (e: unknown) {
     console.warn('Registry-JSON konnte nicht geparst werden:', getErrorMessage(e, 'Parse-Fehler'));
     return [];
@@ -498,6 +555,75 @@ async function syncArchiveInstalledVersionsAsync(programs: readonly InstalledApp
 
   if (changed) {
     await saveConfigAsync({ installedVersions: nextVersions });
+  }
+}
+
+function applyVerifiedPrefixVersionsToPrograms(
+  programs: MergedProgramWithIcon[],
+  verifiedMap: VerifiedUpdateVersionMap | null | undefined,
+  versionCompareDepth = 3
+): { programs: MergedProgramWithIcon[]; staleKeys: string[] } {
+  if (!Array.isArray(programs) || programs.length === 0 || !verifiedMap || Object.keys(verifiedMap).length === 0) {
+    return { programs, staleKeys: [] };
+  }
+
+  const staleKeys = new Set<string>();
+  const nextPrograms = programs.map((prog) => {
+    const reported = String(prog.installedVersion || '').trim();
+    if (!reported || isUnknownVersionString(reported)) return prog;
+
+    const keys = buildVerifiedVersionKeys({
+      id: prog.id,
+      archiveItemId: prog.archiveItemId,
+      packageManager: prog.packageManager,
+      packageId: prog.packageId,
+    });
+    const resolved = resolveEffectiveInstalledVersion({
+      reportedVersion: reported,
+      keys,
+      verifiedMap,
+    });
+    for (const stale of resolved.staleKeys) {
+      staleKeys.add(stale);
+    }
+
+    if (!resolved.fromVerifiedFallback || !resolved.version || resolved.version === reported) {
+      return prog;
+    }
+
+    const avail = String(prog.availableVersion || '').trim();
+    const parsedAvail = avail && !isUnknownVersionString(avail) ? extractVersion(avail) || avail : '';
+    const stillHasUpdate = parsedAvail
+      ? compareVersions(parsedAvail, resolved.version, versionCompareDepth) > 0
+      : false;
+
+    return {
+      ...prog,
+      registryDisplayVersion: prog.registryDisplayVersion || reported,
+      installedVersion: resolved.version,
+      installedVersionIsLowerBound: false,
+      availableVersion: stillHasUpdate ? avail : '',
+      hasUpdate: stillHasUpdate,
+    };
+  });
+
+  return { programs: nextPrograms, staleKeys: [...staleKeys] };
+}
+
+async function pruneStaleVerifiedUpdateKeysAsync(staleKeys: readonly string[]): Promise<void> {
+  if (!Array.isArray(staleKeys) || staleKeys.length === 0) return;
+  const cfg = getConfig();
+  const current = cfg.verifiedUpdateVersions || {};
+  const next: VerifiedUpdateVersionMap = { ...current };
+  let changed = false;
+  for (const key of staleKeys) {
+    if (Object.hasOwn(next, key)) {
+      delete next[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    await saveConfigAsync({ verifiedUpdateVersions: next });
   }
 }
 
@@ -618,6 +744,7 @@ export async function scanInstalledSoftware({
   let runPromise: Promise<InstalledScanResult> | null = null;
   runPromise = (async (): Promise<InstalledScanResult> => {
     releaseIdleMemoryCaches();
+    clearPeVersionCache();
     let job: JobHandle | null = null;
     if (!silent) {
       job = createJob({
@@ -887,6 +1014,7 @@ export async function scanInstalledSoftware({
       for (const up of providerUpgrades) collectCachedMeta(up.packageManager, up.packageId || up.id);
 
       const cfgForMerge = getConfig();
+      const mergeDepth = cfgForMerge.versionCompareDepth ?? 3;
       let programs: MergedProgramWithIcon[] = mergeInstalledSoftware({
         wingetExports,
         wingetUpgrades,
@@ -902,8 +1030,18 @@ export async function scanInstalledSoftware({
         multiProviderStrategy: cfgForMerge.multiProviderStrategy,
         strictOriginLock: cfgForMerge.strictOriginLock,
         enabledProviders: cfgForMerge.enabledProviders,
-        versionCompareDepth: cfgForMerge.versionCompareDepth ?? 3,
+        versionCompareDepth: mergeDepth,
       });
+
+      const verifiedResult = applyVerifiedPrefixVersionsToPrograms(
+        programs,
+        cfgForMerge.verifiedUpdateVersions,
+        mergeDepth
+      );
+      programs = verifiedResult.programs;
+      if (verifiedResult.staleKeys.length > 0) {
+        await pruneStaleVerifiedUpdateKeysAsync(verifiedResult.staleKeys);
+      }
 
       // Bei rein lokalem PC-Scan (online: false): keine Remote-msstore.show()-Aufrufe;
       // bereits bekannte Online-Versionen aus lokalem Snapshot nur uebernehmen, falls lokal noch aelter.
@@ -1176,14 +1314,27 @@ export async function checkOnlineProviderUpgrades({
       const directHit = pm && pidLower ? upgradeByKey.get(`${pm}:${pidLower}`) : null;
       const mergedBindings = mergeProviderBindings(nextBindings, []);
 
+      const instVer = String(prog.installedVersion || '').trim();
+      const parsedInst = instVer && !isUnknownVersionString(instVer) ? extractVersion(instVer) || instVer : '';
+      const parsedDirectAvail = directHit?.availableVersion
+        ? extractVersion(directHit.availableVersion) || directHit.availableVersion
+        : '';
+      const directHitIsNewer = Boolean(
+        directHit &&
+          (!parsedInst ||
+            compareVersions(parsedDirectAvail, parsedInst, depth) > 0 ||
+            (compareVersions(parsedDirectAvail, parsedInst, depth) === 0 && Boolean(prog.installedVersionIsLowerBound)))
+      );
+
       return {
         ...prog,
-        availableVersion: directHit
-          ? directHit.availableVersion
-          : checkedProviderSet.has(pm)
-            ? ''
-            : prog.availableVersion || '',
-        hasUpdate: Boolean(directHit),
+        availableVersion:
+          directHitIsNewer && directHit
+            ? directHit.availableVersion
+            : checkedProviderSet.has(pm)
+              ? ''
+              : prog.availableVersion || '',
+        hasUpdate: directHitIsNewer,
         providerBindings: mergedBindings,
       };
     });

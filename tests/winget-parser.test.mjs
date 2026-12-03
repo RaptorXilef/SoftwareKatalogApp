@@ -140,7 +140,7 @@ describe('parseWingetShowOutput', () => {
     ].join('\n');
 
     const parsedBeta = parseWingetShowOutput(betaEn);
-    assert.equal(parsedBeta.version, '1.5.0');
+    assert.equal(parsedBeta.version, '1.5.0-beta.2');
     assert.equal(parsedBeta.description, 'Line one of description.\nLine two of description.');
     assert.equal(parsedBeta.releaseNotes, '- Added beta feature\n- Fixed crash on startup');
 

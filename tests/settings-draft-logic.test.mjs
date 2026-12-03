@@ -33,7 +33,7 @@ describe('settings-draft-logic: Tabs & Eingabe-Normalisierung', () => {
     assert.deepEqual(parseAutoExtensionsInput('exe, .msi, ZIP, .exe'), ['.exe', '.msi', '.ZIP']);
     assert.deepEqual(parseAutoExtensionsInput('exe, .msi, zip, .exe'), ['.exe', '.msi', '.zip']);
     assert.deepEqual(parseAutoExtensionsInput(['7z', '.msi', '.7z']), ['.7z', '.msi']);
-    assert.deepEqual(parseAutoExtensionsInput('   '), ['.exe', '.msi', '.zip']);
+    assert.deepEqual(parseAutoExtensionsInput('   '), ['.exe', '.msi', '.zip', '.7z', '.rar']);
   });
 });
 

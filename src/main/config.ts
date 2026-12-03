@@ -10,6 +10,7 @@ import {
 } from '../shared/background-update-logic.ts';
 import { normalizeConfiguredLanguage } from '../shared/i18n.ts';
 import {
+  DEFAULT_AUTO_EXTENSIONS,
   getArchiveRootLabel,
   isNormalizedPathInsideDir,
   normalizeArchivePaths,
@@ -40,6 +41,7 @@ import {
   normalizeDefaultSortModes,
   normalizeStartTab,
 } from '../shared/unified-packages.ts';
+import { sanitizeVerifiedUpdateVersions, type VerifiedUpdateVersionMap } from '../shared/version-refinement-logic.ts';
 import { readJsonWithBackupSync, writeJsonAtomicAsync, writeJsonAtomicSync } from './safe-json-store.ts';
 
 export type InstallKind = ReturnType<typeof detectInstallKind>['installKind'];
@@ -117,6 +119,7 @@ export interface ResolvedAppConfig extends BackgroundSettings {
   lastUpdateCheck: number;
   favorites: string[];
   installedVersions: Record<string, string>;
+  verifiedUpdateVersions: VerifiedUpdateVersionMap;
   notifiedUpdateVersions: Record<string, string>;
   scanOnStartup: boolean;
   lastKnownAppUpdate: LastKnownAppUpdate | null;
@@ -141,6 +144,7 @@ const STATE_KEYS = new Set<string>([
   'lastUpdateCheck',
   'favorites',
   'installedVersions',
+  'verifiedUpdateVersions',
   'notifiedUpdateVersions',
   'scanOnStartup',
   'lastKnownAppUpdate',
@@ -158,7 +162,7 @@ const DEFAULT_CONFIG = {
   nestedDepth: 1,
   visibleHiddenCats: [] as string[],
   updateInterval: 24,
-  autoExtensions: ['.exe', '.msi', '.zip'],
+  autoExtensions: [...DEFAULT_AUTO_EXTENSIONS],
   newBadgeDays: 14,
   versionCompareDepth: 3,
   showDevTab: true,
@@ -189,6 +193,7 @@ const DEFAULT_STATE = {
   lastUpdateCheck: 0,
   favorites: [] as string[],
   installedVersions: {} as Record<string, string>,
+  verifiedUpdateVersions: {} as VerifiedUpdateVersionMap,
   notifiedUpdateVersions: {} as Record<string, string>,
   scanOnStartup: true,
   lastKnownAppUpdate: null as LastKnownAppUpdate | null,
@@ -712,6 +717,7 @@ export function getConfig(): ResolvedAppConfig {
   const scanOnStartup = state.scanOnStartup !== false;
   const notifiedUpdateVersions = asStringRecord(state.notifiedUpdateVersions);
   const installedVersions = asStringRecord(state.installedVersions);
+  const verifiedUpdateVersions = sanitizeVerifiedUpdateVersions(state.verifiedUpdateVersions);
   const favorites = Array.isArray(state.favorites)
     ? state.favorites.filter((f): f is string => typeof f === 'string')
     : [];
@@ -740,6 +746,7 @@ export function getConfig(): ResolvedAppConfig {
     scanOnStartup,
     notifiedUpdateVersions,
     installedVersions,
+    verifiedUpdateVersions,
     favorites,
     lastUpdateCheck,
     lastKnownAppUpdate,

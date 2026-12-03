@@ -107,6 +107,18 @@ interface AdwareTextPattern {
 }
 
 const INSTALL_MODES: readonly InstallMode[] = Object.freeze(['interactive', 'silent', 'interactive-required'] as const);
+const ARCHIVE_PACKAGE_EXTENSIONS: readonly string[] = Object.freeze(['.zip', '.7z', '.rar', '.tar.gz', '.tar.xz']);
+
+/**
+ * Prueft, ob ein Dateiname oder eine Dateiendung ein komprimiertes Archiv (.zip, .7z, .rar, ...) ist.
+ */
+export function isArchivePackageExtension(fileNameOrExt: unknown): boolean {
+  const clean = String(fileNameOrExt || '')
+    .trim()
+    .toLowerCase();
+  if (!clean) return false;
+  return ARCHIVE_PACKAGE_EXTENSIONS.some((ext) => clean === ext || clean.endsWith(ext));
+}
 
 const INSTALLER_TYPE_PRESETS: Readonly<Record<InstallerType, InstallerTypePreset>> = Object.freeze({
   msi: Object.freeze({

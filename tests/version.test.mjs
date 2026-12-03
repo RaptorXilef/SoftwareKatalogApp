@@ -22,11 +22,39 @@ describe('extractVersion', () => {
     assert.equal(extractVersion('3, 0, 24, 0'), '3.0.24.0');
   });
 
+  it('extrahiert Ganzzahl-Versionen, Build-IDs und Revisions-Buchstaben aus .zip/.7z/.rar-Dateinamen', () => {
+    assert.equal(extractVersion('1805'), '1805');
+    assert.equal(extractVersion('1805b'), '1805b');
+    assert.equal(extractVersion('v1805c'), '1805c');
+    assert.equal(extractVersion('2412'), '2412');
+    assert.equal(extractVersion('2412-123'), '2412-123');
+    assert.equal(extractVersion('1.34a'), '1.34a');
+    assert.equal(extractVersion('24.08b'), '24.08b');
+    assert.equal(extractVersion('EOS_R6_1805b.7z'), '1805b');
+    assert.equal(extractVersion('HP_BIOS_1805.rar'), '1805');
+    assert.equal(extractVersion('Canon_Firmware_1805c.zip'), '1805c');
+    assert.equal(extractVersion('dolphin-2412-x64.7z'), '2412');
+    assert.equal(extractVersion('dolphin-master-2412-123-x64.7z'), '2412-123');
+    assert.equal(extractVersion('App_v1.34a_x64.exe'), '1.34a');
+    assert.equal(extractVersion('Tool_24.08b.rar'), '24.08b');
+    assert.equal(extractVersion('MyApp_1805-beta_x64.zip'), '1805-beta');
+    assert.equal(extractVersion('MyApp-1.0-rc1-win64.exe'), '1.0-rc1');
+  });
+
   it('gibt null zurück, wenn keine gültige Version vorhanden ist (keine False-Positives bei Architekturen)', () => {
     assert.equal(extractVersion('setup.exe'), null);
     assert.equal(extractVersion('setup-x64.exe'), null);
+    assert.equal(extractVersion('setup-x86.exe'), null);
+    assert.equal(extractVersion('app_arm64.7z'), null);
+    assert.equal(extractVersion('app_amd64.rar'), null);
+    assert.equal(extractVersion('app_win32.zip'), null);
     assert.equal(extractVersion('app_win64_64-bit.msi'), null);
+    assert.equal(extractVersion('app_i386_32bit_64bit.7z'), null);
+    assert.equal(extractVersion('EOS_R6_setup.7z'), null);
     assert.equal(extractVersion('7-Zip_setup.exe'), null);
+    assert.equal(extractVersion('x64'), null);
+    assert.equal(extractVersion('win32'), null);
+    assert.equal(extractVersion('arm64'), null);
     assert.equal(extractVersion(''), null);
     assert.equal(extractVersion(null), null);
   });
@@ -55,6 +83,48 @@ describe('compareVersions', () => {
   it('behandelt unterschiedliche Längen und leere Eingaben stabil', () => {
     assert.equal(compareVersions('1.2', '1.2.0', 3), 0);
     assert.equal(compareVersions(null, '1.0'), 0);
+  });
+
+  it('vergleicht Ganzzahl-Versionen, Build-IDs, Revisions-Buchstaben und Pre-Releases transitiv', () => {
+    // Revisions-Buchstaben zaehlen als hoehere Nachfolge-Revision
+    assert.equal(compareVersions('1805', '1805a'), -1);
+    assert.equal(compareVersions('1805a', '1805b'), -1);
+    assert.equal(compareVersions('1805', '1805b'), -1);
+    assert.equal(compareVersions('1805b', '1806'), -1);
+    assert.equal(compareVersions('1806', '1805b'), 1);
+    assert.equal(compareVersions('1805b', '1805B'), 0);
+    assert.equal(compareVersions('2.0', '2.0a'), -1);
+    assert.equal(compareVersions('2.0a', '2.0b'), -1);
+    assert.equal(compareVersions('2.0b', '2.1'), -1);
+    assert.equal(compareVersions('1.34a', '1.34b'), -1);
+    assert.equal(compareVersions('24.08', '24.08b'), -1);
+
+    // Pre-Releases bleiben strikt niedriger als Final
+    assert.equal(compareVersions('1805-beta', '1805'), -1);
+    assert.equal(compareVersions('1805', '1805-beta'), 1);
+    assert.equal(compareVersions('1.0-alpha', '1.0-beta'), -1);
+    assert.equal(compareVersions('1.0-beta', '1.0-rc1'), -1);
+    assert.equal(compareVersions('1.0-rc1', '1.0-rc2'), -1);
+    assert.equal(compareVersions('1.0-rc2', '1.0'), -1);
+    assert.equal(compareVersions('1805-beta', '1805a'), -1);
+
+    // Dolphin-Build-IDs
+    assert.equal(compareVersions('2412', '2412-123'), -1);
+    assert.equal(compareVersions('2412-99', '2412-123'), -1);
+    assert.equal(compareVersions('2412-123', '2503'), -1);
+
+    // Transitivitaets-Check fuer sortierte Kette
+    const ordered = ['1805-alpha', '1805-beta', '1805-rc1', '1805', '1805a', '1805b', '1806'];
+    for (let i = 0; i < ordered.length; i++) {
+      for (let j = 0; j < ordered.length; j++) {
+        const expected = i < j ? -1 : i > j ? 1 : 0;
+        assert.equal(compareVersions(ordered[i], ordered[j]), expected, `${ordered[i]} vs ${ordered[j]}`);
+      }
+    }
+
+    // Kein pauschales Gleichsetzen von gekuerzten Registry-Versionen
+    assert.equal(compareVersions('1.34', '1.34.84'), -1);
+    assert.equal(compareVersions('1.34.0', '1.34.84'), -1);
   });
 });
 

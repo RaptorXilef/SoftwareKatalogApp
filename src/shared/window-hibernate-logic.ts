@@ -7,12 +7,19 @@
  */
 
 export const DEFAULT_TRAY_HIBERNATE_GRACE_MS = 45_000;
+const DEFAULT_TRAY_HIBERNATE_RETRY_MS = 15_000;
+const MIN_POST_IDLE_GRACE_MS = 5_000;
 
 export interface WindowBounds {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+interface HibernateBlockDecision {
+  reason: string;
+  retryable?: boolean;
 }
 
 interface WindowHibernateSnapshot {
@@ -25,11 +32,18 @@ interface WindowHibernateSnapshot {
   hibernateScheduledAt: number | null;
   hibernatedAt: number | null;
   hibernateCount: number;
+  lastBlockReason: string | null;
 }
 
 export interface WindowHibernateControllerOptions {
   graceMs?: number;
+  retryMs?: number;
+  getGraceMs?: () => number;
   canHibernate?: () => boolean;
+  getBlockReason?: () => HibernateBlockDecision | null;
+  onArmed?: (info: { reason: string; delayMs: number; retry: boolean }) => void;
+  onCanceled?: (info: { reason: string }) => void;
+  onBlocked?: (info: { reason: string; blockReason: string; retryable: boolean; retryInMs: number | null }) => void;
   onHibernate?: (info: { reason: string; hibernatedAt: number }) => void;
   nowFn?: () => number;
   setTimerFn?: (fn: () => void, ms: number) => unknown;
@@ -39,8 +53,9 @@ export interface WindowHibernateControllerOptions {
 export interface WindowHibernateController {
   shouldCreateWindowOnStartup: (opts: { startedInTray: boolean; isTrayAvailable: boolean }) => boolean;
   scheduleHibernate: (opts?: { reason?: string }) => boolean;
-  cancelHibernate: () => boolean;
-  markWindowShown: () => void;
+  notifyActivityIdle: () => boolean;
+  cancelHibernate: (reason?: string) => boolean;
+  markWindowShown: (reason?: string) => void;
   captureWindowBounds: (
     rawBounds: Partial<WindowBounds> | null | undefined,
     isMaximized?: boolean
@@ -84,13 +99,20 @@ export function sanitizeWindowBounds(raw: Partial<WindowBounds> | null | undefin
  */
 export function createWindowHibernateController({
   graceMs = DEFAULT_TRAY_HIBERNATE_GRACE_MS,
+  retryMs = DEFAULT_TRAY_HIBERNATE_RETRY_MS,
+  getGraceMs,
   canHibernate = () => true,
+  getBlockReason,
+  onArmed = () => {},
+  onCanceled = () => {},
+  onBlocked = () => {},
   onHibernate = () => {},
   nowFn = () => Date.now(),
   setTimerFn = (fn, ms) => setTimeout(fn, ms),
   clearTimerFn = (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 }: WindowHibernateControllerOptions = {}): WindowHibernateController {
-  const safeGraceMs = Math.max(100, Math.trunc(Number(graceMs) || DEFAULT_TRAY_HIBERNATE_GRACE_MS));
+  const defaultGraceMs = Math.max(100, Math.trunc(Number(graceMs) || DEFAULT_TRAY_HIBERNATE_GRACE_MS));
+  const safeRetryMs = Math.max(100, Math.trunc(Number(retryMs) || DEFAULT_TRAY_HIBERNATE_RETRY_MS));
 
   let savedBounds: WindowBounds | null = null;
   let savedIsMaximized = false;
@@ -101,6 +123,26 @@ export function createWindowHibernateController({
   let hibernatedAt: number | null = null;
   let hibernateCount = 0;
   let timerHandle: unknown = null;
+  let pendingReason: string | null = null;
+  let hiddenSinceAt: number | null = null;
+  let lastBlockReason: string | null = null;
+
+  function resolveGraceMs(): number {
+    if (typeof getGraceMs === 'function') {
+      const candidate = Number(getGraceMs());
+      if (Number.isFinite(candidate) && candidate >= 100) {
+        return Math.trunc(candidate);
+      }
+    }
+    return defaultGraceMs;
+  }
+
+  function evaluateBlock(): HibernateBlockDecision | null {
+    if (typeof getBlockReason === 'function') {
+      return getBlockReason() ?? null;
+    }
+    return canHibernate() ? null : { reason: 'guard-blocked', retryable: false };
+  }
 
   function clearPendingTimer(): boolean {
     if (timerHandle === null) return false;
@@ -108,6 +150,44 @@ export function createWindowHibernateController({
     timerHandle = null;
     hibernateScheduledAt = null;
     return true;
+  }
+
+  function armTimer(reason: string, delayMs: number, retry: boolean): void {
+    const safeDelay = Math.max(100, Math.trunc(delayMs));
+    hibernateScheduledAt = nowFn();
+    timerHandle = setTimerFn(() => {
+      timerHandle = null;
+      hibernateScheduledAt = null;
+      const block = evaluateBlock();
+      if (block) {
+        lastBlockReason = block.reason;
+        const retryable = Boolean(block.retryable);
+        const nextRetryMs = retryable ? Math.min(safeRetryMs, resolveGraceMs()) : null;
+        onBlocked({
+          reason,
+          blockReason: block.reason,
+          retryable,
+          retryInMs: nextRetryMs,
+        });
+        if (retryable && nextRetryMs !== null) {
+          armTimer(reason, nextRetryMs, true);
+        } else {
+          pendingReason = null;
+          hiddenSinceAt = null;
+        }
+        return;
+      }
+
+      const ts = nowFn();
+      hibernated = true;
+      hibernatedAt = ts;
+      hibernateCount += 1;
+      pendingReason = null;
+      hiddenSinceAt = null;
+      lastBlockReason = null;
+      onHibernate({ reason, hibernatedAt: ts });
+    }, safeDelay);
+    onArmed({ reason, delayMs: safeDelay, retry });
   }
 
   function shouldCreateWindowOnStartup({
@@ -127,34 +207,71 @@ export function createWindowHibernateController({
 
   function scheduleHibernate({ reason = 'tray-idle' }: { reason?: string } = {}): boolean {
     clearPendingTimer();
-    if (!canHibernate()) {
+    const block = evaluateBlock();
+    if (block) {
+      lastBlockReason = block.reason;
+      const retryable = Boolean(block.retryable);
+      const nextRetryMs = retryable ? Math.min(safeRetryMs, resolveGraceMs()) : null;
+      onBlocked({
+        reason,
+        blockReason: block.reason,
+        retryable,
+        retryInMs: nextRetryMs,
+      });
+      if (retryable && nextRetryMs !== null) {
+        pendingReason = reason;
+        if (hiddenSinceAt === null) hiddenSinceAt = nowFn();
+        armTimer(reason, nextRetryMs, true);
+        return true;
+      }
+      pendingReason = null;
+      hiddenSinceAt = null;
       return false;
     }
 
-    hibernateScheduledAt = nowFn();
-    timerHandle = setTimerFn(() => {
-      timerHandle = null;
-      hibernateScheduledAt = null;
-      if (!canHibernate()) {
-        return;
-      }
-      const ts = nowFn();
-      hibernated = true;
-      hibernatedAt = ts;
-      hibernateCount += 1;
-      onHibernate({ reason, hibernatedAt: ts });
-    }, safeGraceMs);
-
+    lastBlockReason = null;
+    pendingReason = reason;
+    if (hiddenSinceAt === null) hiddenSinceAt = nowFn();
+    armTimer(reason, resolveGraceMs(), false);
     return true;
   }
 
-  function cancelHibernate(): boolean {
-    return clearPendingTimer();
+  function notifyActivityIdle(): boolean {
+    if (hibernated || pendingReason === null || lastBlockReason === null) {
+      return false;
+    }
+    const block = evaluateBlock();
+    if (block) {
+      lastBlockReason = block.reason;
+      return false;
+    }
+    const reason = pendingReason;
+    clearPendingTimer();
+    lastBlockReason = null;
+    const effectiveGrace = resolveGraceMs();
+    const elapsed = hiddenSinceAt !== null ? Math.max(0, nowFn() - hiddenSinceAt) : 0;
+    const minRemaining = Math.min(effectiveGrace, MIN_POST_IDLE_GRACE_MS);
+    const remaining = Math.max(minRemaining, effectiveGrace - elapsed);
+    armTimer(reason, remaining, false);
+    return true;
   }
 
-  function markWindowShown(): void {
-    clearPendingTimer();
+  function cancelHibernate(reason = 'manual'): boolean {
+    const hadTimer = clearPendingTimer();
+    const hadPending = pendingReason !== null;
+    pendingReason = null;
+    hiddenSinceAt = null;
+    if (hadTimer || hadPending) {
+      onCanceled({ reason });
+      return true;
+    }
+    return false;
+  }
+
+  function markWindowShown(reason = 'window-shown'): void {
+    cancelHibernate(reason);
     hibernated = false;
+    lastBlockReason = null;
   }
 
   function captureWindowBounds(
@@ -208,16 +325,20 @@ export function createWindowHibernateController({
       hibernateScheduledAt,
       hibernatedAt,
       hibernateCount,
+      lastBlockReason,
     };
   }
 
   function dispose(): void {
     clearPendingTimer();
+    pendingReason = null;
+    hiddenSinceAt = null;
   }
 
   return {
     shouldCreateWindowOnStartup,
     scheduleHibernate,
+    notifyActivityIdle,
     cancelHibernate,
     markWindowShown,
     captureWindowBounds,

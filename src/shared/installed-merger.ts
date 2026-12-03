@@ -11,11 +11,14 @@ import {
 } from './multi-provider-logic.ts';
 import { compareVersions, extractVersion } from './version.ts';
 
-type RegistryEntryInput = MsiRegistryEntryInput;
+type RegistryEntryInput = MsiRegistryEntryInput & {
+  registryDisplayVersion?: string | null;
+};
 
 interface CleanRegistryEntry {
   displayName: string;
   displayVersion: string;
+  registryDisplayVersion?: string;
   publisher: string;
   uninstallString: string;
   quietUninstallString: string;
@@ -158,6 +161,7 @@ interface RawMergedInstalledProgram {
   name: string;
   publisher: string;
   installedVersion: string;
+  registryDisplayVersion?: string;
   installedVersionIsLowerBound?: boolean;
   availableVersion: string;
   hasUpdate: boolean;
@@ -456,9 +460,11 @@ function cleanRegistryEntries(
       continue;
     }
 
+    const registryDisplayVersion = String(raw?.registryDisplayVersion || '').trim();
     const entry: CleanRegistryEntry = {
       displayName,
       displayVersion: String(raw?.displayVersion || raw?.DisplayVersion || '').trim(),
+      ...(registryDisplayVersion ? { registryDisplayVersion } : {}),
       publisher: String(raw?.publisher || raw?.Publisher || '').trim(),
       uninstallString: String(raw?.uninstallString || raw?.UninstallString || '').trim(),
       quietUninstallString: String(raw?.quietUninstallString || raw?.QuietUninstallString || '').trim(),
@@ -898,7 +904,8 @@ function findMatchingRegistryIndex(
     }
     if (pkgVer && (prep ? prep.verLower : reg.displayVersion)) {
       const regVer = prep ? prep.verLower : reg.displayVersion.toLowerCase();
-      if (regVer === pkgVer) tieScore += 20;
+      const origRegVer = reg.registryDisplayVersion ? reg.registryDisplayVersion.toLowerCase() : '';
+      if (regVer === pkgVer || (origRegVer && origRegVer === pkgVer)) tieScore += 20;
       else if (regVer.startsWith(pkgVer) || pkgVer.startsWith(regVer)) tieScore += 10;
     }
 
@@ -1284,6 +1291,7 @@ export function mergeInstalledSoftware({
       name: displayName,
       publisher: reg?.publisher || cachedMeta?.publisher || cachedMeta?.author || '',
       installedVersion,
+      ...(reg?.registryDisplayVersion ? { registryDisplayVersion: reg.registryDisplayVersion } : {}),
       installedVersionIsLowerBound,
       availableVersion: hasUpdate ? availableVersion : '',
       hasUpdate,
@@ -1397,6 +1405,7 @@ export function mergeInstalledSoftware({
       name: displayName,
       publisher: reg?.publisher || appx?.publisherDisplayName || cachedMeta?.publisher || cachedMeta?.author || '',
       installedVersion,
+      ...(reg?.registryDisplayVersion ? { registryDisplayVersion: reg.registryDisplayVersion } : {}),
       installedVersionIsLowerBound,
       availableVersion: hasUpdate ? availableVersion : '',
       hasUpdate,
@@ -1439,6 +1448,7 @@ export function mergeInstalledSoftware({
         name: reg.displayName,
         publisher: reg.publisher || '',
         installedVersion: reg.displayVersion || '',
+        ...(reg.registryDisplayVersion ? { registryDisplayVersion: reg.registryDisplayVersion } : {}),
         availableVersion: '',
         hasUpdate: false,
         packageManager: 'msi',
@@ -1473,6 +1483,7 @@ export function mergeInstalledSoftware({
       name: reg.displayName,
       publisher: reg.publisher || '',
       installedVersion: reg.displayVersion || '',
+      ...(reg.registryDisplayVersion ? { registryDisplayVersion: reg.registryDisplayVersion } : {}),
       availableVersion: '',
       hasUpdate: false,
       packageManager: null,

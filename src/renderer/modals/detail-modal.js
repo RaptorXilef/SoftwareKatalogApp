@@ -1,6 +1,10 @@
 import { isIdLikeDisplayName } from '../../shared/installed-merger.ts';
 import { getInstallModeBadge, resolveDetailInstallMode } from '../../shared/installer-logic.ts';
-import { formatMultiRootFileLabel, sortArchiveSetupFiles } from '../../shared/multi-archive-logic.ts';
+import {
+  formatMultiRootFileLabel,
+  isStandardArchiveFile,
+  sortArchiveSetupFiles,
+} from '../../shared/multi-archive-logic.ts';
 import { filterUsableProviders, normalizeProviderId } from '../../shared/provider-lifecycle-logic.ts';
 import { buildRemotePackageItem, canDownloadOnline } from '../../shared/unified-packages.ts';
 import { compareVersions, extractVersion } from '../../shared/version.ts';
@@ -254,7 +258,20 @@ function buildArchiveHeroAction(item, st, { selectedFile = null, isExplicitArchi
     };
   }
 
+  const isArchiveFile = Boolean(firstFile && isStandardArchiveFile(firstFile));
+
   if (firstFile && isExplicitArchiveSource) {
+    if (isArchiveFile) {
+      return {
+        action: 'install-file',
+        file: firstFile,
+        version: chosenVer,
+        label: chosenVer
+          ? `📦 ${t('detail.heroOpenArchiveFileVer', { version: chosenVer })}`
+          : `📦 ${t('detail.heroOpenArchiveFileGeneric')}`,
+        cls: 'btn-archive',
+      };
+    }
     if (item.isInstalled) {
       return {
         action: 'install-file',
@@ -282,7 +299,9 @@ function buildArchiveHeroAction(item, st, { selectedFile = null, isExplicitArchi
       action: 'install-file',
       file: firstFile,
       version: chosenVer,
-      label: `⬆️ ${t('detail.heroInstallFileUpdate', { version: chosenVer })}`,
+      label: isArchiveFile
+        ? `📦 ${t('detail.heroOpenArchiveFileVer', { version: chosenVer })}`
+        : `⬆️ ${t('detail.heroInstallFileUpdate', { version: chosenVer })}`,
       cls: 'btn-archive',
     };
   }
@@ -292,9 +311,13 @@ function buildArchiveHeroAction(item, st, { selectedFile = null, isExplicitArchi
       action: 'install-file',
       file: firstFile,
       version: chosenVer,
-      label: chosenVer
-        ? `▶️ ${t('detail.heroInstallFileVersion', { version: chosenVer })}`
-        : `▶️ ${t('detail.heroInstallFileGeneric')}`,
+      label: isArchiveFile
+        ? chosenVer
+          ? `📦 ${t('detail.heroOpenArchiveFileVer', { version: chosenVer })}`
+          : `📦 ${t('detail.heroOpenArchiveFileGeneric')}`
+        : chosenVer
+          ? `▶️ ${t('detail.heroInstallFileVersion', { version: chosenVer })}`
+          : `▶️ ${t('detail.heroInstallFileGeneric')}`,
       cls: 'btn-primary',
     };
   }
@@ -943,7 +966,7 @@ function buildArchiveTechTabHtml(item, { effectivePm, effectivePkgId, matchedArc
           <span class="detail-archive-label">${escapeHTML(t('detail.techSetupFileLabel'))}</span>
           ${selectorHtml}
           <div class="detail-archive-btns">
-            <button type="button" class="btn btn-ghost" data-detail-action="run-selected" ${blockedByPolicy ? `disabled title="${escapeHTML(getLocalizedPolicyError(policyEval, 'policy.blockedDefault'))}"` : ''}>▶️ ${escapeHTML(t('detail.techRunSelected'))}</button>
+            <button type="button" class="btn btn-ghost" data-detail-action="run-selected" ${blockedByPolicy ? `disabled title="${escapeHTML(getLocalizedPolicyError(policyEval, 'policy.blockedDefault'))}"` : ''}>${isStandardArchiveFile(firstFile) ? `📦 ${escapeHTML(t('detail.techOpenSelectedArchive'))}` : `▶️ ${escapeHTML(t('detail.techRunSelected'))}`}</button>
             <button type="button" class="btn btn-ghost" data-detail-action="copy-selected">💾 ${escapeHTML(t('detail.techCopySelected'))}</button>
           </div>
         </div>
@@ -1822,11 +1845,22 @@ function renderDetailModalCore(
     const chosenFile = getSelectedArchiveFile();
     if (!chosenFile) return;
     const chosenVer = extractVersion(getBaseName(chosenFile)) || st.archiveVersion || '';
+    const isArchiveFile = isStandardArchiveFile(chosenFile);
+    const techRunBtn = modal.querySelector('[data-detail-action="run-selected"]');
+    if (techRunBtn instanceof HTMLElement) {
+      techRunBtn.textContent = isArchiveFile
+        ? `📦 ${t('detail.techOpenSelectedArchive')}`
+        : `▶️ ${t('detail.techRunSelected')}`;
+    }
     const heroBtn = modal.querySelector('.detail-hero-bar [data-detail-action="install-file"]');
     if (heroBtn instanceof HTMLElement) {
       heroBtn.dataset.file = chosenFile;
       heroBtn.dataset.version = chosenVer;
-      if (hasSourceChoice && activeSource?.kind === 'archive') {
+      if (isArchiveFile) {
+        heroBtn.textContent = chosenVer
+          ? `📦 ${t('detail.heroOpenArchiveFileVer', { version: chosenVer })}`
+          : `📦 ${t('detail.heroOpenArchiveFileGeneric')}`;
+      } else if (hasSourceChoice && activeSource?.kind === 'archive') {
         heroBtn.textContent = item.isInstalled
           ? chosenVer
             ? `⬆️ ${t('detail.heroArchiveUpdateVer', { version: chosenVer })}`

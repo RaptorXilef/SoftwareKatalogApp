@@ -37,6 +37,27 @@ const activeJobs = new Map<string, InternalJob>();
 const BROADCAST_THROTTLE_MS = 60;
 let lastBroadcastAt = 0;
 let pendingBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
+const jobsIdleListeners = new Set<() => void>();
+
+export function onJobsIdle(listener: () => void): () => void {
+  jobsIdleListeners.add(listener);
+  return () => {
+    jobsIdleListeners.delete(listener);
+  };
+}
+
+function notifyJobsIdleIfNoneRunning(): void {
+  for (const job of activeJobs.values()) {
+    if (job.status === 'running') return;
+  }
+  for (const listener of jobsIdleListeners) {
+    try {
+      listener();
+    } catch {
+      // Listener-Fehler isolieren
+    }
+  }
+}
 
 function broadcastJobsNow(): void {
   if (pendingBroadcastTimer) {
@@ -142,6 +163,7 @@ export function createJob({
       const logLevel = status === 'error' ? 'error' : status === 'canceled' ? 'warn' : 'info';
       appLog[logLevel]('jobs', `Job beendet (${status}): ${title} - ${detail}`, { jobId: id, meta: { type, status } });
       broadcastJobs();
+      notifyJobsIdleIfNoneRunning();
 
       if (autoRemoveMs > 0 && !action) {
         setTimeout(() => {
@@ -174,6 +196,7 @@ export async function cancelJob(id: string): Promise<boolean> {
   job.detail = 'Abgebrochen';
   appLog.warn('jobs', `Job abgebrochen: ${job.title}`, { jobId: id, meta: { type: job.type } });
   broadcastJobs();
+  notifyJobsIdleIfNoneRunning();
 
   setTimeout(() => {
     activeJobs.delete(id);
@@ -186,6 +209,7 @@ export async function cancelJob(id: string): Promise<boolean> {
 export function dismissJob(id: string): void {
   if (activeJobs.delete(id)) {
     broadcastJobs();
+    notifyJobsIdleIfNoneRunning();
   }
 }
 

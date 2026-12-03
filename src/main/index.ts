@@ -137,9 +137,10 @@ import {
   createTypedIpcRegistrar,
   sendIpcEvent,
 } from './ipc-typed.ts';
-import { cancelJob, createJob, dismissJob, getJobsSnapshot } from './jobs.ts';
+import { cancelJob, createJob, dismissJob, getJobsSnapshot, onJobsIdle } from './jobs.ts';
 import { appLog, flushAppLogsSync } from './logger.ts';
 import { registerMediaScheme, setupMediaProtocolHandler } from './media-protocol.ts';
+import { clearPeVersionCache } from './pe-version-refiner.ts';
 import { installProviderManager, uninstallProviderManager } from './providers/manager-bootstrap.ts';
 import { installLocalMsi, readMsiFileMetadata } from './providers/msi-provider.ts';
 import { useNvmVersion } from './providers/nvm-provider.ts';
@@ -171,7 +172,14 @@ import {
   resolveAppIconPath,
   updateTrayState,
 } from './tray-service.ts';
-import { cancelAllQueue, cancelQueueItem, enqueueUpdates, getQueueState, reorderQueue } from './update-queue.ts';
+import {
+  cancelAllQueue,
+  cancelQueueItem,
+  enqueueUpdates,
+  getQueueState,
+  onQueueIdle,
+  reorderQueue,
+} from './update-queue.ts';
 import {
   checkAllWebVersions,
   checkSingleWebSource,
@@ -226,6 +234,9 @@ const APP_USER_MODEL_ID = app.isPackaged
 const startedInTray = hasTrayStartupArg(process.argv);
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
+let isHibernatingDestroy = false;
+let isHidingToTray = false;
+let postDestroyMetricsTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingNavTab: MainTabId | null = null;
 let pendingOpenSettings = false;
 
@@ -236,33 +247,147 @@ function toMainTabId(tab: string | null | undefined): MainTabId | null {
   return MAIN_TABS.has(tab as MainTabId) ? (tab as MainTabId) : null;
 }
 
+function clearPostDestroyMetricsTimer(): void {
+  if (postDestroyMetricsTimer) {
+    clearTimeout(postDestroyMetricsTimer);
+    postDestroyMetricsTimer = null;
+  }
+}
+
+function collectAppMetricsSummary(): {
+  processCount: number;
+  rendererCount: number;
+  totalWorkingSetMb: number;
+  processTypes: string[];
+} {
+  try {
+    const metrics = app.getAppMetrics();
+    let rendererCount = 0;
+    let totalWorkingSetKb = 0;
+    const processTypes: string[] = [];
+    for (const m of metrics) {
+      const typeStr = String(m.type || 'Unknown');
+      processTypes.push(typeStr);
+      if (typeStr === 'Tab') rendererCount += 1;
+      totalWorkingSetKb += Number(m.memory?.workingSetSize || 0);
+    }
+    return {
+      processCount: metrics.length,
+      rendererCount,
+      totalWorkingSetMb: Math.round((totalWorkingSetKb / 1024) * 10) / 10,
+      processTypes,
+    };
+  } catch {
+    return { processCount: 0, rendererCount: 0, totalWorkingSetMb: 0, processTypes: [] };
+  }
+}
+
 const windowHibernate = createWindowHibernateController({
   graceMs: DEFAULT_TRAY_HIBERNATE_GRACE_MS,
-  canHibernate: () => {
-    if (isQuitting || !isTrayActive()) return false;
-    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isVisible()) return false;
-    const hasRunningJob = getJobsSnapshot().some((j) => j.status === 'running');
-    if (hasRunningJob) return false;
+  getGraceMs: () => {
+    const raw = Number(getConfig().trayHibernateDelayMs);
+    if (Number.isFinite(raw) && raw >= 5_000) {
+      return Math.min(Math.trunc(raw), 3_600_000);
+    }
+    return DEFAULT_TRAY_HIBERNATE_GRACE_MS;
+  },
+  getBlockReason: () => {
+    if (isQuitting) return { reason: 'app-quitting', retryable: false };
+    if (!isTrayActive()) return { reason: 'tray-inactive', retryable: false };
+    if (!mainWindow || mainWindow.isDestroyed()) return { reason: 'window-already-destroyed', retryable: false };
+    if (mainWindow.isVisible()) return { reason: 'window-visible', retryable: false };
+    const runningJobs = getJobsSnapshot().filter((j) => j.status === 'running');
+    if (runningJobs.length > 0) {
+      const jobTypes = runningJobs.map((j) => j.type || j.id).join(',');
+      return { reason: `running-job:${jobTypes}`, retryable: true };
+    }
     const queueState = getQueueState();
-    if (queueState?.isRunning) return false;
-    return true;
+    if (queueState?.isRunning) return { reason: 'update-queue-running', retryable: true };
+    return null;
+  },
+  onArmed: ({ reason, delayMs, retry }) => {
+    appLog.info(
+      'tray-hibernate:armed',
+      `Tray-Hibernate geplant in ${Math.round(delayMs / 1000)}s (${reason}${retry ? ', retry' : ''})`,
+      { meta: { reason, delayMs, retry } }
+    );
+  },
+  onCanceled: ({ reason }) => {
+    clearPostDestroyMetricsTimer();
+    appLog.info('tray-hibernate:canceled', `Tray-Hibernate abgebrochen (${reason})`, { meta: { reason } });
+  },
+  onBlocked: ({ reason, blockReason, retryable, retryInMs }) => {
+    appLog.info('tray-hibernate:blocked', `Tray-Hibernate blockiert: ${blockReason}`, {
+      meta: { reason, blockReason, retryable, retryInMs },
+    });
   },
   onHibernate: ({ reason }) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    clearPostDestroyMetricsTimer();
+    const winToDestroy = mainWindow;
+    if (winToDestroy && !winToDestroy.isDestroyed()) {
       try {
-        const isMax = mainWindow.isMaximized();
-        const b = isMax ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+        const isMax = winToDestroy.isMaximized();
+        const isMin = winToDestroy.isMinimized();
+        const b = isMax || isMin ? winToDestroy.getNormalBounds() : winToDestroy.getBounds();
         windowHibernate.captureWindowBounds(b, isMax);
       } catch {
         // Ignorieren
       }
-      mainWindow.destroy();
+      isHibernatingDestroy = true;
+      mainWindow = null;
+      try {
+        winToDestroy.removeAllListeners('close');
+        winToDestroy.destroy();
+      } finally {
+        isHibernatingDestroy = false;
+      }
+    } else {
       mainWindow = null;
     }
     releaseIdleMemoryCaches();
+    clearPeVersionCache();
     trimConfigCaches();
-    appLog.info('tray-hibernate', `BrowserWindow im Tray-Leerlauf freigegeben (${reason})`);
+    const metricsNow = collectAppMetricsSummary();
+    appLog.info(
+      'tray-hibernate:destroyed',
+      `BrowserWindow im Tray-Leerlauf zerstoert (${reason}) - Prozesse: ${metricsNow.processCount} (Renderer: ${metricsNow.rendererCount}, RAM: ${metricsNow.totalWorkingSetMb} MB)`,
+      {
+        meta: {
+          reason,
+          windowCount: BrowserWindow.getAllWindows().length,
+          ...metricsNow,
+        },
+      }
+    );
+    if (metricsNow.rendererCount > 0) {
+      postDestroyMetricsTimer = setTimeout(() => {
+        postDestroyMetricsTimer = null;
+        if (!windowHibernate.getSnapshot().hibernated || isQuitting) return;
+        const settled = collectAppMetricsSummary();
+        appLog.info(
+          'tray-hibernate:destroyed',
+          `Renderer-Beendigung verifiziert (${reason}) - Prozesse: ${settled.processCount} (Renderer: ${settled.rendererCount}, RAM: ${settled.totalWorkingSetMb} MB)`,
+          {
+            meta: {
+              reason,
+              phase: 'post-reap',
+              windowCount: BrowserWindow.getAllWindows().length,
+              ...settled,
+            },
+          }
+        );
+      }, 2000);
+      postDestroyMetricsTimer.unref?.();
+    }
   },
+});
+
+onJobsIdle(() => {
+  windowHibernate.notifyActivityIdle();
+});
+
+onQueueIdle(() => {
+  windowHibernate.notifyActivityIdle();
 });
 
 function isSettingsLockedByAuth(authStatus: AuthPublicStatus | null | undefined): boolean {
@@ -348,21 +473,37 @@ function createWindow({ showOnReady = true }: { showOnReady?: boolean } = {}): v
   });
 
   mainWindow.on('show', () => {
-    windowHibernate.markWindowShown();
+    windowHibernate.markWindowShown('window-show');
   });
 
   mainWindow.on('focus', () => {
-    windowHibernate.markWindowShown();
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      windowHibernate.markWindowShown('window-focus');
+    }
+  });
+
+  mainWindow.on('hide', () => {
+    if (isQuitting || isHibernatingDestroy || isHidingToTray || !isTrayActive()) return;
+    if (!windowHibernate.getSnapshot().hibernatePending) {
+      windowHibernate.scheduleHibernate({ reason: 'window-hide' });
+    }
   });
 
   mainWindow.on('close', (event) => {
-    if (!isQuitting && isTrayActive() && getConfig().minimizeToTrayOnClose !== false) {
+    if (isQuitting || isHibernatingDestroy) return;
+    if (isTrayActive() && getConfig().minimizeToTrayOnClose !== false) {
       event.preventDefault();
       if (mainWindow && !mainWindow.isDestroyed()) {
         const isMax = mainWindow.isMaximized();
-        const b = isMax ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+        const isMin = mainWindow.isMinimized();
+        const b = isMax || isMin ? mainWindow.getNormalBounds() : mainWindow.getBounds();
         windowHibernate.captureWindowBounds(b, isMax);
-        mainWindow.hide();
+        isHidingToTray = true;
+        try {
+          mainWindow.hide();
+        } finally {
+          isHidingToTray = false;
+        }
         windowHibernate.scheduleHibernate({ reason: 'close-to-tray' });
       }
     }
@@ -422,6 +563,7 @@ function showMainWindow({
 
 function quitApp(): void {
   isQuitting = true;
+  clearPostDestroyMetricsTimer();
   windowHibernate.dispose();
   stopBackgroundUpdater();
   destroyTrayService();
@@ -827,7 +969,7 @@ function registerIpcHandlers(): void {
 
   handleIpc('reset-paths', (_e, type) => resetAllPaths(type));
   handleIpc('reset-local-versions', () => {
-    saveConfig({ installedVersions: {} });
+    saveConfig({ installedVersions: {}, verifiedUpdateVersions: {} });
     return { success: true };
   });
   handleIpc('create-backup', () => createBackup());
@@ -1079,6 +1221,7 @@ if (app.isPackaged && !app.requestSingleInstanceLock()) {
   let isQuittingWithHelperCleanup = false;
   app.on('before-quit', (event) => {
     isQuitting = true;
+    clearPostDestroyMetricsTimer();
     windowHibernate.dispose();
     stopBackgroundUpdater();
     destroyTrayService();

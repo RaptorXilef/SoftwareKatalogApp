@@ -100,6 +100,7 @@ export interface InstalledApp {
   packageManager?: string | null;
   packageId?: string | null;
   installedVersion?: string | null;
+  registryDisplayVersion?: string | null;
   availableVersion?: string | null;
   hasUpdate?: boolean;
   inArchive?: boolean;

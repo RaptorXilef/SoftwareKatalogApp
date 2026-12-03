@@ -88,7 +88,7 @@ export async function scanArchiveFolderForCleanup(
   {
     id = '',
     name = '',
-    autoExtensions = ['.exe', '.msi', '.zip'],
+    autoExtensions = ['.exe', '.msi', '.zip', '.7z', '.rar'],
     hasPinnedLast = false,
     keepAllVersions = false,
   }: ScanArchiveFolderOptions = {}
@@ -136,7 +136,7 @@ export async function collectCleanupPlanFromFolders(
   folderEntries: readonly FolderEntryInput[] = [],
   {
     keepVersions = 2,
-    autoExtensions = ['.exe', '.msi', '.zip'],
+    autoExtensions = ['.exe', '.msi', '.zip', '.7z', '.rar'],
   }: { keepVersions?: number; autoExtensions?: readonly string[] } = {}
 ): Promise<CleanupPlan<ScannedCleanupFile>> {
   const entries: ScannedArchiveProgramEntry[] = [];

@@ -12,6 +12,20 @@ import {
 } from './multi-provider-logic.ts';
 import { compareVersions, extractVersion } from './version.ts';
 
+const STANDARD_ARCHIVE_FILE_EXTENSIONS: readonly string[] = Object.freeze(['.zip', '.7z', '.rar']);
+export const DEFAULT_AUTO_EXTENSIONS: readonly string[] = Object.freeze(['.exe', '.msi', '.zip', '.7z', '.rar']);
+
+/**
+ * Prueft, ob ein Dateiname eine unterstuetzte Standard-Archivendung (.zip, .7z, .rar) besitzt.
+ */
+export function isStandardArchiveFile(fileNameOrPath: string | null | undefined): boolean {
+  const clean = String(fileNameOrPath || '')
+    .trim()
+    .toLowerCase();
+  if (!clean) return false;
+  return STANDARD_ARCHIVE_FILE_EXTENSIONS.some((ext) => clean.endsWith(ext));
+}
+
 export interface PathNormalizationOptions {
   platform?: string;
 }

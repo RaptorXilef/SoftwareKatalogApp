@@ -3,6 +3,7 @@ import path from 'node:path';
 import { app, shell } from 'electron';
 import {
   classifyInstallerExitCode,
+  isArchivePackageExtension,
   normalizeInstallMode,
   resolveInstallExecutionPlan,
   sanitizeInnoInfFileName,
@@ -10,10 +11,16 @@ import {
 } from '../shared/installer-logic.ts';
 import type { CatalogItem } from '../shared/ipc-contract.ts';
 import { compareVersions, extractVersion } from '../shared/version.ts';
+import {
+  buildVerifiedPrefixRecord,
+  buildVerifiedVersionKeys,
+  isRefinedVersionOfPrefix,
+  type VerifiedUpdateVersionMap,
+} from '../shared/version-refinement-logic.ts';
 import { evaluatePackageAccess } from './auth-service.ts';
 import { verifyInstallerBinary } from './binary-integrity.ts';
 import { loadCatalogWithLiveStatus } from './catalog-service.ts';
-import { getConfig, isInsideTargetDir, saveConfig } from './config.ts';
+import { getConfig, isInsideTargetDir, saveConfig, saveConfigAsync } from './config.ts';
 import { isAdminSessionActive } from './elevated-helper.ts';
 import { detectInstallerFile } from './installer-detector.ts';
 import { createJob, type JobHandle } from './jobs.ts';
@@ -190,7 +197,7 @@ export async function executeAndVerifyInstaller({
   }
 
   // Archive (.zip, .7z, .rar) lassen sich nicht als Installer ueberwachen -> direkt oeffnen
-  if (!['.exe', '.msi', '.msix', '.bat', '.cmd'].includes(ext)) {
+  if (isArchivePackageExtension(ext) || !['.exe', '.msi', '.msix', '.bat', '.cmd'].includes(ext)) {
     const err = await shell.openPath(sourcePath);
     return err ? { success: false, error: err } : { success: true, status: 'opened' };
   }
@@ -410,6 +417,59 @@ export async function executeAndVerifyInstaller({
       expectedVersion && newVersion && compareVersions(newVersion, expectedVersion, depth) >= 0
     );
     const bumpedVersion = Boolean(newVersion && oldVersion && compareVersions(newVersion, oldVersion, depth) > 0);
+    const matchedTruncatedPrefix = Boolean(
+      classified.ok &&
+        expectedVersion &&
+        newVersion &&
+        !reachedTarget &&
+        isRefinedVersionOfPrefix(newVersion, expectedVersion)
+    );
+
+    if (matchedTruncatedPrefix && expectedVersion && newVersion) {
+      const record = buildVerifiedPrefixRecord({
+        reportedVersion: newVersion,
+        targetVersion: expectedVersion,
+      });
+      if (record) {
+        const latestCfg = getConfig();
+        const keys = buildVerifiedVersionKeys({
+          id: itemId || catItem?.id || '',
+          archiveItemId: itemId || catItem?.id || null,
+          packageManager: catItem?.packageManager || (catItem?.wingetId ? 'winget' : ''),
+          packageId: catItem?.packageId || catItem?.wingetId || '',
+          wingetId: catItem?.wingetId || '',
+        });
+        const nextVerified: VerifiedUpdateVersionMap = { ...(latestCfg.verifiedUpdateVersions || {}) };
+        for (const key of keys) {
+          nextVerified[key] = record;
+        }
+        const nextInstalledVersions: Record<string, string> = { ...(latestCfg.installedVersions || {}) };
+        if (itemId) {
+          nextInstalledVersions[itemId] = record.verifiedVersion;
+        }
+        await saveConfigAsync({
+          installedVersions: nextInstalledVersions,
+          verifiedUpdateVersions: nextVerified,
+        });
+        const rebootSuffix = classified.rebootRequired ? ` (${classified.rebootHint || 'Neustart erforderlich'})` : '';
+        job?.finish('done', `Erfolgreich installiert (v${record.verifiedVersion})${rebootSuffix}`, {
+          autoRemoveMs: 4000,
+        });
+        return {
+          success: true,
+          verified: true,
+          newVersion: record.verifiedVersion,
+          exitCode,
+          rebootRequired: classified.rebootRequired,
+          rebootInitiated: classified.rebootInitiated,
+          effectiveSilent: effectivePlan.effectiveSilent,
+          adwareProtected: effectivePlan.adwareProtected,
+          usedInf: effectivePlan.usedInf,
+          integrityDowngraded,
+          integrityWarning: integrityRes.warning || '',
+        };
+      }
+    }
 
     if (reachedTarget || bumpedVersion) {
       const rebootSuffix = classified.rebootRequired ? ` (${classified.rebootHint || 'Neustart erforderlich'})` : '';
@@ -640,15 +700,35 @@ function clearAndRefreshAffectedItems({
   if (affectedIds.size === 0) return [];
 
   const updatedVersions: Record<string, string> = { ...(cfg.installedVersions || {}) };
+  const updatedVerified: VerifiedUpdateVersionMap = { ...(cfg.verifiedUpdateVersions || {}) };
   let removed = false;
+  let removedVerified = false;
   for (const id of affectedIds) {
     if (Object.hasOwn(updatedVersions, id)) {
       delete updatedVersions[id];
       removed = true;
     }
+    for (const key of buildVerifiedVersionKeys({ id, archiveItemId: id })) {
+      if (Object.hasOwn(updatedVerified, key)) {
+        delete updatedVerified[key];
+        removedVerified = true;
+      }
+    }
   }
-  if (removed) {
-    saveConfig({ installedVersions: updatedVersions });
+  if (packageId) {
+    const pkgLower = packageId.toLowerCase();
+    for (const key of Object.keys(updatedVerified)) {
+      if (key.endsWith(`:${pkgLower}`)) {
+        delete updatedVerified[key];
+        removedVerified = true;
+      }
+    }
+  }
+  if (removed || removedVerified) {
+    saveConfig({
+      ...(removed ? { installedVersions: updatedVersions } : {}),
+      ...(removedVerified ? { verifiedUpdateVersions: updatedVerified } : {}),
+    });
   }
 
   return [...affectedIds];

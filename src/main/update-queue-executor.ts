@@ -127,6 +127,13 @@ export interface CreateUpdateQueueExecutorDeps {
     saveSpec: ArchiveSaveSpecLike | null | undefined,
     signal: AbortSignal | undefined
   ) => Promise<unknown>;
+  onProviderUpdateSucceeded?: (info: {
+    entry: UpdateQueueEntry;
+    packageManager: string;
+    packageId: string;
+    targetVersion: string;
+    archiveItemId?: string | null;
+  }) => Promise<void> | void;
   t?: TranslateFn | null;
 }
 
@@ -377,8 +384,22 @@ export function createUpdateQueueExecutor(
               signal,
               useJob: false,
             });
+      const ok = Boolean(res?.success);
+      if (ok && !res?.canceled && targetVer && typeof deps.onProviderUpdateSucceeded === 'function') {
+        try {
+          await deps.onProviderUpdateSucceeded({
+            entry,
+            packageManager: pmId,
+            packageId: pkgId,
+            targetVersion: targetVer,
+            archiveItemId: entry.inArchive ? entry.itemId : catalogMatch?.id || null,
+          });
+        } catch {
+          // Praefix-Persistenzfehler darf abgeschlossenes Update nicht fehlschlagen lassen
+        }
+      }
       return {
-        success: Boolean(res?.success),
+        success: ok,
         canceled: Boolean(res?.canceled),
         error: res?.error || undefined,
       };

@@ -163,6 +163,50 @@ describe('scanner-packaging: APP_DIR-Aufloesung, extraResources und Standalone-B
     assert.deepEqual(items[0].lastFiles, [path.join('software', 'DevTool', 'DevTool_v2.0.exe')]);
   });
 
+  it('erkennt .7z- und .rar-Archive im Standard-Scanner und sortiert 1805b vor 1805', async (t) => {
+    const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-archive-ext-scan-'));
+    t.after(() => {
+      fs.rmSync(tmpApp, { recursive: true, force: true });
+    });
+
+    const tmpData = path.join(tmpApp, 'data');
+    const tmpSoftware = path.join(tmpApp, 'software');
+    const fwDir = path.join(tmpSoftware, 'CanonFirmware');
+    const fwMetaDir = path.join(fwDir, '_metadata');
+
+    fs.mkdirSync(tmpData, { recursive: true });
+    fs.mkdirSync(fwMetaDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpData, 'config.json'),
+      JSON.stringify({ archivePaths: ['software'], jsonPath: 'catalog.json' }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fwMetaDir, 'meta.json'),
+      JSON.stringify({ name: 'Canon EOS R6 Firmware', category: 'Firmware' }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(fwDir, 'HP_BIOS_1805.rar'), 'dummy-rar', 'utf8');
+    fs.writeFileSync(path.join(fwDir, 'EOS_R6_1805b.7z'), 'dummy-7z', 'utf8');
+
+    const res = await runElectronAsNode(process.execPath, [DEV_SCANNER_PATH, '--single', fwDir], {
+      ...process.env,
+      SK_APP_DIR: tmpApp,
+      SK_DATA_DIR: tmpData,
+    });
+
+    assert.equal(res.code, 0, `Stderr: ${res.stderr}`);
+    assert.match(res.stdout, /SINGLE_OK:/);
+
+    const catalogRaw = JSON.parse(fs.readFileSync(path.join(tmpData, 'catalog.json'), 'utf8'));
+    assert.equal(catalogRaw.schemaVersion, 1);
+    assert.equal(catalogRaw.items.length, 1);
+    assert.deepEqual(catalogRaw.items[0].lastFiles, [
+      path.join('software', 'CanonFirmware', 'EOS_R6_1805b.7z'),
+      path.join('software', 'CanonFirmware', 'HP_BIOS_1805.rar'),
+    ]);
+  });
+
   it('erzeugt out/scanner/scanner.mjs und out/worker/elevated-worker.mjs als eigenstaendige ESM-Bundles ohne relative Imports', async (t) => {
     if (!fs.existsSync(BUNDLED_SCANNER_PATH) || !fs.existsSync(BUNDLED_WORKER_PATH)) {
       t.skip(
@@ -244,9 +288,11 @@ describe('dist/win-unpacked: Verifikation der gepackten Ressourcen mit ELECTRON_
     assert.match(res.stdout, /SINGLE_OK:/);
 
     const catalog = JSON.parse(fs.readFileSync(path.join(tmpData, 'catalog.json'), 'utf8'));
-    assert.equal(catalog.length, 1);
-    assert.equal(catalog[0].name, 'DemoTool');
-    assert.deepEqual(catalog[0].lastFiles, [path.join('software', 'DemoTool', 'DemoTool_v1.0.exe')]);
+    assert.equal(catalog.schemaVersion, 1);
+    assert.ok(Array.isArray(catalog.items));
+    assert.equal(catalog.items.length, 1);
+    assert.equal(catalog.items[0].name, 'DemoTool');
+    assert.deepEqual(catalog.items[0].lastFiles, [path.join('software', 'DemoTool', 'DemoTool_v1.0.exe')]);
   });
 
   it('loest APP_DIR in gepacktem resources/scanner.mjs auch ohne SK_APP_DIR/SK_DATA_DIR korrekt auf', async (t) => {
@@ -297,8 +343,10 @@ describe('dist/win-unpacked: Verifikation der gepackten Ressourcen mit ELECTRON_
     const catalogPath = path.join(dataDir, 'catalog.json');
     assert.equal(fs.existsSync(catalogPath), true);
     const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
-    assert.equal(catalog.length, 1);
-    assert.equal(catalog[0].name, 'FallbackApp');
+    assert.equal(catalog.schemaVersion, 1);
+    assert.ok(Array.isArray(catalog.items));
+    assert.equal(catalog.items.length, 1);
+    assert.equal(catalog.items[0].name, 'FallbackApp');
   });
 
   it('laedt gepackte resources/elevated-worker.mjs ohne Modul- oder Typeless-Warnungen', async (t) => {

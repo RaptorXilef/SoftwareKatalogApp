@@ -91,7 +91,7 @@ export function clampKeepVersions(value: unknown): number {
  */
 export function isCleanupCandidateFile(
   filename: string | null | undefined,
-  autoExtensions: readonly string[] = ['.exe', '.msi', '.zip']
+  autoExtensions: readonly string[] = ['.exe', '.msi', '.zip', '.7z', '.rar']
 ): boolean {
   const name = String(filename || '').trim();
   if (!name) return false;

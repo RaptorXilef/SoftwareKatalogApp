@@ -6,6 +6,7 @@ import { readJsonWithBackupAsync, writeJsonAtomicAsync } from '../main/safe-json
 import { normalizeDetectedName, normalizeMatchAliases } from '../shared/meta-enrichment-logic.ts';
 import {
   buildSoftwareMergeKeys,
+  DEFAULT_AUTO_EXTENSIONS,
   getArchiveRootLabel,
   isNormalizedPathInsideDir,
   type MergedMultiRootCatalogEntry,
@@ -233,7 +234,7 @@ async function loadConfig(): Promise<ScannerResolvedConfig> {
     jsonPath: 'catalog.json',
     scanNested: false,
     nestedDepth: 1,
-    autoExtensions: ['.exe', '.msi', '.zip'],
+    autoExtensions: [...DEFAULT_AUTO_EXTENSIONS],
   };
 
   if (existsSync(configPath) || existsSync(`${configPath}.bak`)) {

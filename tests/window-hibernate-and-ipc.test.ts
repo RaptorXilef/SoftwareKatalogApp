@@ -123,6 +123,163 @@ describe('Tray-Hibernate & Window-Lifecycle (window-hibernate-logic.ts)', () => 
     assert.equal(ctrl.getLastTrayUpdateCount(), 7);
     assert.equal(ctrl.setLastTrayUpdateCount(-5), 0);
   });
+
+  it('wiederholt Tray-Hibernate nach voruebergehendem Job-Blocker und meldet strukturierte Events', () => {
+    let now = 10_000;
+    const timerSlot: { active: { fn: () => void; ms: number } | null } = { active: null };
+    let runningJob = true;
+    let destroyed = false;
+    const events: string[] = [];
+
+    const ctrl = createWindowHibernateController({
+      graceMs: 45_000,
+      retryMs: 15_000,
+      getBlockReason: () => (runningJob ? { reason: 'running-job:archive-scan', retryable: true } : null),
+      onArmed: ({ reason, delayMs, retry }) => {
+        events.push(`armed:${reason}:${delayMs}:${retry ? 'retry' : 'initial'}`);
+      },
+      onBlocked: ({ blockReason, retryable }) => {
+        events.push(`blocked:${blockReason}:${retryable ? 'retry' : 'stop'}`);
+      },
+      onCanceled: ({ reason }) => {
+        events.push(`canceled:${reason}`);
+      },
+      onHibernate: ({ reason }) => {
+        destroyed = true;
+        events.push(`destroyed:${reason}`);
+      },
+      nowFn: () => now,
+      setTimerFn: (fn, ms) => {
+        timerSlot.active = { fn, ms };
+        return timerSlot.active;
+      },
+      clearTimerFn: () => {
+        timerSlot.active = null;
+      },
+    });
+
+    // 1. User schliesst ins Tray waehrend noch ein Job laeuft -> blockiert, aber Retry-Timer wird gesetzt
+    assert.equal(ctrl.scheduleHibernate({ reason: 'close-to-tray' }), true);
+    assert.equal(ctrl.getSnapshot().hibernatePending, true);
+    assert.equal(ctrl.getSnapshot().lastBlockReason, 'running-job:archive-scan');
+    assert.ok(timerSlot.active);
+    assert.equal(timerSlot.active.ms, 15_000);
+
+    // 2. Nach 15s laeuft Job noch -> erneut retryable blockiert
+    now += 15_000;
+    timerSlot.active.fn();
+    assert.equal(destroyed, false);
+    assert.ok(timerSlot.active);
+
+    // 3. Job endet bei t+20s -> notifyActivityIdle() plant Rest-Kulanzzeit (25s) ein
+    now += 5_000;
+    runningJob = false;
+    assert.equal(ctrl.notifyActivityIdle(), true);
+    assert.ok(timerSlot.active);
+    assert.equal(timerSlot.active.ms, 25_000);
+
+    // 4. Nach Ablauf der Rest-Kulanzzeit wird Fenster zerstoert
+    now += 25_000;
+    timerSlot.active.fn();
+    assert.equal(destroyed, true);
+    assert.equal(ctrl.getSnapshot().hibernated, true);
+    assert.equal(ctrl.getSnapshot().hibernateCount, 1);
+    assert.equal(ctrl.getSnapshot().lastBlockReason, null);
+    assert.ok(events.includes('blocked:running-job:archive-scan:retry'));
+    assert.ok(events.includes('destroyed:close-to-tray'));
+  });
+
+  it('close-Handler blockiert das eigene destroy() beim Tray-Hibernate nicht und Re-Open bricht Timer ab', () => {
+    let visible = true;
+    let isDestroyed = false;
+    let isHibernatingDestroy = false;
+    let closePreventedCount = 0;
+    let timerFn: (() => void) | null = null;
+    const cancelReasons: string[] = [];
+
+    const fakeWindow = {
+      isVisible: () => visible,
+      isDestroyed: () => isDestroyed,
+      hide: () => {
+        visible = false;
+      },
+      show: () => {
+        visible = true;
+      },
+      destroy: () => {
+        // Selbst wenn ein close-Event ausgeloest wuerde, darf preventDefault nicht greifen
+        onClose({
+          preventDefault: () => {
+            closePreventedCount++;
+          },
+        });
+        isDestroyed = true;
+      },
+    };
+
+    const ctrl = createWindowHibernateController({
+      graceMs: 45_000,
+      getBlockReason: () => {
+        if (fakeWindow.isDestroyed()) return { reason: 'window-already-destroyed', retryable: false };
+        if (fakeWindow.isVisible()) return { reason: 'window-visible', retryable: false };
+        return null;
+      },
+      onCanceled: ({ reason }) => {
+        cancelReasons.push(reason);
+      },
+      onHibernate: () => {
+        isHibernatingDestroy = true;
+        try {
+          fakeWindow.destroy();
+        } finally {
+          isHibernatingDestroy = false;
+        }
+      },
+      setTimerFn: (fn) => {
+        timerFn = fn;
+        return 1;
+      },
+      clearTimerFn: () => {
+        timerFn = null;
+      },
+    });
+
+    const onClose = (event: { preventDefault: () => void }): void => {
+      if (isHibernatingDestroy) return;
+      event.preventDefault();
+      fakeWindow.hide();
+      ctrl.scheduleHibernate({ reason: 'close-to-tray' });
+    };
+
+    // Erster Close -> ins Tray verstecken, Timer startet
+    onClose({
+      preventDefault: () => {
+        closePreventedCount++;
+      },
+    });
+    assert.equal(closePreventedCount, 1);
+    assert.equal(visible, false);
+    assert.ok(timerFn);
+
+    // Re-Open vor Ablauf -> Timer sauber abgebrochen
+    fakeWindow.show();
+    ctrl.markWindowShown('window-show');
+    assert.equal(timerFn, null);
+    assert.deepEqual(cancelReasons, ['window-show']);
+
+    // Zweiter Close + Timer-Ablauf -> destroy() laeuft ohne preventDefault-Blockade durch
+    onClose({
+      preventDefault: () => {
+        closePreventedCount++;
+      },
+    });
+    assert.equal(closePreventedCount, 2);
+    assert.ok(timerFn);
+    (timerFn as () => void)();
+    assert.equal(isDestroyed, true);
+    assert.equal(closePreventedCount, 2);
+    assert.equal(ctrl.getSnapshot().hibernated, true);
+  });
 });
 
 describe('Typsicherer IPC-Vertrag (ipc-contract.ts & ipc-typed.ts)', () => {

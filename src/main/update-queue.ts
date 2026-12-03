@@ -16,10 +16,15 @@ import {
   type UpdateQueueItemInput,
   type UpdateQueueState,
 } from '../shared/update-queue-core.ts';
+import {
+  buildVerifiedPrefixRecord,
+  buildVerifiedVersionKeys,
+  type VerifiedUpdateVersionMap,
+} from '../shared/version-refinement-logic.ts';
 import { checkArchiveTargetCollision, linkPackageToArchive } from './archive-linker.ts';
 import { evaluatePackageAccess } from './auth-service.ts';
 import { loadCatalogWithLiveStatus } from './catalog-service.ts';
-import { getConfig } from './config.ts';
+import { getConfig, saveConfigAsync } from './config.ts';
 import { isAdminSessionActive, isProcessElevated, startAdminSession } from './elevated-helper.ts';
 import { broadcastIpcEvent } from './ipc-typed.ts';
 import { getProvider } from './providers/registry.ts';
@@ -60,8 +65,30 @@ export type EnqueueUpdatesServiceResult = {
   adminPrompt: EnqueueAdminPromptInfo;
 };
 
+const queueIdleListeners = new Set<() => void>();
+let lastQueueRunning = false;
+
+export function onQueueIdle(listener: () => void): () => void {
+  queueIdleListeners.add(listener);
+  return () => {
+    queueIdleListeners.delete(listener);
+  };
+}
+
 function broadcastQueueState(snapshot: UpdateQueueState): void {
+  const isNowRunning = Boolean(snapshot?.isRunning);
+  const becameIdle = lastQueueRunning && !isNowRunning;
+  lastQueueRunning = isNowRunning;
   broadcastIpcEvent(BrowserWindow.getAllWindows(), 'queue-updated', snapshot);
+  if (becameIdle) {
+    for (const listener of queueIdleListeners) {
+      try {
+        listener();
+      } catch {
+        // Listener-Fehler isolieren
+      }
+    }
+  }
 }
 
 async function saveUpdatedPackageToArchive(
@@ -122,6 +149,42 @@ async function saveUpdatedPackageToArchive(
   });
 }
 
+async function persistVerifiedPrefixAfterProviderUpdate({
+  entry,
+  packageManager,
+  packageId,
+  targetVersion,
+  archiveItemId = null,
+}: {
+  entry: UpdateQueueEntry;
+  packageManager: string;
+  packageId: string;
+  targetVersion: string;
+  archiveItemId?: string | null;
+}): Promise<void> {
+  const record = buildVerifiedPrefixRecord({
+    reportedVersion: null,
+    targetVersion,
+    previousVersion: entry.fromVersion || null,
+  });
+  if (!record) return;
+
+  const keys = buildVerifiedVersionKeys({
+    id: entry.itemId,
+    archiveItemId: archiveItemId || (entry.inArchive ? entry.itemId : null),
+    packageManager,
+    packageId,
+  });
+  if (keys.length === 0) return;
+
+  const cfg = getConfig();
+  const nextVerified: VerifiedUpdateVersionMap = { ...(cfg.verifiedUpdateVersions || {}) };
+  for (const key of keys) {
+    nextVerified[key] = record;
+  }
+  await saveConfigAsync({ verifiedUpdateVersions: nextVerified });
+}
+
 const executeQueueItem = createUpdateQueueExecutor({
   getConfig,
   loadCatalogWithLiveStatus,
@@ -132,6 +195,7 @@ const executeQueueItem = createUpdateQueueExecutor({
   uninstallSoftware,
   isAdminSessionActive,
   saveUpdatedPackageToArchive,
+  onProviderUpdateSucceeded: persistVerifiedPrefixAfterProviderUpdate,
   t,
 });
 

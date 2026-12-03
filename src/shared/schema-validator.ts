@@ -5,6 +5,8 @@
  * statt tief in der App TypeErrors auszuloesen.
  */
 
+import { sanitizeVerifiedUpdateVersions } from './version-refinement-logic.ts';
+
 export const SCHEMA_VERSIONS = Object.freeze({
   config: 1,
   state: 1,
@@ -177,6 +179,7 @@ export function validateConfigJson(
     'backgroundCheckOnStartup',
     'backgroundNotifyUpdates',
     'minimizeToTray',
+    'minimizeToTrayOnClose',
     'startWithWindows',
     'startMinimized',
     'autoUpdateEnabled',
@@ -224,7 +227,7 @@ export function validateConfigJson(
       warnings.push('config.json: field "autoExtensions" must be an array, reset to default');
       out.autoExtensions = Array.isArray(defaults.autoExtensions)
         ? [...defaults.autoExtensions]
-        : ['.exe', '.msi', '.zip'];
+        : ['.exe', '.msi', '.zip', '.7z', '.rar'];
     } else {
       out.autoExtensions = asStringArray(raw.autoExtensions);
     }
@@ -294,6 +297,15 @@ export function validateStateJson(
       out.notifiedUpdateVersions = {};
     } else {
       out.notifiedUpdateVersions = asStringMap(raw.notifiedUpdateVersions);
+    }
+  }
+
+  if (raw.verifiedUpdateVersions !== undefined) {
+    if (!isPlainObject(raw.verifiedUpdateVersions)) {
+      warnings.push('state.json: field "verifiedUpdateVersions" must be an object, reset to {}');
+      out.verifiedUpdateVersions = {};
+    } else {
+      out.verifiedUpdateVersions = sanitizeVerifiedUpdateVersions(raw.verifiedUpdateVersions);
     }
   }
 

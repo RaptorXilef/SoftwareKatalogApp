@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mergeMultiRootCatalogEntries, sortArchiveSetupFiles } from '../src/shared/multi-archive-logic.ts';
+import {
+  DEFAULT_AUTO_EXTENSIONS,
+  isStandardArchiveFile,
+  mergeMultiRootCatalogEntries,
+  sortArchiveSetupFiles,
+} from '../src/shared/multi-archive-logic.ts';
 import { parseWingetVersionsOutput } from '../src/shared/winget-parser.ts';
 
 describe('sortArchiveSetupFiles & mergeMultiRootCatalogEntries', () => {
@@ -15,6 +20,27 @@ describe('sortArchiveSetupFiles & mergeMultiRootCatalogEntries', () => {
       'C:\\Archive\\App\\App_v2.0.0.msi',
       'C:\\Archive\\App\\App_v1.10.2.zip',
       'C:\\Archive\\App\\App_v1.9.5.exe',
+    ]);
+  });
+
+  it('recognizes .7z and .rar archive files and sorts 1805/1805b/1806 cleanly', () => {
+    assert.deepEqual(DEFAULT_AUTO_EXTENSIONS, ['.exe', '.msi', '.zip', '.7z', '.rar']);
+    assert.equal(isStandardArchiveFile('EOS_R6_1805b.7z'), true);
+    assert.equal(isStandardArchiveFile('HP_BIOS_1805.rar'), true);
+    assert.equal(isStandardArchiveFile('tool_v2.zip'), true);
+    assert.equal(isStandardArchiveFile('setup.exe'), false);
+
+    const files = [
+      'C:\\Archive\\FW\\HP_BIOS_1805.rar',
+      'C:\\Archive\\FW\\EOS_R6_1806.zip',
+      'C:\\Archive\\FW\\EOS_R6_1805b.7z',
+      'C:\\Archive\\FW\\EOS_R6_1805a.7z',
+    ];
+    assert.deepEqual(sortArchiveSetupFiles(files), [
+      'C:\\Archive\\FW\\EOS_R6_1806.zip',
+      'C:\\Archive\\FW\\EOS_R6_1805b.7z',
+      'C:\\Archive\\FW\\EOS_R6_1805a.7z',
+      'C:\\Archive\\FW\\HP_BIOS_1805.rar',
     ]);
   });
 

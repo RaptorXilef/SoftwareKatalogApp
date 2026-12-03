@@ -1,6 +1,7 @@
 import { getSelectedDownloadableArchiveItems, matchesCatalogStatusFilter } from '../../shared/catalog-filter-logic.ts';
 import { buildCatalogTableRowModel, getCatalogTableColumns } from '../../shared/catalog-table-logic.ts';
 import { getInstallModeBadge } from '../../shared/installer-logic.ts';
+import { isStandardArchiveFile } from '../../shared/multi-archive-logic.ts';
 import { formatScanProgressBanner, formatSourceNameList } from '../../shared/scan-progress-logic.ts';
 import { scoreCatalogItem } from '../../shared/search.ts';
 import {
@@ -453,6 +454,8 @@ function renderCardHtml(item, st) {
     secondaryTag = `<span class="card-chip">${escapeHTML(t('cards.chipPortable'))}</span>`;
   } else if (item.softwareType === 'driver') {
     secondaryTag = `<span class="card-chip">${escapeHTML(t('cards.chipDriver'))}</span>`;
+  } else if (item.inArchive && item.lastFiles?.[0] && isStandardArchiveFile(item.lastFiles[0])) {
+    secondaryTag = `<span class="card-chip" title="${escapeHTML(t('cards.chipArchivePackageTitle'))}">📦 ${escapeHTML(t('cards.chipArchivePackage'))}</span>`;
   }
 
   let originTag = '';
