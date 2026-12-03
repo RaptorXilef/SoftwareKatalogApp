@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.38.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.37.0...v1.38.0) (2026-12-03)
+
+### 🚀 Features
+
+* **core:** add tray window hibernation, cache caps, and incremental TypeScript IPC contract ([c7afe14](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/c7afe14c8e3a800f3e8d58e0aeac93a41cf103d1))
+
+### 🐛 Bug Fixes
+
+* **types:** annotate Record index types for providers-search and fetch-software-metadata ([e652d39](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/e652d39d0cb3184fbfb90575d50fcfac5097e84f))
+
+### ⚙️ Refactoring
+
+* **typescript:** migrate all src/shared modules and complete 100% typed IPC bridge (Etappe 2A) ([042ef00](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/042ef00629d4516e0068aa7d1b4432b1e20b6e39))
+
 ## [1.37.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.36.0...v1.37.0) (2026-12-02)
 
 ### 🚀 Features
