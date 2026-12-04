@@ -27,6 +27,7 @@ import {
   normalizeProviderId,
 } from './provider-lifecycle-logic.ts';
 import { compareVersions, extractVersion } from './version.ts';
+import { isZeroPaddedPeVersionMatch, pickMorePreciseInstalledVersion } from './version-refinement-logic.ts';
 
 export type KnownProviderDisplayId =
   | 'archive'
@@ -871,7 +872,8 @@ export function buildUnifiedPackages({
     const pcVer = matchedPc?.installedVersion
       ? extractVersion(matchedPc.installedVersion) || matchedPc.installedVersion
       : null;
-    const installedVersion = pcVer || item.installedVersion || null;
+    const itemVer = item.installedVersion ? extractVersion(item.installedVersion) || item.installedVersion : null;
+    const installedVersion = pickMorePreciseInstalledVersion(pcVer, itemVer);
 
     const rejectedBindings = normalizeRejectedBindings(item.rejectedBindings);
     const manualBindings = deriveManualBindingsFromItem(item);
@@ -1207,11 +1209,22 @@ export function getPackageStatus<TRule extends IgnoreRuleLike = IgnoreEntry>(
 
   const isArchiveItem = Boolean(item.inArchive || item.origin === 'archive' || item.origin === 'both');
 
+  const archiveMatchesZeroPaddedPe = Boolean(
+    archiveVersion && localVersion && isZeroPaddedPeVersionMatch(archiveVersion, localVersion)
+  );
   const hasArchiveUpdate = Boolean(
-    item.isInstalled && archiveVersion && localVersion && compareVersions(archiveVersion, localVersion, depth) > 0
+    item.isInstalled &&
+      archiveVersion &&
+      localVersion &&
+      !archiveMatchesZeroPaddedPe &&
+      compareVersions(archiveVersion, localVersion, depth) > 0
   );
   const isPcNewer = Boolean(
-    item.isInstalled && archiveVersion && localVersion && compareVersions(archiveVersion, localVersion, depth) < 0
+    item.isInstalled &&
+      archiveVersion &&
+      localVersion &&
+      !archiveMatchesZeroPaddedPe &&
+      compareVersions(archiveVersion, localVersion, depth) < 0
   );
 
   const hasKnownUpgradeFlag = Boolean(item.hasWingetUpgrade || item.hasProviderUpgrade);
@@ -1223,7 +1236,9 @@ export function getPackageStatus<TRule extends IgnoreRuleLike = IgnoreEntry>(
       const parsedWeb = extractVersion(webVersion);
       const parsedLocal = extractVersion(localVersion);
       if (parsedWeb && parsedLocal) {
-        const cmp = compareVersions(parsedWeb, parsedLocal, depth);
+        const cmp = isZeroPaddedPeVersionMatch(parsedWeb, parsedLocal)
+          ? 0
+          : compareVersions(parsedWeb, parsedLocal, depth);
         if (cmp > 0) {
           hasInstalledWebUpdate = true;
         } else if (cmp === 0) {
@@ -1240,13 +1255,21 @@ export function getPackageStatus<TRule extends IgnoreRuleLike = IgnoreEntry>(
   }
 
   const hasArchiveWebUpdate = Boolean(
-    isArchiveItem && webVersion && (!archiveVersion || compareVersions(webVersion, archiveVersion, depth) > 0)
+    isArchiveItem &&
+      webVersion &&
+      (!archiveVersion ||
+        (!isZeroPaddedPeVersionMatch(webVersion, archiveVersion) &&
+          compareVersions(webVersion, archiveVersion, depth) > 0))
   );
 
   let hasWebUpdate = false;
   if (item.origin === 'remote') {
     hasWebUpdate = Boolean(
-      item.isInstalled && webVersion && localVersion && compareVersions(webVersion, localVersion, depth) > 0
+      item.isInstalled &&
+        webVersion &&
+        localVersion &&
+        !isZeroPaddedPeVersionMatch(webVersion, localVersion) &&
+        compareVersions(webVersion, localVersion, depth) > 0
     );
   } else if (item.origin === 'pc') {
     hasWebUpdate = hasInstalledWebUpdate;

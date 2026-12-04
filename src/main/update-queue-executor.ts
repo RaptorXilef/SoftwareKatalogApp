@@ -3,7 +3,7 @@ import type { CatalogItem } from '../shared/ipc-contract.ts';
 import { resolveUpdateExecutionTarget } from '../shared/multi-provider-logic.ts';
 import type { PolicyAction, PolicyEvaluationResult, PolicyPackageSubject } from '../shared/policy-logic.ts';
 import { isIsolatedProvider, normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
-import { canDownloadOnline } from '../shared/unified-packages.ts';
+import { canDownloadOnline, getBaseName } from '../shared/unified-packages.ts';
 import type {
   UpdateQueueEntry,
   UpdateQueueExecutionResult,
@@ -440,7 +440,7 @@ export function createUpdateQueueExecutor(
       }
 
       let setupFile = catItem.lastFiles?.[0] || '';
-      let targetVersion: string | null = setupFile ? extractVersion(setupFile) : null;
+      let targetVersion: string | null = setupFile ? extractVersion(getBaseName(setupFile)) : null;
 
       if (entry.hasWebUpdate && canDownloadOnline({ ...catItem, inArchive: true })) {
         onProgress?.(null, tr(translateFn, 'queue.stepDownloadingArchive', {}, 'Lade Online-Update ins Archiv...'));

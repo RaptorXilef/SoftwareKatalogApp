@@ -22,9 +22,11 @@ export interface VerifiedVersionKeyInput {
   id?: string | null;
   itemId?: string | null;
   archiveItemId?: string | null;
+  name?: string | null;
   packageManager?: string | null;
   packageId?: string | null;
   wingetId?: string | null;
+  providerBindings?: readonly ({ provider?: unknown; packageId?: unknown } | null | undefined)[] | null;
 }
 
 export interface ResolveEffectiveVersionOptions {
@@ -37,6 +39,17 @@ export interface ResolveEffectiveVersionResult {
   version: string;
   fromVerifiedFallback: boolean;
   staleKeys: string[];
+}
+
+function normalizeVerifiedNameKey(rawName: string | null | undefined): string {
+  const clean = String(rawName || '')
+    .trim()
+    .replace(/\s+\(?(?:x64|x86|arm64|64-?bit|32-?bit|current user|user|portable)\)?/gi, '')
+    .replace(/\s+v?\d+(?:\.\d+)+.*$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9äöüß]+/g, ' ')
+    .trim();
+  return clean.length >= 3 ? clean : '';
 }
 
 function parsePureNumericSegments(rawVersion: string | null | undefined): number[] | null {
@@ -59,6 +72,28 @@ function normalizePeVersionString(rawVersion: string | null | undefined): string
     return extracted.slice(0, -2);
   }
   return extracted;
+}
+
+/**
+ * Erkennt Windows-PE-Null-Padding zwischen 4-Segment-Build-Version (`Major.Minor.0.Build`, z. B. "1.34.0.84")
+ * und der zugehoerigen 3-Segment-Release-Version (`Major.Minor.Build`, z. B. "1.34.84").
+ * Bewahrt echte Patch-Updates (`1.34.0.84` vs. `1.34.85`, `1.34.1`, `1.35`).
+ */
+export function isZeroPaddedPeVersionMatch(vA: string | null | undefined, vB: string | null | undefined): boolean {
+  const partsA = parsePureNumericSegments(vA);
+  const partsB = parsePureNumericSegments(vB);
+  if (!partsA || !partsB) return false;
+
+  const checkFourVsThree = (four: number[], three: number[]): boolean =>
+    four.length === 4 &&
+    three.length === 3 &&
+    four[0] === three[0] &&
+    four[1] === three[1] &&
+    four[2] === 0 &&
+    four[3] > 0 &&
+    four[3] === three[2];
+
+  return checkFourVsThree(partsA, partsB) || checkFourVsThree(partsB, partsA);
 }
 
 /**
@@ -97,6 +132,50 @@ export function isRefinedVersionOfPrefix(
     }
   }
   return hasPositiveTail;
+}
+
+/**
+ * Prueft, ob eine lokal gemeldete Version (`reportedVersion`, z. B. "1.34" oder "1.34.0.84")
+ * zu einer verifizierten Zielversion (`targetVersion`, z. B. "1.34.84") passt.
+ */
+export function isCompatibleReportedVersion(
+  reportedVersion: string | null | undefined,
+  targetVersion: string | null | undefined
+): boolean {
+  return (
+    isRefinedVersionOfPrefix(reportedVersion, targetVersion) ||
+    isZeroPaddedPeVersionMatch(reportedVersion, targetVersion)
+  );
+}
+
+/**
+ * Waehlt beim Zusammenfuehren von PC-Scan-Version (`primaryVer`) und Archiv-Cache-Version (`secondaryVer`)
+ * die praezisere Variante, ohne echte Versionswechsel zu blockieren.
+ * Beispiel: `primaryVer = "1.34"` + `secondaryVer = "1.34.84"` -> `"1.34.84"`,
+ * aber `primaryVer = "1.35.0"` + `secondaryVer = "1.34.84"` -> `"1.35.0"`.
+ */
+export function pickMorePreciseInstalledVersion(
+  primaryVer: string | null | undefined,
+  secondaryVer: string | null | undefined
+): string | null {
+  const cleanPrimary = String(primaryVer || '').trim();
+  const cleanSecondary = String(secondaryVer || '').trim();
+  if (!cleanPrimary) return cleanSecondary || null;
+  if (!cleanSecondary) return cleanPrimary;
+
+  if (isRefinedVersionOfPrefix(cleanPrimary, cleanSecondary)) {
+    return cleanSecondary;
+  }
+  const primaryParts = parsePureNumericSegments(cleanPrimary);
+  const secondaryParts = parsePureNumericSegments(cleanSecondary);
+  if (
+    primaryParts?.length === 4 &&
+    secondaryParts?.length === 3 &&
+    isZeroPaddedPeVersionMatch(cleanPrimary, cleanSecondary)
+  ) {
+    return cleanSecondary;
+  }
+  return cleanPrimary;
 }
 
 /**
@@ -165,6 +244,20 @@ export function buildVerifiedVersionKeys(input: VerifiedVersionKeyInput | null |
     push(`pm:${pm}:${pid}`);
   }
 
+  if (Array.isArray(input.providerBindings)) {
+    for (const binding of input.providerBindings) {
+      const bPm = String(binding?.provider || '')
+        .trim()
+        .toLowerCase();
+      const bPid = String(binding?.packageId || '')
+        .trim()
+        .toLowerCase();
+      if (bPm && bPid && bPm !== 'archive' && bPm !== 'registry') {
+        push(`pm:${bPm}:${bPid}`);
+      }
+    }
+  }
+
   const archiveId = String(input.archiveItemId || '').trim();
   if (archiveId) {
     push(`archive:${archiveId}`);
@@ -173,11 +266,16 @@ export function buildVerifiedVersionKeys(input: VerifiedVersionKeyInput | null |
   const itemId = String(input.itemId || input.id || '').trim();
   if (itemId) {
     const lowerId = itemId.toLowerCase();
-    if (!lowerId.startsWith('pm:') && !lowerId.startsWith('archive:')) {
+    if (!lowerId.startsWith('pm:') && !lowerId.startsWith('archive:') && !lowerId.startsWith('name:')) {
       push(`id:${lowerId}`);
     } else {
       push(lowerId);
     }
+  }
+
+  const normName = normalizeVerifiedNameKey(input.name);
+  if (normName) {
+    push(`name:${normName}`);
   }
 
   return keys;
@@ -196,7 +294,7 @@ export function sanitizeVerifiedUpdateVersions(raw: unknown): VerifiedUpdateVers
     const reported = extractVersion(typeof rec.reportedVersion === 'string' ? rec.reportedVersion : '');
     const verified = extractVersion(typeof rec.verifiedVersion === 'string' ? rec.verifiedVersion : '');
     if (!reported || !verified) continue;
-    if (!isRefinedVersionOfPrefix(reported, verified)) continue;
+    if (!isCompatibleReportedVersion(reported, verified)) continue;
     const updatedAt = Number(rec.updatedAt);
     out[cleanKey] = {
       reportedVersion: reported,
@@ -228,7 +326,7 @@ export function buildVerifiedPrefixRecord({
   if (!targetParts || targetParts.length < 3) return null;
 
   const normReported = extractVersion(reportedVersion || '');
-  if (normReported && isRefinedVersionOfPrefix(normReported, normTarget)) {
+  if (normReported && isCompatibleReportedVersion(normReported, normTarget)) {
     return {
       reportedVersion: normReported,
       verifiedVersion: normTarget,
@@ -258,9 +356,9 @@ export function buildVerifiedPrefixRecord({
 }
 
 /**
- * Loest fuer eine gemeldete lokale Version (z. B. "1.34") den ggf. gespeicherten
+ * Loest fuer eine gemeldete lokale Version (z. B. "1.34" oder "1.34.0.84") den ggf. gespeicherten
  * Post-Update-Praefix-Fallback (z. B. "1.34.84") auf.
- * Sobald sich die gemeldete Version aendert, werden veraltete Schluessel als `staleKeys` gemeldet.
+ * Sobald sich die gemeldete Version auf einen anderen Stand aendert, werden veraltete Schluessel als `staleKeys` gemeldet.
  */
 export function resolveEffectiveInstalledVersion({
   reportedVersion,
@@ -276,10 +374,20 @@ export function resolveEffectiveInstalledVersion({
   for (const key of keys) {
     const entry = verifiedMap[key];
     if (!entry) continue;
-    if (entry.reportedVersion === cleanReported && isRefinedVersionOfPrefix(cleanReported, entry.verifiedVersion)) {
+    if (
+      (entry.reportedVersion === cleanReported || isZeroPaddedPeVersionMatch(cleanReported, entry.verifiedVersion)) &&
+      isCompatibleReportedVersion(cleanReported, entry.verifiedVersion)
+    ) {
       return {
         version: entry.verifiedVersion,
         fromVerifiedFallback: true,
+        staleKeys: [],
+      };
+    }
+    if (cleanReported === entry.verifiedVersion) {
+      return {
+        version: cleanReported,
+        fromVerifiedFallback: false,
         staleKeys: [],
       };
     }

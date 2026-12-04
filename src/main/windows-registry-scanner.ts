@@ -26,7 +26,9 @@ import { validateRegistryDumpJson } from '../shared/schema-validator.ts';
 import { compareVersions, extractVersion } from '../shared/version.ts';
 import {
   buildVerifiedVersionKeys,
+  isCompatibleReportedVersion,
   isShortRegistryVersion,
+  isZeroPaddedPeVersionMatch,
   resolveEffectiveInstalledVersion,
   type VerifiedUpdateVersionMap,
 } from '../shared/version-refinement-logic.ts';
@@ -203,6 +205,8 @@ export async function scanLocalVersions({
 
       psScript += `
         $ver = $null
+        $icon = ''
+        $loc = ''
         $names = @(${psNames})
         foreach ($name in $names) {
           if ([string]::IsNullOrWhiteSpace($name)) { continue }
@@ -213,13 +217,22 @@ export async function scanLocalVersions({
             $m2 = ($disp.Length -ge 5) -and ($disp.Length -ge ($name.Length * 0.8)) -and ($name -match [regex]::Escape($disp))
             $m1 -or $m2
           } | Select-Object -First 1
-          if ($match) { $ver = $match.DisplayVersion; break }
+          if ($match) {
+            $ver = $match.DisplayVersion
+            $icon = [string]$match.DisplayIcon
+            $loc = [string]$match.InstallLocation
+            break
+          }
         }
         if (-not $ver -and '${safePath}') {
           $v = (Get-Item -LiteralPath '${safePath}' -ErrorAction SilentlyContinue).VersionInfo
           if ($v) { $ver = if ($v.FileVersion) { $v.FileVersion } else { $v.ProductVersion } }
         }
-        if ($ver) { Write-Output "${t.id}|$ver" }
+        if ($ver) {
+          $safeIcon = ($icon -replace '\\|', '') -replace '[\\r\\n]+', ' '
+          $safeLoc = ($loc -replace '\\|', '') -replace '[\\r\\n]+', ' '
+          Write-Output "${t.id}|$ver|$safeIcon|$safeLoc"
+        }
       `;
     }
 
@@ -232,27 +245,48 @@ export async function scanLocalVersions({
     let updatedCount = 0;
 
     for (const line of stdout.split(/\r?\n/)) {
-      const [rawId, rawVer] = line.split('|');
+      const [rawId, rawVer, rawIcon = '', rawLoc = ''] = line.split('|');
       const id = rawId ? rawId.trim() : '';
       if (!id || !rawVer) continue;
       let ver = extractVersion(rawVer);
       if (!ver) continue;
 
       const target = targetById.get(id);
-      if (target?.path && isShortRegistryVersion(ver)) {
-        const refined = await refineShortVersionFromExe(ver, target.path);
+      const catItem = catalogById.get(id);
+      if (isShortRegistryVersion(ver)) {
+        let refined: string | null = null;
+        if (target?.path) {
+          refined = await refineShortVersionFromExe(ver, target.path);
+        }
+        if (!refined && (rawIcon.trim() || rawLoc.trim())) {
+          const [peRefined] = await refineRegistryEntriesWithPeVersions(
+            [
+              {
+                displayName: catItem?.name || target?.names[0] || '',
+                displayVersion: ver,
+                displayIcon: rawIcon.trim(),
+                installLocation: rawLoc.trim(),
+              },
+            ],
+            { signal: job?.signal || null }
+          );
+          if (peRefined?.displayVersion && peRefined.displayVersion !== ver) {
+            refined = peRefined.displayVersion;
+          }
+        }
         if (refined) {
           ver = refined;
         }
       }
 
-      const catItem = catalogById.get(id);
       const keys = buildVerifiedVersionKeys({
         id,
         archiveItemId: id,
+        name: catItem?.name,
         packageManager: catItem?.packageManager,
         packageId: catItem?.packageId,
         wingetId: catItem?.wingetId,
+        providerBindings: catItem?.providerBindings,
       });
       const resolved = resolveEffectiveInstalledVersion({
         reportedVersion: ver,
@@ -541,12 +575,36 @@ export async function readRegistryUninstallEntries(signal: AbortSignal | null = 
 async function syncArchiveInstalledVersionsAsync(programs: readonly InstalledApp[]): Promise<void> {
   const cfg = getConfig();
   const nextVersions: Record<string, string> = { ...(cfg.installedVersions || {}) };
+  const verifiedMap = cfg.verifiedUpdateVersions || {};
   let changed = false;
 
   for (const prog of programs) {
     if (prog.archiveItemId && prog.installedVersion) {
-      const normalized = extractVersion(prog.installedVersion) || prog.installedVersion;
-      if (nextVersions[prog.archiveItemId] !== normalized) {
+      let normalized = extractVersion(prog.installedVersion) || prog.installedVersion;
+      const keys = buildVerifiedVersionKeys({
+        id: prog.id,
+        archiveItemId: prog.archiveItemId,
+        name: prog.name,
+        packageManager: prog.packageManager,
+        packageId: prog.packageId,
+        providerBindings: prog.providerBindings,
+      });
+      const resolved = resolveEffectiveInstalledVersion({
+        reportedVersion: normalized,
+        keys,
+        verifiedMap,
+      });
+      if (resolved.fromVerifiedFallback && resolved.version) {
+        normalized = resolved.version;
+      }
+
+      const prev = nextVersions[prog.archiveItemId];
+      // Verifizierte praezisere Archiv-Version nicht auf gekuerztes Praefix oder 4-Segment-Null-Padding zurueckdruecken
+      if (prev && prev !== normalized && isCompatibleReportedVersion(normalized, prev)) {
+        continue;
+      }
+
+      if (prev !== normalized) {
         nextVersions[prog.archiveItemId] = normalized;
         changed = true;
       }
@@ -575,8 +633,10 @@ function applyVerifiedPrefixVersionsToPrograms(
     const keys = buildVerifiedVersionKeys({
       id: prog.id,
       archiveItemId: prog.archiveItemId,
+      name: prog.name,
       packageManager: prog.packageManager,
       packageId: prog.packageId,
+      providerBindings: prog.providerBindings,
     });
     const resolved = resolveEffectiveInstalledVersion({
       reportedVersion: reported,
@@ -594,7 +654,8 @@ function applyVerifiedPrefixVersionsToPrograms(
     const avail = String(prog.availableVersion || '').trim();
     const parsedAvail = avail && !isUnknownVersionString(avail) ? extractVersion(avail) || avail : '';
     const stillHasUpdate = parsedAvail
-      ? compareVersions(parsedAvail, resolved.version, versionCompareDepth) > 0
+      ? !isZeroPaddedPeVersionMatch(parsedAvail, resolved.version) &&
+        compareVersions(parsedAvail, resolved.version, versionCompareDepth) > 0
       : false;
 
     return {
@@ -1267,7 +1328,16 @@ export async function checkOnlineProviderUpgrades({
     const now = Date.now();
     const checkedProviderSet = new Set(targets.map((p) => p.id));
 
-    const updatedPrograms = prevSnap.programs.map((prog) => {
+    const verifiedSnap = applyVerifiedPrefixVersionsToPrograms(
+      prevSnap.programs as MergedProgramWithIcon[],
+      cfg.verifiedUpdateVersions,
+      depth
+    );
+    if (verifiedSnap.staleKeys.length > 0) {
+      await pruneStaleVerifiedUpdateKeysAsync(verifiedSnap.staleKeys);
+    }
+
+    const updatedPrograms = verifiedSnap.programs.map((prog) => {
       const existingBindings = Array.isArray(prog.providerBindings) ? prog.providerBindings : [];
       const fallbackBinding =
         prog.packageManager && prog.packageId
@@ -1322,8 +1392,10 @@ export async function checkOnlineProviderUpgrades({
       const directHitIsNewer = Boolean(
         directHit &&
           (!parsedInst ||
-            compareVersions(parsedDirectAvail, parsedInst, depth) > 0 ||
-            (compareVersions(parsedDirectAvail, parsedInst, depth) === 0 && Boolean(prog.installedVersionIsLowerBound)))
+            (!isZeroPaddedPeVersionMatch(parsedDirectAvail, parsedInst) &&
+              (compareVersions(parsedDirectAvail, parsedInst, depth) > 0 ||
+                (compareVersions(parsedDirectAvail, parsedInst, depth) === 0 &&
+                  Boolean(prog.installedVersionIsLowerBound)))))
       );
 
       return {
@@ -1349,6 +1421,7 @@ export async function checkOnlineProviderUpgrades({
     clustered.sort((a, b) => a.name.localeCompare(b.name, 'de', { sensitivity: 'base', numeric: true }));
 
     const scannedAt = Date.now();
+    await syncArchiveInstalledVersionsAsync(clustered);
     await saveInstalledSnapshotAsync(clustered, scannedAt);
 
     const stats = {

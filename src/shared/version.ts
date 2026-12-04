@@ -1,7 +1,10 @@
 const ARCH_OR_NOISE_RE =
-  /(?:^|[\s._(\-[/])(?:x64|x86|amd64|arm64|aarch64|win64|win32|win10|win11|ia32|i386|i586|i686|64-?bit|32-?bit|sha256|sha512|sha1|md5|utf-?8|utf-?16|mp3|mp4|h264|h265|x264|x265|7z)(?=$|[\s._)\-[/])/gi;
+  /(?:^|[\s._(\-[/<>"':;,\\])(?:x86[_-]?64|x86[_-]?32|win-?x64|win-?x86|win-?arm64|x64|x86|amd64|arm64|aarch64|win64|win32|win10|win11|ia32|i386|i586|i686|64-?bit|32-?bit|sha256|sha512|sha1|md5|utf-?8|utf-?16|mp3|mp4|h264|h265|x264|x265|2d|3d|4k|8k|7z)(?=$|[\s._)\-\]/<>"':;,(\\])/gi;
 
-const KNOWN_FILE_EXT_RE = /\.(?:tar\.gz|tar\.xz|tar\.bz2|exe|msi|msix|msixbundle|appx|zip|7z|rar|gz|xz|cab|iso)$/i;
+const KNOWN_FILE_EXT_RE =
+  /\.(?:tar\.gz|tar\.xz|tar\.bz2|tar\.zst|exe|msi|msix|msixbundle|appx|zip|7z|rar|gz|xz|bz2|zst|cab|iso|dmg|pkg|deb|rpm|appimage)$/i;
+
+const COMMA_VERSION_RE = /^\s*v?\d+(?:\s*,\s*\d+){1,3}\s*$/i;
 
 const PRERELEASE_RANKS: Readonly<Record<string, number>> = Object.freeze({
   dev: 1,
@@ -23,16 +26,19 @@ const DASH_BUILD_RE = /^(\d+)-(\d+)$/;
 const LEADING_DIGITS_RE = /^(\d+)/;
 
 const DOTTED_VERSION_RE =
-  /(\d+(?:\.\d+)+(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?(?=$|[\s._)\-[/]))/i;
+  /(\d+(?:\.\d+)+(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?(?=$|[\s._)\-\]/<>"':;,(\\]))/i;
 
 const EXACT_SINGLE_VERSION_RE =
   /^v?(\d+(?:-\d+)?(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?)$/i;
 
 const MARKED_SINGLE_VERSION_RE =
-  /(?:^|[\s._(\-[/])(?:v(?:er(?:sion)?)?|release|rev|build)[\s._:-]*(\d+(?:-\d+)?(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?)(?=$|[\s._)\-[/])/i;
+  /(?:^|[\s._(\-[/<>"':;,\\])(?:v(?:er(?:sion)?)?|release|rev|build)[\s._:-]*(\d+(?:-\d+)?(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?)(?=$|[\s._)\-\]/<>"':;,(\\])/i;
+
+const LEADING_SINGLE_VERSION_RE =
+  /^v?(\d{2,}(?:-\d+)?(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?)(?!\.\d)(?=$|[\s._)\-\]/<>"':;,(\\])/i;
 
 const DELIMITED_SINGLE_VERSION_RE =
-  /(?:[\s._(\-[/])(\d+(?:-\d+)?(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?)(?=$|[\s._)\-[/])/i;
+  /(?:[\s._(\-[/<>"':;,\\])(\d+(?:-\d+)?(?:-(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot)(?:[._-]?\d+)?|[a-z])?)(?=$|[\s._)\-\]/<>"':;,(\\])/i;
 
 export type VersionComparison = -1 | 0 | 1;
 
@@ -67,7 +73,7 @@ export function extractVersion(text: unknown): string | null {
   if (!trimmed) return null;
   if (PLAIN_DOTTED_VERSION_RE.test(trimmed)) return trimmed;
 
-  const cleaned = trimmed.includes(',') ? trimmed.replace(/,\s*/g, '.') : trimmed;
+  const cleaned = COMMA_VERSION_RE.test(trimmed) ? trimmed.replace(/\s*,\s*/g, '.') : trimmed;
   if (PLAIN_DOTTED_VERSION_RE.test(cleaned)) return cleaned;
 
   const withoutExt = cleaned.replace(KNOWN_FILE_EXT_RE, '').trim();
@@ -81,7 +87,7 @@ export function extractVersion(text: unknown): string | null {
   const multiMatch = strippedNoise.match(DOTTED_VERSION_RE);
   if (multiMatch?.[1]) return multiMatch[1];
 
-  // 2. Reiner Versions-String (z. B. "1", "v2", "1805", "1805b", "2412-123", "1805-beta")
+  // 2. Reiner Versions-String (z. B. "1", "v2", "1805", "1805b", "2609b", "2412-123", "1805-beta")
   const exactSingle = trimmedNoise.match(EXACT_SINGLE_VERSION_RE);
   if (exactSingle?.[1]) return exactSingle[1];
 
@@ -89,7 +95,11 @@ export function extractVersion(text: unknown): string | null {
   const markedSingle = strippedNoise.match(MARKED_SINGLE_VERSION_RE);
   if (markedSingle?.[1]) return markedSingle[1];
 
-  // 4. Freistehende Ganzzahl-/Build-/Revision-Version nach Trennzeichen (z. B. "EOS_R6_1805b.7z", "HP_BIOS_1805.rar")
+  // 4. Fuehrende Ganzzahl-/Revisions-Version am String-Anfang (z. B. "2609b - Windows", "2609b (released)")
+  const leadingSingle = trimmedNoise.match(LEADING_SINGLE_VERSION_RE);
+  if (leadingSingle?.[1]) return leadingSingle[1];
+
+  // 5. Freistehende Ganzzahl-/Build-/Revision-Version nach Trennzeichen (z. B. "dolphin_2609b-x64.7z", "HP_BIOS_1805.rar")
   const delimitedSingle = strippedNoise.match(DELIMITED_SINGLE_VERSION_RE);
   if (delimitedSingle?.[1]) return delimitedSingle[1];
 

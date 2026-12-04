@@ -2023,7 +2023,9 @@ function renderDetailModalCore(
     const chosenVersion =
       selectedProviderVersion ||
       (activeSource?.kind === 'provider' && activeSource.version ? activeSource.version : '') ||
-      (item.isInstalled && st.hasWebUpdate ? st.webVersion || '' : '');
+      st.webVersion ||
+      st.archiveVersion ||
+      '';
     const shouldUpgrade = selectedProviderVersion
       ? Boolean(item.isInstalled && st.localVersion && compareVersions(selectedProviderVersion, st.localVersion, 0) > 0)
       : Boolean(item.isInstalled && (st.hasWebUpdate || activeSource?.kind === 'provider'));
@@ -2032,6 +2034,8 @@ function renderDetailModalCore(
       upgrade: shouldUpgrade,
       version: selectedProviderVersion || '',
       targetVersion: chosenVersion,
+      previousVersion: st.localVersion || '',
+      archiveItemId: item.inArchive ? item.id : matchedArchive?.id || null,
       silent: useSilent,
       itemName: item.name,
       pinnedProvider: item.pinnedProvider || null,

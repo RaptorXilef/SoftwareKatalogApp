@@ -1,12 +1,12 @@
 import type { CatalogItem, ProviderBinding } from '../shared/ipc-contract.ts';
 import { resolveUpdateExecutionTarget } from '../shared/multi-provider-logic.ts';
 import { isIsolatedProvider, normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
-import { canDownloadOnline, getPackageStatus } from '../shared/unified-packages.ts';
+import { canDownloadOnline, getBaseName, getPackageStatus } from '../shared/unified-packages.ts';
 import { extractVersion } from '../shared/version.ts';
 import { checkArchiveTargetCollision, linkPackageToArchive } from './archive-linker.ts';
 import { evaluatePackageAccess } from './auth-service.ts';
 import { loadCatalogWithLiveStatus } from './catalog-service.ts';
-import { getConfig } from './config.ts';
+import { getConfig, persistVerifiedUpdateVersionAsync } from './config.ts';
 import { isAdminSessionActive, isProcessElevated, startAdminSession } from './elevated-helper.ts';
 import { createJob } from './jobs.ts';
 import { getProvider } from './providers/registry.ts';
@@ -444,7 +444,7 @@ export async function batchUpdatePackages(
         }
 
         let setupFile = catItem.lastFiles?.[0] || '';
-        let targetVersion: string | null = setupFile ? extractVersion(setupFile) : null;
+        let targetVersion: string | null = setupFile ? extractVersion(getBaseName(setupFile)) : null;
 
         if (task.hasWebUpdate && canDownloadOnline({ ...catItem, inArchive: true })) {
           job.update(basePct, `${prefix}: Lade Online-Update ins Archiv...`);
@@ -492,11 +492,12 @@ export async function batchUpdatePackages(
             const archiveProv = archivePm ? getProvider(archivePm) : null;
             if (archiveProv?.capabilities?.install && archivePkgId && typeof archiveProv.install === 'function') {
               job.update(basePct + 50 / allowedEntries.length, `${prefix}: Aktualisiere via ${archiveProv.name}...`);
+              const provTargetVer = execTarget.targetVersion || task.toVersion || catItem.webVersion || '';
               instRes =
                 typeof archiveProv.upgrade === 'function'
                   ? await archiveProv.upgrade(archivePkgId, {
                       silent: forceSilent,
-                      targetVersion: execTarget.targetVersion || task.toVersion || catItem.webVersion || '',
+                      targetVersion: provTargetVer,
                       itemName: catItem.name,
                       signal: job.signal,
                       useJob: false,
@@ -504,11 +505,31 @@ export async function batchUpdatePackages(
                   : await archiveProv.install(archivePkgId, {
                       upgrade: true,
                       silent: forceSilent,
-                      targetVersion: execTarget.targetVersion || task.toVersion || catItem.webVersion || '',
+                      targetVersion: provTargetVer,
                       itemName: catItem.name,
                       signal: job.signal,
                       useJob: false,
                     });
+              if (instRes?.success && !instRes.canceled && provTargetVer) {
+                try {
+                  await persistVerifiedUpdateVersionAsync({
+                    reportedVersion: null,
+                    targetVersion: provTargetVer,
+                    previousVersion: catItem.installedVersion || null,
+                    archiveItemId: catItem.id || task.id,
+                    keyInput: {
+                      id: catItem.id || task.id,
+                      archiveItemId: catItem.id || task.id,
+                      name: catItem.name || taskName,
+                      packageManager: archivePm,
+                      packageId: archivePkgId,
+                      providerBindings: catItem.providerBindings,
+                    },
+                  });
+                } catch {
+                  // Ignorieren
+                }
+              }
             } else {
               failed++;
               results.push({ id: task.id, name: taskName, status: 'error', error: 'Keine Setup-Datei im Archiv.' });
@@ -571,11 +592,12 @@ export async function batchUpdatePackages(
       const provider = taskPm ? getProvider(taskPm) : null;
       if (provider?.capabilities?.install && taskPkgId && typeof provider.install === 'function') {
         job.update(basePct, `${prefix}: Aktualisiere via ${provider.name}...`);
+        const provTargetVer = execTarget.targetVersion || task.toVersion || '';
         const provRes =
           typeof provider.upgrade === 'function'
             ? await provider.upgrade(taskPkgId, {
                 silent: forceSilent,
-                targetVersion: execTarget.targetVersion || task.toVersion || '',
+                targetVersion: provTargetVer,
                 itemName: taskName,
                 signal: job.signal,
                 useJob: false,
@@ -583,7 +605,7 @@ export async function batchUpdatePackages(
             : await provider.install(taskPkgId, {
                 upgrade: true,
                 silent: forceSilent,
-                targetVersion: execTarget.targetVersion || task.toVersion || '',
+                targetVersion: provTargetVer,
                 itemName: taskName,
                 signal: job.signal,
                 useJob: false,
@@ -605,6 +627,26 @@ export async function batchUpdatePackages(
             });
           }
           continue;
+        }
+
+        if (provTargetVer) {
+          try {
+            await persistVerifiedUpdateVersionAsync({
+              reportedVersion: null,
+              targetVersion: provTargetVer,
+              previousVersion: typeof task.fromVersion === 'string' ? task.fromVersion : null,
+              archiveItemId: null,
+              keyInput: {
+                id: task.id,
+                name: taskName,
+                packageManager: taskPm,
+                packageId: taskPkgId,
+                providerBindings: task.providerBindings,
+              },
+            });
+          } catch {
+            // Ignorieren
+          }
         }
 
         if (provider.capabilities.supportsArchiveDownload) {

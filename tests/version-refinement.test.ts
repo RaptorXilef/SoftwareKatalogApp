@@ -6,13 +6,16 @@ import {
   refineRegistryEntriesWithPeVersions,
 } from '../src/main/pe-version-refiner.ts';
 import { mergeInstalledSoftware } from '../src/shared/installed-merger.ts';
+import { buildUnifiedPackages, computeTabCounts, getPackageStatus } from '../src/shared/unified-packages.ts';
 import { compareVersions } from '../src/shared/version.ts';
 import {
   buildVerifiedPrefixRecord,
   buildVerifiedVersionKeys,
   isRefinedVersionOfPrefix,
   isShortRegistryVersion,
+  isZeroPaddedPeVersionMatch,
   pickBestPeRefinedVersion,
+  pickMorePreciseInstalledVersion,
   resolveEffectiveInstalledVersion,
   sanitizeVerifiedUpdateVersions,
 } from '../src/shared/version-refinement-logic.ts';
@@ -257,5 +260,185 @@ describe('Speccy-Praefix-Versionen: Stufe 2 (Post-Update-Praefix-Fallback)', () 
     });
     assert.equal(stillOld.version, '1.33');
     assert.equal(stillOld.fromVerifiedFallback, false);
+  });
+
+  it('Speccy-Archiv-.zip-Regression: 1.34.84 im Archiv + Registry 1.34 / PE 1.34.0.84 loest kein Dauer-Update aus', async () => {
+    clearPeVersionCache();
+
+    // 1. 4-Segment-PE-Null-Padding (1.34.0.84) entspricht 3-Segment-Release (1.34.84), nicht aber 1.34.85 / 1.34.1 / 1.35
+    assert.equal(isZeroPaddedPeVersionMatch('1.34.0.84', '1.34.84'), true);
+    assert.equal(isZeroPaddedPeVersionMatch('1.34.84', '1.34.0.84'), true);
+    assert.equal(isZeroPaddedPeVersionMatch('1.34.0.84', '1.34.85'), false);
+    assert.equal(isZeroPaddedPeVersionMatch('1.34.0.84', '1.34.1'), false);
+    assert.equal(isZeroPaddedPeVersionMatch('1.34.0.84', '1.35'), false);
+    assert.equal(isZeroPaddedPeVersionMatch('1.34.0.0', '1.34.84'), false);
+    assert.equal(isZeroPaddedPeVersionMatch('1.34', '1.34.84'), false);
+
+    // 2. Fall A: Archiv-Eintrag mit Update-.zip (1.34.84) + PC-App meldet noch gekuerztes "1.34",
+    // aber verifiedUpdateVersions (unter Alias-Keys inkl. normalisiertem Namen) kennt "1.34.84"
+    const aliasKeys = buildVerifiedVersionKeys({
+      id: 'arch-speccy',
+      archiveItemId: 'arch-speccy',
+      name: 'Speccy',
+      packageManager: 'winget',
+      packageId: 'Piriform.Speccy',
+    });
+    assert.ok(aliasKeys.includes('pm:winget:piriform.speccy'));
+    assert.ok(aliasKeys.includes('archive:arch-speccy'));
+    assert.ok(aliasKeys.includes('name:speccy'));
+
+    const verifiedRec = buildVerifiedPrefixRecord({
+      reportedVersion: '1.34',
+      targetVersion: '1.34.84',
+      now: 1700000000000,
+    });
+    assert.ok(verifiedRec);
+    const verifiedMap = sanitizeVerifiedUpdateVersions({
+      'name:speccy': verifiedRec,
+      'archive:arch-speccy': verifiedRec,
+    });
+    const catalogResolved = resolveEffectiveInstalledVersion({
+      reportedVersion: '1.34',
+      keys: aliasKeys,
+      verifiedMap,
+    });
+    assert.equal(catalogResolved.version, '1.34.84');
+
+    // Selbst wenn die gemergte PC-App (z. B. Snapshot) noch "1.34" traegt, drueckt sie das verifizierte "1.34.84" nicht zurueck
+    assert.equal(pickMorePreciseInstalledVersion('1.34', '1.34.84'), '1.34.84');
+    assert.equal(pickMorePreciseInstalledVersion('1.35.0', '1.34.84'), '1.35.0');
+
+    const unifiedCaseA = buildUnifiedPackages({
+      catalogItems: [
+        {
+          id: 'arch-speccy',
+          name: 'Speccy',
+          lastFiles: ['C:\\Archiv\\Speccy\\Speccy_1.34.84.zip'],
+          installedVersion: catalogResolved.version,
+          isInstalled: true,
+          packageManager: 'winget',
+          packageId: 'Piriform.Speccy',
+          wingetId: 'Piriform.Speccy',
+          webVersion: '1.34.84',
+        },
+      ],
+      installedApps: [
+        {
+          id: 'winget:piriform.speccy',
+          name: 'Speccy',
+          installedVersion: '1.34',
+          availableVersion: '',
+          hasUpdate: false,
+          packageManager: 'winget',
+          packageId: 'Piriform.Speccy',
+          archiveItemId: 'arch-speccy',
+          inArchive: true,
+        },
+      ],
+    });
+    assert.equal(unifiedCaseA.length, 1);
+    const statusA = getPackageStatus(unifiedCaseA[0], { versionCompareDepth: 3 });
+    assert.equal(statusA.localVersion, '1.34.84');
+    assert.equal(statusA.archiveVersion, '1.34.84');
+    assert.equal(statusA.hasArchiveUpdate, false);
+    assert.equal(statusA.hasWebUpdate, false);
+    assert.equal(statusA.status, 'installed');
+    const countsA = computeTabCounts(unifiedCaseA, { versionCompareDepth: 3, updateScope: 'both' });
+    assert.equal(countsA.updates, 0);
+
+    // 3. Fall B: Multi-EXE-Ordner (Speccy.exe, Speccy64.exe, uninst.exe) + DisplayName "Piriform Speccy" + PE 1.34.0.84
+    const refinedMultiExe = await refineRegistryEntriesWithPeVersions(
+      [
+        {
+          displayName: 'Piriform Speccy',
+          displayVersion: '1.34',
+          publisher: 'Piriform',
+          displayIcon: 'C:\\Program Files\\Speccy\\Speccy.ico',
+          installLocation: 'C:\\Program Files\\Speccy',
+          uninstallString: '"C:\\Program Files\\Speccy\\uninst.exe"',
+          quietUninstallString: '',
+          registryKey: 'Speccy',
+          windowsInstaller: 0,
+          systemComponent: 0,
+          parentKeyName: '',
+        },
+      ],
+      {
+        readdirFn: async () => [
+          { name: 'uninst.exe', isFile: () => true },
+          { name: 'Speccy.exe', isFile: () => true },
+          { name: 'Speccy64.exe', isFile: () => true },
+        ],
+        statFn: async () => ({ size: 12000, mtimeMs: 9000, isFile: () => true }),
+        extractExeFn: async (_p, meta) => ({
+          ...meta,
+          kind: 'exe',
+          productName: 'Speccy',
+          companyName: 'Piriform',
+          fileDescription: 'Speccy',
+          originalFilename: meta.fileName,
+          fileVersion: '1.34.0.84',
+          productVersion: '1.34.0.84',
+          productCode: null,
+          upgradeCode: null,
+        }),
+      }
+    );
+    assert.equal(refinedMultiExe[0].displayVersion, '1.34.0.84');
+    assert.equal(refinedMultiExe[0].registryDisplayVersion, '1.34');
+
+    const mergedCaseB = mergeInstalledSoftware({
+      wingetExports: [{ packageId: 'Piriform.Speccy', name: 'Speccy', version: '1.34', source: 'winget' }],
+      wingetUpgrades: [
+        {
+          packageId: 'Piriform.Speccy',
+          name: 'Speccy',
+          installedVersion: '1.34',
+          availableVersion: '1.34.84',
+          source: 'winget',
+        },
+      ],
+      registryEntries: refinedMultiExe,
+    });
+    assert.equal(mergedCaseB[0].installedVersion, '1.34.0.84');
+    assert.equal(mergedCaseB[0].hasUpdate, false);
+
+    const unifiedCaseB = buildUnifiedPackages({
+      catalogItems: [
+        {
+          id: 'arch-speccy',
+          name: 'Speccy',
+          lastFiles: ['C:\\Archiv\\Speccy\\Speccy_1.34.84.zip'],
+          installedVersion: '1.34.0.84',
+          isInstalled: true,
+          packageManager: 'winget',
+          packageId: 'Piriform.Speccy',
+          wingetId: 'Piriform.Speccy',
+          webVersion: '1.34.84',
+        },
+      ],
+      installedApps: mergedCaseB,
+    });
+    const statusB = getPackageStatus(unifiedCaseB[0], { versionCompareDepth: 3 });
+    assert.equal(statusB.localVersion, '1.34.0.84');
+    assert.equal(statusB.archiveVersion, '1.34.84');
+    assert.equal(statusB.hasArchiveUpdate, false);
+    assert.equal(statusB.hasWebUpdate, false);
+    assert.equal(statusB.status, 'installed');
+
+    // 4. Sobald eine wirklich neuere Archiv-Datei (1.34.85 oder 1.35) vorliegt -> hasArchiveUpdate: true!
+    const statusNewPatch = getPackageStatus(
+      { ...unifiedCaseB[0], lastFiles: ['C:\\Archiv\\Speccy\\Speccy_1.34.85.zip'] },
+      { versionCompareDepth: 3 }
+    );
+    assert.equal(statusNewPatch.hasArchiveUpdate, true);
+    assert.equal(statusNewPatch.status, 'update');
+
+    const statusNewMinor = getPackageStatus(
+      { ...unifiedCaseA[0], lastFiles: ['C:\\Archiv\\Speccy\\Speccy_1.35.zip'] },
+      { versionCompareDepth: 3 }
+    );
+    assert.equal(statusNewMinor.hasArchiveUpdate, true);
+    assert.equal(statusNewMinor.status, 'update');
   });
 });

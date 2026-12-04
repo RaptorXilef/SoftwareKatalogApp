@@ -29,6 +29,11 @@ import {
   wrapCatalogEnvelope,
 } from '../shared/schema-validator.ts';
 import {
+  buildVerifiedVersionKeys,
+  resolveEffectiveInstalledVersion,
+  type VerifiedUpdateVersionMap,
+} from '../shared/version-refinement-logic.ts';
+import {
   overlayLocalEnrichmentOnCatalogItem,
   persistArchiveMetaEnrichmentAsync,
   readLocalEnrichmentCacheAsync,
@@ -146,10 +151,12 @@ function enrichCatalogItemBase(
   {
     appFolder,
     installedVersions,
+    verifiedUpdateVersions,
     iconIndex,
   }: {
     appFolder: string;
     installedVersions: Record<string, string>;
+    verifiedUpdateVersions: VerifiedUpdateVersionMap;
     iconIndex: IconCacheIndex;
   }
 ): CatalogItem {
@@ -222,6 +229,28 @@ function enrichCatalogItemBase(
       })
     : [];
 
+  const rawInstalledVersion = itemId ? (installedVersions?.[itemId] ?? null) : null;
+  let effectiveInstalledVersion = rawInstalledVersion;
+  if (rawInstalledVersion && verifiedUpdateVersions && Object.keys(verifiedUpdateVersions).length > 0) {
+    const keys = buildVerifiedVersionKeys({
+      id: itemId,
+      archiveItemId: itemId,
+      name: item.name,
+      packageManager: item.packageManager,
+      packageId: item.packageId,
+      wingetId: item.wingetId,
+      providerBindings: item.providerBindings,
+    });
+    const resolved = resolveEffectiveInstalledVersion({
+      reportedVersion: rawInstalledVersion,
+      keys,
+      verifiedMap: verifiedUpdateVersions,
+    });
+    if (resolved.fromVerifiedFallback && resolved.version) {
+      effectiveInstalledVersion = resolved.version;
+    }
+  }
+
   return {
     ...item,
     path: absPath,
@@ -236,7 +265,7 @@ function enrichCatalogItemBase(
     hasMultipleArchiveRoots: Boolean(item.hasMultipleArchiveRoots),
     isInstalled: false,
     validInstallPath: null,
-    installedVersion: itemId ? (installedVersions?.[itemId] ?? null) : null,
+    installedVersion: effectiveInstalledVersion,
   };
 }
 
@@ -245,7 +274,7 @@ function enrichCatalogItemBase(
  * fuer IPC-Handler (`load-catalog`) und Scans (`scanInstalledSoftware`).
  */
 export async function loadCatalogWithLiveStatusAsync(): Promise<CatalogItem[]> {
-  const { appFolder, installedVersions } = getConfig();
+  const { appFolder, installedVersions, verifiedUpdateVersions } = getConfig();
   const userDataFolder = getUserDataFolder();
 
   try {
@@ -259,7 +288,7 @@ export async function loadCatalogWithLiveStatusAsync(): Promise<CatalogItem[]> {
     return await mapWithConcurrency(data, 16, async (rawItem) => {
       const itemId = typeof rawItem.id === 'string' ? rawItem.id : '';
       const item = itemId ? overlayLocalEnrichmentOnCatalogItem(rawItem, localCache.entries[itemId]) : rawItem;
-      const enriched = enrichCatalogItemBase(item, { appFolder, installedVersions, iconIndex });
+      const enriched = enrichCatalogItemBase(item, { appFolder, installedVersions, verifiedUpdateVersions, iconIndex });
       const allPaths = [...(item.autoPaths || []), ...(item.installPaths || [])];
       for (const p of allPaths) {
         if (await fileExistsAsync(p)) {
@@ -277,7 +306,7 @@ export async function loadCatalogWithLiveStatusAsync(): Promise<CatalogItem[]> {
 }
 
 export function loadCatalogWithLiveStatus(): CatalogItem[] {
-  const { appFolder, installedVersions } = getConfig();
+  const { appFolder, installedVersions, verifiedUpdateVersions } = getConfig();
   const userDataFolder = getUserDataFolder();
 
   try {
@@ -289,7 +318,7 @@ export function loadCatalogWithLiveStatus(): CatalogItem[] {
     return data.map((rawItem) => {
       const itemId = typeof rawItem.id === 'string' ? rawItem.id : '';
       const item = itemId ? overlayLocalEnrichmentOnCatalogItem(rawItem, localCache.entries[itemId]) : rawItem;
-      const enriched = enrichCatalogItemBase(item, { appFolder, installedVersions, iconIndex });
+      const enriched = enrichCatalogItemBase(item, { appFolder, installedVersions, verifiedUpdateVersions, iconIndex });
       const allPaths = [...(item.autoPaths || []), ...(item.installPaths || [])];
       for (const p of allPaths) {
         if (fs.existsSync(p)) {

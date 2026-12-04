@@ -16,15 +16,10 @@ import {
   type UpdateQueueItemInput,
   type UpdateQueueState,
 } from '../shared/update-queue-core.ts';
-import {
-  buildVerifiedPrefixRecord,
-  buildVerifiedVersionKeys,
-  type VerifiedUpdateVersionMap,
-} from '../shared/version-refinement-logic.ts';
 import { checkArchiveTargetCollision, linkPackageToArchive } from './archive-linker.ts';
 import { evaluatePackageAccess } from './auth-service.ts';
 import { loadCatalogWithLiveStatus } from './catalog-service.ts';
-import { getConfig, saveConfigAsync } from './config.ts';
+import { getConfig, persistVerifiedUpdateVersionAsync } from './config.ts';
 import { isAdminSessionActive, isProcessElevated, startAdminSession } from './elevated-helper.ts';
 import { broadcastIpcEvent } from './ipc-typed.ts';
 import { getProvider } from './providers/registry.ts';
@@ -162,27 +157,21 @@ async function persistVerifiedPrefixAfterProviderUpdate({
   targetVersion: string;
   archiveItemId?: string | null;
 }): Promise<void> {
-  const record = buildVerifiedPrefixRecord({
+  const resolvedArchiveId = archiveItemId || (entry.inArchive ? entry.itemId : null);
+  await persistVerifiedUpdateVersionAsync({
     reportedVersion: null,
     targetVersion,
     previousVersion: entry.fromVersion || null,
+    archiveItemId: resolvedArchiveId,
+    keyInput: {
+      id: entry.itemId,
+      archiveItemId: resolvedArchiveId,
+      name: entry.name,
+      packageManager,
+      packageId,
+      providerBindings: entry.providerBindings,
+    },
   });
-  if (!record) return;
-
-  const keys = buildVerifiedVersionKeys({
-    id: entry.itemId,
-    archiveItemId: archiveItemId || (entry.inArchive ? entry.itemId : null),
-    packageManager,
-    packageId,
-  });
-  if (keys.length === 0) return;
-
-  const cfg = getConfig();
-  const nextVerified: VerifiedUpdateVersionMap = { ...(cfg.verifiedUpdateVersions || {}) };
-  for (const key of keys) {
-    nextVerified[key] = record;
-  }
-  await saveConfigAsync({ verifiedUpdateVersions: nextVerified });
 }
 
 const executeQueueItem = createUpdateQueueExecutor({

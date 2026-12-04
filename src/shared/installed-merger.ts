@@ -10,6 +10,7 @@ import {
   type ProviderBindingLike,
 } from './multi-provider-logic.ts';
 import { compareVersions, extractVersion } from './version.ts';
+import { isZeroPaddedPeVersionMatch } from './version-refinement-logic.ts';
 
 type RegistryEntryInput = MsiRegistryEntryInput & {
   registryDisplayVersion?: string | null;
@@ -548,6 +549,9 @@ function computeProviderHasUpdate({
   const parsedAvail = extractVersion(cleanAvail);
   const parsedInst = extractVersion(cleanInst);
   if (parsedAvail && parsedInst) {
+    if (isZeroPaddedPeVersionMatch(parsedAvail, parsedInst)) {
+      return Boolean(installedVersionIsLowerBound);
+    }
     const cmp = compareVersions(parsedAvail, parsedInst, 0);
     if (cmp > 0) return true;
     if (cmp < 0) return false;

@@ -188,6 +188,8 @@ describe('scanner-packaging: APP_DIR-Aufloesung, extraResources und Standalone-B
     );
     fs.writeFileSync(path.join(fwDir, 'HP_BIOS_1805.rar'), 'dummy-rar', 'utf8');
     fs.writeFileSync(path.join(fwDir, 'EOS_R6_1805b.7z'), 'dummy-7z', 'utf8');
+    fs.writeFileSync(path.join(fwDir, 'dolphin-2609-x64.7z'), 'dummy-2609', 'utf8');
+    fs.writeFileSync(path.join(fwDir, 'dolphin_2609b-x64.7z'), 'dummy-2609b', 'utf8');
 
     const res = await runElectronAsNode(process.execPath, [DEV_SCANNER_PATH, '--single', fwDir], {
       ...process.env,
@@ -202,6 +204,8 @@ describe('scanner-packaging: APP_DIR-Aufloesung, extraResources und Standalone-B
     assert.equal(catalogRaw.schemaVersion, 1);
     assert.equal(catalogRaw.items.length, 1);
     assert.deepEqual(catalogRaw.items[0].lastFiles, [
+      path.join('software', 'CanonFirmware', 'dolphin_2609b-x64.7z'),
+      path.join('software', 'CanonFirmware', 'dolphin-2609-x64.7z'),
       path.join('software', 'CanonFirmware', 'EOS_R6_1805b.7z'),
       path.join('software', 'CanonFirmware', 'HP_BIOS_1805.rar'),
     ]);

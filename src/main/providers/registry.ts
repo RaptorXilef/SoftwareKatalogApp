@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { createProviderCircuitBreaker, shouldTripProviderCircuit } from '../../shared/circuit-breaker-logic.ts';
 import type { ProviderBinding, ProviderInfo, ProviderSearchResult } from '../../shared/ipc-contract.ts';
 import { resolveUpdateExecutionTarget } from '../../shared/multi-provider-logic.ts';
@@ -6,9 +7,10 @@ import {
   normalizeProviderVersion,
   type ProviderCategory,
 } from '../../shared/provider-lifecycle-logic.ts';
+import { extractVersion } from '../../shared/version.ts';
 import { evaluatePackageAccess } from '../auth-service.ts';
 import { loadCatalogWithLiveStatus } from '../catalog-service.ts';
-import { getConfig, saveConfig } from '../config.ts';
+import { getConfig, persistVerifiedUpdateVersionAsync, saveConfig } from '../config.ts';
 import { appLog } from '../logger.ts';
 import { archiveProvider } from './archive-provider.ts';
 import { bunProvider } from './bun-provider.ts';
@@ -223,6 +225,8 @@ export interface ProviderInstallOptions {
   silent?: boolean;
   allowSilent?: boolean;
   targetVersion?: string;
+  previousVersion?: string;
+  archiveItemId?: string | null;
   version?: string;
   filePath?: string;
   scope?: string;
@@ -806,16 +810,21 @@ export async function listUpgradesAcrossProviders({
   return { success: true, upgrades, byProvider };
 }
 
-function findArchiveMatchForPolicy(providerId: string, packageId: string) {
+function findArchiveMatchForPolicy(providerId: string, packageId: string, archiveItemId?: string | null) {
   const cleanPm = String(providerId || '')
     .trim()
     .toLowerCase();
   const cleanPid = String(packageId || '').trim();
   const cleanPidLower = cleanPid.toLowerCase();
-  if (!cleanPidLower) return null;
+  const cleanArchiveId = String(archiveItemId || '').trim();
+  if (!cleanPidLower && !cleanArchiveId) return null;
 
   try {
     const items = loadCatalogWithLiveStatus();
+    if (cleanArchiveId) {
+      const byId = items.find((c) => String(c.id || '').trim() === cleanArchiveId);
+      if (byId) return byId;
+    }
     if (cleanPm === 'archive') {
       return items.find((c) => String(c.id || '').trim() === cleanPid) || null;
     }
@@ -827,7 +836,21 @@ function findArchiveMatchForPolicy(providerId: string, packageId: string) {
         const cPid = String(c.packageId || c.wingetId || '')
           .trim()
           .toLowerCase();
-        return cPid === cleanPidLower && (!cPm || cPm === cleanPm);
+        if (cPid === cleanPidLower && (!cPm || cPm === cleanPm)) return true;
+        if (Array.isArray(c.providerBindings)) {
+          return c.providerBindings.some(
+            (b) =>
+              b &&
+              b.origin !== 'suggested' &&
+              String(b.provider || '')
+                .trim()
+                .toLowerCase() === cleanPm &&
+              String(b.packageId || '')
+                .trim()
+                .toLowerCase() === cleanPidLower
+          );
+        }
+        return false;
       }) || null
     );
   } catch {
@@ -849,7 +872,7 @@ export async function installPackage(
   }
 
   const cleanPid = String(packageId || '').trim();
-  const matchedArchive = findArchiveMatchForPolicy(provider.id, cleanPid);
+  const matchedArchive = findArchiveMatchForPolicy(provider.id, cleanPid, opts?.archiveItemId);
   const action = opts?.upgrade ? 'update' : 'install';
 
   // Harter strictOriginLock-Schutz an der Provider-Grenze gegen versehentliche Cross-Provider-Updates
@@ -909,7 +932,41 @@ export async function installPackage(
   }
 
   const effectiveOpts = decision.silentOnly ? { ...opts, silent: true, allowSilent: true } : opts;
-  return provider.install(packageId, effectiveOpts);
+  const res = await provider.install(packageId, effectiveOpts);
+
+  if (res?.success && !res.canceled && provider.id !== 'archive') {
+    const archiveFileVer = matchedArchive?.lastFiles?.[0]
+      ? extractVersion(path.basename(matchedArchive.lastFiles[0])) || ''
+      : '';
+    const effectiveTargetVersion = String(
+      opts?.targetVersion || opts?.version || matchedArchive?.webVersion || archiveFileVer || ''
+    ).trim();
+    const reportedLocal = String(opts?.previousVersion || matchedArchive?.installedVersion || '').trim();
+    const isAlreadyUpToDate = Boolean(res.alreadyUpToDate);
+    if (effectiveTargetVersion && (reportedLocal || !isAlreadyUpToDate)) {
+      try {
+        await persistVerifiedUpdateVersionAsync({
+          reportedVersion: isAlreadyUpToDate ? reportedLocal || null : null,
+          targetVersion: effectiveTargetVersion,
+          previousVersion: isAlreadyUpToDate ? null : reportedLocal || null,
+          archiveItemId: matchedArchive?.id || opts?.archiveItemId || null,
+          keyInput: {
+            id: matchedArchive?.id || `${provider.id}:${cleanPid.toLowerCase()}`,
+            archiveItemId: matchedArchive?.id || opts?.archiveItemId || null,
+            name: opts?.itemName || matchedArchive?.name || '',
+            packageManager: provider.id,
+            packageId: cleanPid,
+            wingetId: provider.id === 'winget' ? cleanPid : matchedArchive?.wingetId || '',
+            providerBindings: matchedArchive?.providerBindings || opts?.installedProviderBindings || null,
+          },
+        });
+      } catch {
+        // Praefix-Persistenzfehler darf abgeschlossenes Provider-Update nicht stoeren
+      }
+    }
+  }
+
+  return res;
 }
 
 export async function uninstallPackage(

@@ -148,18 +148,53 @@ export async function readExeVersionsCached(
   }
 }
 
+function normalizeExeBaseStem(fileName: string): string {
+  const stem = path
+    .basename(fileName, path.extname(fileName))
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+  return stem.replace(/(?:x64|x86|arm64|win64|win32|64|32)$/, '') || stem;
+}
+
+function is64BitExeName(fileName: string): boolean {
+  const stem = path.basename(fileName, path.extname(fileName)).toLowerCase();
+  return /(?:x64|win64|amd64|arm64|64)$/.test(stem);
+}
+
+function hasDisplayNameTokenMatch(fileName: string, displayName: string): boolean {
+  const baseStem = normalizeExeBaseStem(fileName);
+  if (baseStem.length < 3) return false;
+  const tokens = String(displayName || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9äöüß]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 3);
+  return tokens.some((tok) => baseStem === tok || baseStem.startsWith(tok) || tok.startsWith(baseStem));
+}
+
 /**
- * Ermittelt den wahrscheinlichsten Haupt-.exe-Pfad fuer einen Registry-Eintrag
- * (1. DisplayIcon ohne ",0"-Suffix, 2. eindeutige .exe in InstallLocation).
+ * Ermittelt geordnete Haupt-.exe-Kandidaten fuer einen Registry-Eintrag:
+ * 1. DisplayIcon ohne ",0"-Suffix (sofern keine generische/Uninstaller-EXE),
+ * 2. Beste Namensuebereinstimmung(en) in InstallLocation (Uninstaller ignoriert, *64.exe bei Paar-EXEs bevorzugt).
  */
-async function resolveCandidateExeForRegistryEntry(
+async function resolveCandidateExesForRegistryEntry(
   entry: { displayName?: string; displayIcon?: string; installLocation?: string },
   {
     statFn = (p) => fs.stat(p),
     readdirFn = (dir) => fs.readdir(dir, { withFileTypes: true }),
     env = process.env,
   }: Pick<PeVersionRefinerDeps, 'statFn' | 'readdirFn' | 'env'> = {}
-): Promise<string | null> {
+): Promise<string[]> {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (exePath: string): void => {
+    const key = normalizeCachePath(exePath);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    candidates.push(exePath);
+  };
+
   // 1. DisplayIcon (ohne ",0"-Index)
   if (entry.displayIcon) {
     const parsed = parseDisplayIcon(entry.displayIcon, env);
@@ -167,7 +202,7 @@ async function resolveCandidateExeForRegistryEntry(
       try {
         const st = await statFn(parsed.path);
         if (typeof st.isFile !== 'function' || st.isFile()) {
-          return parsed.path;
+          pushUnique(parsed.path);
         }
       } catch {
         // Fallback auf InstallLocation
@@ -175,44 +210,66 @@ async function resolveCandidateExeForRegistryEntry(
     }
   }
 
-  // 2. Eindeutige Haupt-.exe direkt in InstallLocation (nicht rekursiv, nicht in generischen Systemordnern)
+  // 2. Haupt-.exe direkt in InstallLocation (nicht rekursiv, nicht in generischen Systemordnern)
   const rawLoc = String(entry.installLocation || '')
     .trim()
     .replace(/^["']|["']$/g, '');
   const cleanLoc = expandWindowsEnvVars(rawLoc, env).trim();
-  if (!cleanLoc || isGenericDir(cleanLoc)) return null;
+  if (!cleanLoc || isGenericDir(cleanLoc)) return candidates;
 
   let dirEntries: Array<{ name: string; isFile: () => boolean }>;
   try {
     dirEntries = await readdirFn(cleanLoc);
   } catch {
-    return null;
+    return candidates;
   }
 
-  const scored: Array<{ fullPath: string; score: number }> = [];
+  const prefer64Bit = process.arch === 'x64' || process.arch === 'arm64';
+  const scored: Array<{ fullPath: string; name: string; baseStem: string; score: number }> = [];
   for (const dirent of dirEntries) {
     if (!dirent.isFile()) continue;
     if (!dirent.name.toLowerCase().endsWith('.exe')) continue;
     if (isGenericIconSource(dirent.name) || isIgnoredExecutableName(dirent.name)) continue;
     const fullPath = path.join(cleanLoc, dirent.name);
-    const score = scoreExecutableCandidate(fullPath, {
+    let score = scoreExecutableCandidate(fullPath, {
       appName: entry.displayName || '',
       rootDir: cleanLoc,
     });
-    if (score >= 0) {
-      scored.push({ fullPath, score });
+    if (score < 0) continue;
+    if (hasDisplayNameTokenMatch(dirent.name, entry.displayName || '')) {
+      score += 35;
+    }
+    if (prefer64Bit && is64BitExeName(dirent.name)) {
+      score += 12;
+    }
+    scored.push({
+      fullPath,
+      name: dirent.name,
+      baseStem: normalizeExeBaseStem(dirent.name),
+      score,
+    });
+  }
+
+  if (scored.length === 0) return candidates;
+  if (scored.length === 1) {
+    pushUnique(scored[0].fullPath);
+    return candidates;
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored[0];
+  const second = scored[1];
+  const sameAppArchPair = Boolean(top.baseStem && top.baseStem === second.baseStem);
+
+  // Bei mehreren .exe-Dateien waehlen, wenn eindeutiger Namenstreffer oder 32/64-Bit-Paar (z. B. Speccy64.exe + Speccy.exe)
+  if (sameAppArchPair || (top.score >= 60 && top.score > second.score)) {
+    pushUnique(top.fullPath);
+    if (sameAppArchPair) {
+      pushUnique(second.fullPath);
     }
   }
 
-  if (scored.length === 0) return null;
-  if (scored.length === 1) return scored[0].fullPath;
-
-  scored.sort((a, b) => b.score - a.score);
-  // Bei mehreren .exe-Dateien nur bei eindeutigem Namenstreffer waehlen
-  if (scored[0].score >= 60 && scored[0].score > scored[1].score) {
-    return scored[0].fullPath;
-  }
-  return null;
+  return candidates;
 }
 
 /**
@@ -262,12 +319,16 @@ export async function refineRegistryEntriesWithPeVersions<T extends RefineableRe
       if (signal?.aborted) return;
       const idx = targetIndices[cursor++];
       const entry = cloned[idx];
-      const exePath = await resolveCandidateExeForRegistryEntry(entry, deps);
-      if (!exePath || signal?.aborted) continue;
-      const refined = await refineShortVersionFromExe(entry.displayVersion, exePath, deps);
-      if (refined) {
-        entry.registryDisplayVersion = entry.displayVersion;
-        entry.displayVersion = refined;
+      const exePaths = await resolveCandidateExesForRegistryEntry(entry, deps);
+      if (exePaths.length === 0 || signal?.aborted) continue;
+      for (const exePath of exePaths) {
+        if (signal?.aborted) break;
+        const refined = await refineShortVersionFromExe(entry.displayVersion, exePath, deps);
+        if (refined) {
+          entry.registryDisplayVersion = entry.displayVersion;
+          entry.displayVersion = refined;
+          break;
+        }
       }
     }
   });

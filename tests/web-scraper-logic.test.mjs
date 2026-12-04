@@ -44,4 +44,34 @@ describe('web-scraper-logic: extractVersionFromHtml & extractLinkFromHtml', () =
     `;
     assert.equal(extractLinkFromHtml(html, '<a class="dl" href="', '">'), '/files/setup-4.2.1.exe');
   });
+
+  it('bewahrt Revisions-Buchstaben wie 2609b und 1805b in HTML, Tabellen und Download-Links vollstaendig', () => {
+    // 1. Seite listet neuen Release 2609b ueber dem alten Release 2609; Praefix enthielt alte numerische Version 2512
+    const dolphinHtml = `
+      <body>
+        <table>
+          <tr>
+            <td class="version">2609b</td>
+            <td><a href="/releases/2609b/dolphin-2609b-x64.7z">Windows x64</a></td>
+          </tr>
+          <tr>
+            <td class="version">2609</td>
+            <td><a href="/releases/2609/dolphin-2609-x64.7z">Windows x64</a></td>
+          </tr>
+        </table>
+      </body>
+    `;
+    assert.equal(extractVersionFromHtml(dolphinHtml, '<td class="version">', '</td>'), '2609b');
+    assert.equal(extractVersionFromHtml(dolphinHtml, '/releases/2512/dolphin-', '-x64.7z'), '2609b');
+    assert.equal(extractVersionFromHtml(dolphinHtml, '/releases/2609a/dolphin-', '-x64.7z'), '2609b');
+
+    // 2. Leeres Suffix mit nachfolgendem Klartext / Datum darf 2609b nicht verwerfen oder abschneiden
+    const releaseBannerHtml = '<body><div class="ver">Dolphin 2609b (released 2026-09-12)</div></body>';
+    assert.equal(extractVersionFromHtml(releaseBannerHtml, 'Dolphin ', ''), '2609b');
+
+    // 3. Firmware-Webseite mit 1805b im Link und Text
+    const firmwareHtml = '<body><a href="/fw/EOS_R6_1805b.7z">Firmware 1805b</a></body>';
+    assert.equal(extractVersionFromHtml(firmwareHtml, 'Firmware ', '</a>'), '1805b');
+    assert.equal(extractVersionFromHtml(firmwareHtml, 'href="/fw/EOS_R6_', '.7z"'), '1805b');
+  });
 });

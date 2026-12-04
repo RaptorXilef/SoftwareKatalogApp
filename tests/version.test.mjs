@@ -34,6 +34,19 @@ describe('extractVersion', () => {
     assert.equal(extractVersion('HP_BIOS_1805.rar'), '1805');
     assert.equal(extractVersion('Canon_Firmware_1805c.zip'), '1805c');
     assert.equal(extractVersion('dolphin-2412-x64.7z'), '2412');
+    assert.equal(extractVersion('dolphin_2609b-x64.7z'), '2609b');
+    assert.equal(extractVersion('dolphin-2609b-x64.7z'), '2609b');
+    assert.equal(extractVersion('dolphin-x86_64-2609b.7z'), '2609b');
+    assert.equal(extractVersion('dolphin_2609b(portable).7z'), '2609b');
+    assert.equal(extractVersion('2609b-Windows-x64.7z'), '2609b');
+    assert.equal(extractVersion('2609b - Windows x64'), '2609b');
+    assert.equal(extractVersion('2609b (released 2026-09-12)'), '2609b');
+    assert.equal(extractVersion('<span>2609b</span>'), '2609b');
+    assert.equal(extractVersion('Dolphin [2609b]'), '2609b');
+    assert.equal(extractVersion('HP_BIOS-1805b-x64.exe'), '1805b');
+    assert.equal(extractVersion('EOS_R6_1805b.rar'), '1805b');
+    assert.equal(extractVersion('dolphin-a3f9c2b1-2609b-x64.7z'), '2609b');
+    assert.equal(extractVersion('dolphin-9a3f8c2b-2609b-x64.7z'), '2609b');
     assert.equal(extractVersion('dolphin-master-2412-123-x64.7z'), '2412-123');
     assert.equal(extractVersion('App_v1.34a_x64.exe'), '1.34a');
     assert.equal(extractVersion('Tool_24.08b.rar'), '24.08b');
@@ -52,6 +65,7 @@ describe('extractVersion', () => {
     assert.equal(extractVersion('app_i386_32bit_64bit.7z'), null);
     assert.equal(extractVersion('EOS_R6_setup.7z'), null);
     assert.equal(extractVersion('7-Zip_setup.exe'), null);
+    assert.equal(extractVersion('4K_Video_Downloader.exe'), null);
     assert.equal(extractVersion('x64'), null);
     assert.equal(extractVersion('win32'), null);
     assert.equal(extractVersion('arm64'), null);
@@ -108,10 +122,14 @@ describe('compareVersions', () => {
     assert.equal(compareVersions('1.0-rc2', '1.0'), -1);
     assert.equal(compareVersions('1805-beta', '1805a'), -1);
 
-    // Dolphin-Build-IDs
+    // Dolphin-Build-IDs & 2609b-Revisionskette
     assert.equal(compareVersions('2412', '2412-123'), -1);
     assert.equal(compareVersions('2412-99', '2412-123'), -1);
     assert.equal(compareVersions('2412-123', '2503'), -1);
+    assert.equal(compareVersions('2609', '2609a'), -1);
+    assert.equal(compareVersions('2609a', '2609b'), -1);
+    assert.equal(compareVersions('2609b', '2610'), -1);
+    assert.equal(compareVersions('2610', '2609b'), 1);
 
     // Transitivitaets-Check fuer sortierte Kette
     const ordered = ['1805-alpha', '1805-beta', '1805-rc1', '1805', '1805a', '1805b', '1806'];

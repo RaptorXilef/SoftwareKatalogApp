@@ -1,4 +1,4 @@
-import { extractVersion } from './version.ts';
+import { compareVersions, extractVersion } from './version.ts';
 
 const ANSI_REGEX = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[a-zA-Z]`, 'g');
 
@@ -161,12 +161,6 @@ interface ParsedListRow {
   rawVersion: string;
   availableVersion: string;
   source: string;
-}
-
-interface ParsedSemver {
-  nums: [number, number, number, number];
-  suffix: string;
-  clean: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -710,8 +704,8 @@ function parseListLineFallback(
   } else if (
     colMap.available !== -1 &&
     end >= 3 &&
-    /^\d+(?:\.\d+)+/.test(rawVersion) &&
-    (/^[\d.<>-]+$/.test(tokens[end - 1]) || /^(?:unbekannt|unknown)$/i.test(tokens[end - 1]))
+    /^\d+(?:\.\d+)*[a-z]?$/i.test(rawVersion) &&
+    (/^[\d.<>a-z-]+$/i.test(tokens[end - 1]) || /^(?:unbekannt|unknown)$/i.test(tokens[end - 1]))
   ) {
     availableVersion = rawVersion;
     rawVersion = tokens[--end];
@@ -1015,29 +1009,8 @@ export function parseWingetExportJson(rawText: unknown): WingetExportPackage[] {
 }
 
 function compareSemverDesc(a: string, b: string): number {
-  const parse = (raw: string): ParsedSemver | null => {
-    const clean = String(raw || '')
-      .trim()
-      .replace(/^v(?=\d)/i, '');
-    const m = clean.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?(.*)$/);
-    if (!m) return null;
-    return {
-      nums: [Number(m[1]), Number(m[2] || 0), Number(m[3] || 0), Number(m[4] || 0)],
-      suffix: String(m[5] || '').trim(),
-      clean,
-    };
-  };
-  const pa = parse(a);
-  const pb = parse(b);
-  if (pa && pb) {
-    for (let i = 0; i < 4; i++) {
-      if (pb.nums[i] !== pa.nums[i]) return pb.nums[i] - pa.nums[i];
-    }
-    if (!pa.suffix !== !pb.suffix) return pa.suffix ? 1 : -1;
-    return pb.clean.localeCompare(pa.clean, 'en', { numeric: true, sensitivity: 'base' });
-  }
-  if (pa && !pb) return -1;
-  if (!pa && pb) return 1;
+  const cmp = compareVersions(b, a, 0);
+  if (cmp !== 0) return cmp;
   return String(b || '').localeCompare(String(a || ''), 'en', { numeric: true, sensitivity: 'base' });
 }
 
@@ -1064,7 +1037,7 @@ export function parseWingetVersionsOutput(stdout: string | null | undefined): st
     const rawLine = String(lines[i] || '').trim();
     if (!rawLine || /^-{3,}$/.test(rawLine)) continue;
     const token = rawLine.split(/\s+/)[0] || '';
-    if (!/^v?\d+(?:[._+-][0-9A-Za-z._-]+)*$/i.test(token)) continue;
+    if (!/^v?\d+[a-z]?(?:[._+-][0-9A-Za-z._-]+)*$/i.test(token)) continue;
     const key = token.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);

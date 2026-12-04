@@ -12,15 +12,15 @@ import {
 import type { CatalogItem } from '../shared/ipc-contract.ts';
 import { compareVersions, extractVersion } from '../shared/version.ts';
 import {
-  buildVerifiedPrefixRecord,
   buildVerifiedVersionKeys,
-  isRefinedVersionOfPrefix,
+  isCompatibleReportedVersion,
+  isZeroPaddedPeVersionMatch,
   type VerifiedUpdateVersionMap,
 } from '../shared/version-refinement-logic.ts';
 import { evaluatePackageAccess } from './auth-service.ts';
 import { verifyInstallerBinary } from './binary-integrity.ts';
 import { loadCatalogWithLiveStatus } from './catalog-service.ts';
-import { getConfig, isInsideTargetDir, saveConfig, saveConfigAsync } from './config.ts';
+import { getConfig, isInsideTargetDir, persistVerifiedUpdateVersionAsync, saveConfig } from './config.ts';
 import { isAdminSessionActive } from './elevated-helper.ts';
 import { detectInstallerFile } from './installer-detector.ts';
 import { createJob, type JobHandle } from './jobs.ts';
@@ -414,43 +414,32 @@ export async function executeAndVerifyInstaller({
     const newVersion = itemId && verifyRes.versions ? verifyRes.versions[itemId] || null : null;
 
     const reachedTarget = Boolean(
-      expectedVersion && newVersion && compareVersions(newVersion, expectedVersion, depth) >= 0
+      expectedVersion &&
+        newVersion &&
+        (isZeroPaddedPeVersionMatch(newVersion, expectedVersion) ||
+          compareVersions(newVersion, expectedVersion, depth) >= 0)
     );
     const bumpedVersion = Boolean(newVersion && oldVersion && compareVersions(newVersion, oldVersion, depth) > 0);
-    const matchedTruncatedPrefix = Boolean(
-      classified.ok &&
-        expectedVersion &&
-        newVersion &&
-        !reachedTarget &&
-        isRefinedVersionOfPrefix(newVersion, expectedVersion)
+    const matchedCompatiblePrefix = Boolean(
+      classified.ok && expectedVersion && newVersion && isCompatibleReportedVersion(newVersion, expectedVersion)
     );
 
-    if (matchedTruncatedPrefix && expectedVersion && newVersion) {
-      const record = buildVerifiedPrefixRecord({
+    if (matchedCompatiblePrefix && expectedVersion && newVersion) {
+      const record = await persistVerifiedUpdateVersionAsync({
         reportedVersion: newVersion,
         targetVersion: expectedVersion,
-      });
-      if (record) {
-        const latestCfg = getConfig();
-        const keys = buildVerifiedVersionKeys({
+        archiveItemId: itemId || catItem?.id || null,
+        keyInput: {
           id: itemId || catItem?.id || '',
           archiveItemId: itemId || catItem?.id || null,
+          name: itemName || catItem?.name || '',
           packageManager: catItem?.packageManager || (catItem?.wingetId ? 'winget' : ''),
           packageId: catItem?.packageId || catItem?.wingetId || '',
           wingetId: catItem?.wingetId || '',
-        });
-        const nextVerified: VerifiedUpdateVersionMap = { ...(latestCfg.verifiedUpdateVersions || {}) };
-        for (const key of keys) {
-          nextVerified[key] = record;
-        }
-        const nextInstalledVersions: Record<string, string> = { ...(latestCfg.installedVersions || {}) };
-        if (itemId) {
-          nextInstalledVersions[itemId] = record.verifiedVersion;
-        }
-        await saveConfigAsync({
-          installedVersions: nextInstalledVersions,
-          verifiedUpdateVersions: nextVerified,
-        });
+          providerBindings: catItem?.providerBindings,
+        },
+      });
+      if (record) {
         const rebootSuffix = classified.rebootRequired ? ` (${classified.rebootHint || 'Neustart erforderlich'})` : '';
         job?.finish('done', `Erfolgreich installiert (v${record.verifiedVersion})${rebootSuffix}`, {
           autoRemoveMs: 4000,
@@ -679,9 +668,11 @@ async function runRegistryUninstall(
 function clearAndRefreshAffectedItems({
   archiveItemId = null,
   packageId = '',
+  itemName = '',
 }: {
   archiveItemId?: string | null;
   packageId?: string;
+  itemName?: string;
 }): string[] {
   const cfg = getConfig();
   const affectedIds = new Set<string>();
@@ -708,7 +699,15 @@ function clearAndRefreshAffectedItems({
       delete updatedVersions[id];
       removed = true;
     }
-    for (const key of buildVerifiedVersionKeys({ id, archiveItemId: id })) {
+    for (const key of buildVerifiedVersionKeys({ id, archiveItemId: id, name: itemName })) {
+      if (Object.hasOwn(updatedVerified, key)) {
+        delete updatedVerified[key];
+        removedVerified = true;
+      }
+    }
+  }
+  if (itemName) {
+    for (const key of buildVerifiedVersionKeys({ name: itemName })) {
       if (Object.hasOwn(updatedVerified, key)) {
         delete updatedVerified[key];
         removedVerified = true;
@@ -824,7 +823,7 @@ export async function uninstallSoftware({
     reportProgress(85, 'Aktualisiere lokalen PC-Status...');
     await new Promise((r) => setTimeout(r, 1500));
 
-    const affectedIds = clearAndRefreshAffectedItems({ archiveItemId, packageId });
+    const affectedIds = clearAndRefreshAffectedItems({ archiveItemId, packageId, itemName: displayTitle });
     if (affectedIds.length > 0) {
       await scanLocalVersions({ itemIds: affectedIds, silent: true });
     }

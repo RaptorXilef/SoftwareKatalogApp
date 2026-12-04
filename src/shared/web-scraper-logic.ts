@@ -40,7 +40,10 @@ function normalizeFragmentForPlainText(fragment: string | null | undefined, isPr
 function buildFlexRegex(str: string | null | undefined, wildcardNumbers = false): string {
   let escaped = String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (wildcardNumbers) {
-    escaped = escaped.replace(/\d+(?:\\.\d+)+|\b\d+\b|(?<=_|-|\/)\d+/g, '\\d+(?:\\.\\d+)*');
+    escaped = escaped.replace(
+      /\d+(?:\\.\d+)+[a-z]?|\b(?!(?:7z|2d|3d|4k|8k)\b)\d+[a-z]?\b|(?<=_|-|\/)(?!(?:7z|2d|3d|4k|8k)\b)\d+[a-z]?(?=$|[^a-z0-9])/gi,
+      '\\d+(?:\\.\\d+)*[a-z]?'
+    );
   }
   return escaped
     .replace(/["']/g, '["\']')

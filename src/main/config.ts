@@ -41,7 +41,14 @@ import {
   normalizeDefaultSortModes,
   normalizeStartTab,
 } from '../shared/unified-packages.ts';
-import { sanitizeVerifiedUpdateVersions, type VerifiedUpdateVersionMap } from '../shared/version-refinement-logic.ts';
+import {
+  buildVerifiedPrefixRecord,
+  buildVerifiedVersionKeys,
+  sanitizeVerifiedUpdateVersions,
+  type VerifiedUpdateVersionEntry,
+  type VerifiedUpdateVersionMap,
+  type VerifiedVersionKeyInput,
+} from '../shared/version-refinement-logic.ts';
 import { readJsonWithBackupSync, writeJsonAtomicAsync, writeJsonAtomicSync } from './safe-json-store.ts';
 
 export type InstallKind = ReturnType<typeof detectInstallKind>['installKind'];
@@ -960,4 +967,53 @@ export function isInsideIconCacheDir(filePath: string): boolean {
   if (isPathInsideBase(filePath, path.join(getDataFolder(), 'icon-cache'))) return true;
   const legacyDir = path.join(app.getPath('userData'), 'icon-cache');
   return isPathInsideBase(filePath, legacyDir);
+}
+
+/**
+ * Speichert nach einem erfolgreichen Update (Archiv-Setup, Winget/Provider, Queue oder Batch)
+ * atomar die verifizierte Zielversion unter allen stabilen Alias-Keys in `state.json`
+ * und synchronisiert bei bekanntem Archiv-Eintrag direkt `installedVersions[archiveItemId]`.
+ */
+export async function persistVerifiedUpdateVersionAsync({
+  reportedVersion = null,
+  targetVersion,
+  previousVersion = null,
+  keyInput,
+  archiveItemId = null,
+}: {
+  reportedVersion?: string | null;
+  targetVersion: string | null | undefined;
+  previousVersion?: string | null;
+  keyInput: VerifiedVersionKeyInput;
+  archiveItemId?: string | null;
+}): Promise<VerifiedUpdateVersionEntry | null> {
+  const record = buildVerifiedPrefixRecord({
+    reportedVersion,
+    targetVersion,
+    previousVersion,
+  });
+  if (!record) return null;
+
+  const keys = buildVerifiedVersionKeys({
+    ...keyInput,
+    archiveItemId: archiveItemId || keyInput.archiveItemId || null,
+  });
+  if (keys.length === 0) return null;
+
+  const cfg = getConfig();
+  const nextVerified: VerifiedUpdateVersionMap = { ...(cfg.verifiedUpdateVersions || {}) };
+  for (const key of keys) {
+    nextVerified[key] = record;
+  }
+
+  const patch: Record<string, unknown> = { verifiedUpdateVersions: nextVerified };
+  const resolvedArchiveId = String(archiveItemId || keyInput.archiveItemId || '').trim();
+  if (resolvedArchiveId) {
+    const nextInstalledVersions: Record<string, string> = { ...(cfg.installedVersions || {}) };
+    nextInstalledVersions[resolvedArchiveId] = record.verifiedVersion;
+    patch.installedVersions = nextInstalledVersions;
+  }
+
+  await saveConfigAsync(patch);
+  return record;
 }
