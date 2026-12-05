@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.40.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.39.0...v1.40.0) (2026-12-05)
+
+### 🚀 Features
+
+* **archive:** add safe automatic meta.json enrichment with read-only fallback ([87df92b](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/87df92b5940c867caee92654d511fd8df9f82208))
+* **onboarding:** add smart folder onboarding with providerPriority precedence and folder display name cleanup ([b4fc9b3](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/b4fc9b3a0fe81ea9ec5b1d697287134c02c7464c))
+
+### 🐛 Bug Fixes
+
+* **core:** refine short registry versions, support 1805b/.7z/.rar and harden tray hibernate ([879017e](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/879017eabc135535d440b29b3b24ecd4719578d9))
+* **versions:** preserve revision letters like 2609b and stop Speccy archive zip update loop ([c76f347](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/c76f347375e3febbb6cd3d5f0af525b6ecf023bb))
+
+### ⚙️ Refactoring
+
+* **backend:** complete strict TypeScript migration for dev-projects, elevated-worker, and scanner ([0e3df0f](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/0e3df0f0b456468f57c278c272e78dd38ab48766))
+
 ## [1.39.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.38.2...v1.39.0) (2026-12-03)
 
 ### 🚀 Features
