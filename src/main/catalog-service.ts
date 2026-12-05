@@ -5,6 +5,7 @@ import { dialog } from 'electron';
 import { buildPersistentIconIndexKeys, createIconCacheIndex, type IconCacheIndex } from '../shared/icon-cache-store.ts';
 import type { CatalogItem, InstalledApp, ProviderBinding, RejectedProviderBinding } from '../shared/ipc-contract.ts';
 import {
+  formatFolderNameAsDisplayName,
   type MetaEnrichmentInput,
   type MetaEnrichmentSource,
   mergeEnrichedMetaJson,
@@ -75,6 +76,8 @@ export type SimpleServiceResult = {
   error?: string;
   canceled?: boolean;
   path?: string;
+  hadExistingMeta?: boolean;
+  displayName?: string;
   count?: number;
 };
 
@@ -353,9 +356,10 @@ function writeMetaJsonFields(appFolder: string, itemPath: string | undefined, pa
   const metaPath = path.join(absItemDir, '_metadata', 'meta.json');
   if (!fs.existsSync(metaPath) && !fs.existsSync(`${metaPath}.bak`)) return;
   try {
+    const fallbackDisplayName = formatFolderNameAsDisplayName(path.basename(absItemDir)) || path.basename(absItemDir);
     const readRes = readJsonWithBackupSync<Record<string, unknown>>(metaPath, {
-      fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: path.basename(absItemDir) },
-      validator: (parsed) => validateMetaJson(parsed, path.basename(absItemDir)),
+      fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: fallbackDisplayName },
+      validator: (parsed) => validateMetaJson(parsed, fallbackDisplayName),
     });
     const meta = { ...(readRes.data || {}), ...patch, schemaVersion: SCHEMA_VERSIONS.meta };
     writeJsonAtomicSync(metaPath, meta);
@@ -694,9 +698,10 @@ async function writeMetaJsonFieldsAsync(
   const metaPath = path.join(absItemDir, '_metadata', 'meta.json');
   if (!(await fileExistsAsync(metaPath)) && !(await fileExistsAsync(`${metaPath}.bak`))) return;
   try {
+    const fallbackDisplayName = formatFolderNameAsDisplayName(path.basename(absItemDir)) || path.basename(absItemDir);
     const readRes = await readJsonWithBackupAsync<Record<string, unknown>>(metaPath, {
-      fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: path.basename(absItemDir) },
-      validator: (parsed) => validateMetaJson(parsed, path.basename(absItemDir)),
+      fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: fallbackDisplayName },
+      validator: (parsed) => validateMetaJson(parsed, fallbackDisplayName),
     });
     const meta = { ...(readRes.data || {}), ...patch, schemaVersion: SCHEMA_VERSIONS.meta };
     await writeJsonAtomicAsync(metaPath, meta);
@@ -854,11 +859,13 @@ export async function saveMetaJson(targetPath: string, data: unknown): Promise<S
       data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
     let mergedInput: Record<string, unknown> = { ...incomingObj };
 
+    const fallbackDisplayName =
+      formatFolderNameAsDisplayName(path.basename(resolvedTarget)) || path.basename(resolvedTarget);
     // Bestehende Anreicherungsfelder bewahren, falls sie im Edit-Formular nicht explizit uebergeben wurden
     if ((await fileExistsAsync(metaFile)) || (await fileExistsAsync(`${metaFile}.bak`))) {
       const existingRes = await readJsonWithBackupAsync<Record<string, unknown>>(metaFile, {
         fallback: {},
-        validator: (parsed) => validateMetaJson(parsed, path.basename(resolvedTarget)),
+        validator: (parsed) => validateMetaJson(parsed, fallbackDisplayName),
       });
       if (existingRes.data && typeof existingRes.data === 'object' && !Array.isArray(existingRes.data)) {
         const preservedKeys = [
@@ -880,7 +887,7 @@ export async function saveMetaJson(targetPath: string, data: unknown): Promise<S
       }
     }
 
-    const validated = validateMetaJson(mergedInput, path.basename(resolvedTarget));
+    const validated = validateMetaJson(mergedInput, fallbackDisplayName);
     await writeJsonAtomicAsync(metaFile, { ...validated.data, schemaVersion: SCHEMA_VERSIONS.meta });
 
     // Einzelordner-Rescan haelt catalog.json (inkl. scanMtime) sofort synchron
@@ -905,13 +912,16 @@ export async function createSoftwareEntry(targetDir: string): Promise<SimpleServ
 
   const metaDir = path.join(targetDir, '_metadata');
   const metaFile = path.join(metaDir, 'meta.json');
+  const rawFolderName = path.basename(targetDir);
+  const displayName = formatFolderNameAsDisplayName(rawFolderName) || rawFolderName;
+  const hadExistingMeta = fs.existsSync(metaFile) || fs.existsSync(`${metaFile}.bak`);
 
   try {
     if (!fs.existsSync(metaDir)) fs.mkdirSync(metaDir, { recursive: true });
-    if (!fs.existsSync(metaFile)) {
+    if (!hadExistingMeta) {
       const template = {
         schemaVersion: SCHEMA_VERSIONS.meta,
-        name: path.basename(targetDir),
+        name: displayName,
         softwareType: 'default',
         category: '',
         hiddenCategory: '',
@@ -931,7 +941,7 @@ export async function createSoftwareEntry(targetDir: string): Promise<SimpleServ
     }
 
     await scanSingleFolder(targetDir);
-    return { success: true, path: targetDir };
+    return { success: true, path: targetDir, hadExistingMeta, displayName };
   } catch (e: unknown) {
     return { success: false, error: getErrorMessage(e) };
   }

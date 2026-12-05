@@ -7,6 +7,11 @@
 import type { Bundle } from './bundles-logic.ts';
 import type { DevBundle } from './dev-bundles-logic.ts';
 import type { DevProjectRecord } from './dev-projects-logic.ts';
+import type {
+  OnboardingCandidate,
+  OnboardingCompletenessReport,
+  OnboardingSecondaryBinding,
+} from './folder-onboarding-logic.ts';
 import type { AvailableLocaleInfo, MessageDictionary } from './i18n.ts';
 import type { IgnoreEntry } from './ignore-logic.ts';
 import type { AccessPolicy } from './policy-logic.ts';
@@ -610,14 +615,69 @@ export interface ChangelogResult extends DynamicResponse {
 
 export interface SoftwareMetadataResult extends DynamicResponse {
   metadata?: {
+    name?: string;
     description?: string;
     tags?: string[];
     links?: Record<string, string>;
+    version?: string;
   };
 }
 
+export interface AddSoftwareFolderResult extends IpcResultBase {
+  path?: string;
+  hadExistingMeta?: boolean;
+  displayName?: string;
+}
+
+export interface PrepareFolderOnboardingPayload {
+  targetDir: string;
+  itemId?: string;
+  hadExistingMeta?: boolean;
+}
+
+export type PrepareFolderOnboardingStatus = 'skipped-existing' | 'auto-completed' | 'needs-selection' | 'not-found';
+
+export interface PrepareFolderOnboardingResult extends IpcResultBase {
+  status?: PrepareFolderOnboardingStatus;
+  targetDir?: string;
+  itemId?: string;
+  displayName?: string;
+  item?: CatalogItem | null;
+  winner?: OnboardingCandidate | null;
+  candidates?: OnboardingCandidate[];
+  primaryProvider?: string | null;
+  primaryProviderName?: string | null;
+  secondaryBindings?: OnboardingSecondaryBinding[];
+  enrichedFields?: string[];
+  pcDetected?: boolean;
+  missingInfo?: OnboardingCompletenessReport;
+  archiveFallbackUsed?: boolean;
+}
+
+export interface ApplyFolderOnboardingPayload {
+  targetDir: string;
+  itemId?: string;
+  candidate?: OnboardingCandidate | null;
+  origin?: 'auto' | 'manual';
+  skipProvider?: boolean;
+}
+
+export interface ApplyFolderOnboardingResult extends IpcResultBase {
+  targetDir?: string;
+  itemId?: string;
+  displayName?: string;
+  item?: CatalogItem | null;
+  primaryProvider?: string | null;
+  primaryProviderName?: string | null;
+  secondaryBindings?: OnboardingSecondaryBinding[];
+  enrichedFields?: string[];
+  pcDetected?: boolean;
+  missingInfo?: OnboardingCompletenessReport;
+  archiveFallbackUsed?: boolean;
+}
+
 /**
- * Vollstaendige, lueckenlose Zuordnung aller 148 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
+ * Vollstaendige, lueckenlose Zuordnung aller 150 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
  */
 export interface IpcInvokeMap {
   // Multi-Job-Manager (3)
@@ -647,13 +707,21 @@ export interface IpcInvokeMap {
   'ignore-export': { args: [opts?: DynamicPayload]; return: IpcResultBase };
   'ignore-import': { args: [opts?: DynamicPayload]; return: IgnoredUpdatesResult };
 
-  // Katalog & Scanner (6)
+  // Katalog & Scanner (8)
   'load-catalog': { args: []; return: CatalogItem[] };
   'run-scan': { args: [mode?: string]; return: IpcResultBase };
   'scan-single': { args: [folderPath: string]; return: IpcResultBase };
   'save-meta-json': { args: [targetPath: string, data: DynamicPayload]; return: IpcResultBase };
-  'add-software': { args: []; return: IpcResultBase };
-  'add-software-from-path': { args: [targetDir: string]; return: IpcResultBase };
+  'add-software': { args: []; return: AddSoftwareFolderResult };
+  'add-software-from-path': { args: [targetDir: string]; return: AddSoftwareFolderResult };
+  'folder-onboarding-prepare': {
+    args: [payload: PrepareFolderOnboardingPayload];
+    return: PrepareFolderOnboardingResult;
+  };
+  'folder-onboarding-apply': {
+    args: [payload: ApplyFolderOnboardingPayload];
+    return: ApplyFolderOnboardingResult;
+  };
 
   // Medien (4)
   'add-media': { args: [targetPath: string, filePaths: string[]]; return: IpcResultBase };
@@ -971,6 +1039,8 @@ const ALL_IPC_INVOKE_CHANNEL_MAP: Record<IpcInvokeChannel, true> = {
   'save-meta-json': true,
   'add-software': true,
   'add-software-from-path': true,
+  'folder-onboarding-prepare': true,
+  'folder-onboarding-apply': true,
   'add-media': true,
   'add-icon': true,
   'delete-media': true,
@@ -1236,6 +1306,8 @@ export interface ElectronAPI {
   saveMetaJson: IpcInvokeFn<'save-meta-json'>;
   addSoftware: IpcInvokeFn<'add-software'>;
   addSoftwareFromPath: IpcInvokeFn<'add-software-from-path'>;
+  prepareFolderOnboarding: IpcInvokeFn<'folder-onboarding-prepare'>;
+  applyFolderOnboarding: IpcInvokeFn<'folder-onboarding-apply'>;
 
   // Medien
   addMedia: IpcInvokeFn<'add-media'>;

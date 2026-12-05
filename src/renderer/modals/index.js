@@ -85,9 +85,14 @@ export function closeAdminModalIfOpen() {
   }
 }
 
-export function openDetailModal(id, options = {}) {
+export function openDetailModal(idOrItem, options = {}) {
+  const resolvedId = typeof idOrItem === 'string' ? idOrItem : idOrItem?.id;
+  if (!resolvedId) return;
+  if (options?.startInEditMode) {
+    return openEditModal(resolvedId, options.initialTab || 'general');
+  }
   state.currentModalKind = 'detail';
-  renderDetailModal(id, options);
+  renderDetailModal(resolvedId, options);
 }
 
 export async function openEditModal(id, initialTab = 'general') {

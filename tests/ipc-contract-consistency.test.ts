@@ -66,7 +66,7 @@ describe('IPC-Vertrag Konsistenz (Main <-> Preload <-> ipc-contract.ts)', () => 
     assert.deepEqual(missingInPreload, [], 'Main-Handler ohne Preload-Methode');
     assert.deepEqual(missingInContract, [], 'Channels fehlen in ALL_IPC_INVOKE_CHANNELS');
     assert.deepEqual(unusedInContract, [], 'Verwaiste Channels in ALL_IPC_INVOKE_CHANNELS');
-    assert.equal(ALL_IPC_INVOKE_CHANNELS.length, 148);
+    assert.equal(ALL_IPC_INVOKE_CHANNELS.length, 150);
 
     // Keine rohen ipcMain.handle()-Aufrufe ausserhalb von src/main/ipc-typed.ts
     const mainFiles = walkFiles(path.join(ROOT_DIR, 'src/main')).filter(

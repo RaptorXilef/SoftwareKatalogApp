@@ -30,6 +30,7 @@ import {
 } from './components/toolbar.js';
 import { initUpdateQueue, renderUpdateQueue } from './components/update-queue.js';
 import { askBatchArchiveSaveChoice, openNestedDialog, pickArchiveTargetFolder } from './modals/archive-target-modal.js';
+import { runFolderOnboardingFlow } from './modals/folder-onboarding-modal.ts';
 import {
   closeAdminModalIfOpen,
   closeModal,
@@ -991,7 +992,16 @@ function setupGlobalDragAndDrop() {
     if (!ok) return;
 
     const res = await window.electronAPI.addSoftwareFromPath(droppedPath);
-    if (res.success) {
+    if (res.success && res.path) {
+      await runFolderOnboardingFlow({
+        targetDir: res.path,
+        hadExistingMeta: Boolean(res.hadExistingMeta),
+        displayName: res.displayName || '',
+        onEnsureProvidersChecked: ensureProviderAvailabilityChecked,
+        onReload: reloadUI,
+        onOpenEdit: (itemId) => openDetailModal(itemId, { startInEditMode: true }),
+      });
+    } else if (res.success) {
       await reloadUI();
       showToast(t('toasts.folderAddedToArchive'), { type: 'success' });
     } else if (res.error) {
@@ -1526,10 +1536,19 @@ async function bootstrap() {
       });
       if (!ok) return;
       const res = await window.electronAPI.addSoftware();
-      if (res.success) {
+      if (res.success && res.path) {
+        await runFolderOnboardingFlow({
+          targetDir: res.path,
+          hadExistingMeta: Boolean(res.hadExistingMeta),
+          displayName: res.displayName || '',
+          onEnsureProvidersChecked: ensureProviderAvailabilityChecked,
+          onReload: reloadUI,
+          onOpenEdit: (itemId) => openDetailModal(itemId, { startInEditMode: true }),
+        });
+      } else if (res.success) {
         await reloadUI();
         showToast(t('toasts.softwareAdded'), { type: 'success' });
-      } else if (res.error) {
+      } else if (res.error && !res.canceled) {
         showToast(res.error, { type: 'error', duration: 6000 });
       }
     },

@@ -2457,9 +2457,15 @@ function renderDetailModalCore(
   };
 }
 
-export function renderDetailModal(id, options = {}) {
-  const item = getItemById(id);
+export function renderDetailModal(idOrItem, options = {}) {
+  const resolvedId = typeof idOrItem === 'string' ? idOrItem : idOrItem?.id;
+  if (!resolvedId) return;
+  const item = getItemById(resolvedId);
   if (!item) return;
+  if (options?.startInEditMode && item.inArchive) {
+    void openEditModal(item.id, options.initialTab || 'general');
+    return;
+  }
   renderDetailModalCore(item, options);
 }
 

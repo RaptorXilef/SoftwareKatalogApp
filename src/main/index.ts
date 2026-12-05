@@ -72,6 +72,7 @@ import {
   getInstallInfo,
   getUserDataFolder,
   inspectArchiveRootPath,
+  isInsideTargetDir,
   migrateUserFileFromLegacy,
   saveConfig,
   trimConfigCaches,
@@ -119,6 +120,11 @@ import {
   startAdminSession,
   stopAdminSession,
 } from './elevated-helper.ts';
+import {
+  applyFolderOnboarding,
+  configureFolderOnboardingService,
+  prepareFolderOnboarding,
+} from './folder-onboarding-service.ts';
 import { configureI18nService, getI18nState, initI18nService, setLanguage } from './i18n-service.ts';
 import {
   addIgnoredUpdate,
@@ -149,6 +155,7 @@ import {
   checkAllProvidersAvailability,
   checkProviderAvailability,
   clearProviderCache,
+  getEnabledProviders,
   getProvider,
   getProviderCacheStats,
   initDefaultProviders,
@@ -721,6 +728,8 @@ function registerIpcHandlers(): void {
     return createSoftwareEntry(filePaths[0]);
   });
   handleIpc('add-software-from-path', (_e, targetDir) => createSoftwareEntry(targetDir));
+  handleIpc('folder-onboarding-prepare', (_e, payload) => prepareFolderOnboarding(payload));
+  handleIpc('folder-onboarding-apply', (_e, payload) => applyFolderOnboarding(payload));
 
   // Medien
   handleIpc('add-media', (_e, targetPath, filePaths) => addMediaFiles(targetPath, filePaths));
@@ -1111,6 +1120,22 @@ if (app.isPackaged && !app.requestSingleInstanceLock()) {
     createJobFn: createJob,
     showSaveDialogFn: (opts: Electron.SaveDialogOptions) => dialog.showSaveDialog(opts),
     showOpenDialogFn: (opts: Electron.OpenDialogOptions) => dialog.showOpenDialog(opts),
+  });
+
+  configureFolderOnboardingService({
+    getConfigFn: getConfig,
+    getUserDataFolderFn: getUserDataFolder,
+    isInsideTargetDirFn: isInsideTargetDir,
+    loadCatalogFn: loadCatalogWithLiveStatusAsync,
+    scanSingleFolderFn: scanSingleFolder,
+    getEnabledProvidersFn: getEnabledProviders,
+    searchAcrossProvidersFn: searchAcrossProviders,
+    fetchSoftwareMetadataFn: fetchSoftwareMetadata,
+    autoDetectPathFn: autoDetectPath,
+    scanLocalVersionsFn: scanLocalVersions,
+    loadInstalledSnapshotFn: loadInstalledSnapshotAsync,
+    extractExeIconFn: extractExeIcon,
+    logger: appLog,
   });
 
   configureI18nService({

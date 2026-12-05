@@ -56,6 +56,7 @@ interface MetaLegacyFallback {
 
 export interface MetaEnrichmentInput {
   source?: MetaEnrichmentSource;
+  fallbackDisplayName?: string | null;
   detectedName?: string | null;
   matchAliases?: readonly (string | null | undefined)[] | null;
   providerBindings?: readonly (ProviderBindingLike | null | undefined)[] | null;
@@ -98,6 +99,17 @@ export function classifyArchiveWriteError(err: unknown): ArchiveWriteErrorKind {
 
 function isCrypticOrGuidLabel(value: string): boolean {
   return CRYPTIC_ID_RE.test(value) || RAW_GUID_RE.test(value);
+}
+
+/**
+ * Wandelt einen technischen Ordnernamen in einen lesbaren Anzeigenamen um
+ * (ersetzt Unterstriche "_" durch Leerzeichen, fasst Mehrfach-Leerzeichen zusammen und trimmt).
+ * Bindestriche und Sonderzeichen bleiben erhalten (z. B. "7-Zip", "Notepad++", "Wi-Fi_Analyzer" -> "Wi-Fi Analyzer").
+ */
+export function formatFolderNameAsDisplayName(folderName: unknown): string {
+  const raw = String(folderName || '').trim();
+  if (!raw) return '';
+  return raw.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -329,6 +341,11 @@ export function mergeEnrichedMetaJson(
   const base: Record<string, unknown> = isPlainObject(existingMeta) ? { ...existingMeta } : {};
   const source: MetaEnrichmentSource = enrichment.source || 'auto-resolver';
   const existingName = typeof base.name === 'string' ? base.name.trim() : '';
+  const fallbackDisplayName =
+    !existingName && enrichment.fallbackDisplayName
+      ? formatFolderNameAsDisplayName(enrichment.fallbackDisplayName)
+      : '';
+  const effectiveName = existingName || fallbackDisplayName;
 
   // 1. Bestehende Bindings und Ablehnungen sauber normalisieren (ohne `suggested` aus Altbestaenden)
   const existingRawBindings = Array.isArray(base.providerBindings) ? base.providerBindings : [];
@@ -402,9 +419,9 @@ export function mergeEnrichedMetaJson(
   let nextDetectedName = existingDetectedName;
   if (incomingDetectedName) {
     const conflictsWithName =
-      Boolean(existingName) &&
-      !isGenericInstallerLabel(existingName) &&
-      hasProductEditionOrTrackConflict(existingName, incomingDetectedName);
+      Boolean(effectiveName) &&
+      !isGenericInstallerLabel(effectiveName) &&
+      hasProductEditionOrTrackConflict(effectiveName, incomingDetectedName);
     if (!conflictsWithName) {
       if (!existingDetectedName) {
         nextDetectedName = incomingDetectedName;
@@ -421,8 +438,8 @@ export function mergeEnrichedMetaJson(
     candidateAliases.push(incomingDetectedName);
   }
   const nextAliases = normalizeMatchAliases(existingAliases, candidateAliases, {
-    excludeNames: existingName ? [existingName] : [],
-    referenceName: existingName,
+    excludeNames: effectiveName ? [effectiveName] : [],
+    referenceName: effectiveName,
   });
 
   // 7. `pinnedProvider` nur durch explizite Detail-Modal-Aktion aendern
@@ -465,6 +482,9 @@ export function mergeEnrichedMetaJson(
   // 9. Echte inhaltliche Aenderungen erkennen (ohne Timestamp-Rauschen!)
   const changedFields: string[] = [];
 
+  if (!existingName && fallbackDisplayName) {
+    changedFields.push('name');
+  }
   if (nextDetectedName !== existingDetectedName) {
     changedFields.push('detectedName');
   }
@@ -500,6 +520,7 @@ export function mergeEnrichedMetaJson(
 
   const nextMeta: Record<string, unknown> = {
     ...base,
+    ...(fallbackDisplayName && !existingName ? { name: fallbackDisplayName } : {}),
     schemaVersion: SCHEMA_VERSIONS.meta,
     ...legacyUpdates,
   };

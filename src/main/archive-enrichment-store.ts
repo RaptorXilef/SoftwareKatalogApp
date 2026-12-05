@@ -15,6 +15,7 @@ import type { CatalogItem } from '../shared/ipc-contract.ts';
 import {
   type ArchiveWriteErrorKind,
   classifyArchiveWriteError,
+  formatFolderNameAsDisplayName,
   type MetaEnrichmentInput,
   mergeEnrichedMetaJson,
   normalizeDetectedName,
@@ -386,15 +387,20 @@ export async function persistArchiveMetaEnrichmentAsync({
         meta: { itemId, source: enrichment.source || 'auto-resolver' },
       });
     } else {
+      const rawFolderName = path.basename(absItemDir);
+      const fallbackDisplayName = formatFolderNameAsDisplayName(rawFolderName) || rawFolderName;
       const readRes = await readJsonFn<Record<string, unknown>>(metaPath, {
-        fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: path.basename(absItemDir) },
-        validator: (parsed) => validateMetaJson(parsed, path.basename(absItemDir)),
+        fallback: { schemaVersion: SCHEMA_VERSIONS.meta, name: fallbackDisplayName },
+        validator: (parsed) => validateMetaJson(parsed, fallbackDisplayName),
       });
       const existingMeta = isPlainObject(readRes.data)
         ? readRes.data
-        : { schemaVersion: SCHEMA_VERSIONS.meta, name: path.basename(absItemDir) };
+        : { schemaVersion: SCHEMA_VERSIONS.meta, name: fallbackDisplayName };
 
-      const merged = mergeEnrichedMetaJson(existingMeta, enrichment);
+      const merged = mergeEnrichedMetaJson(existingMeta, {
+        ...enrichment,
+        ...(enrichment.fallbackDisplayName === undefined ? { fallbackDisplayName } : {}),
+      });
       mergedMeta = merged.meta;
       changedFields = merged.changedFields;
       localOnlyBindings = merged.localOnlyBindings;

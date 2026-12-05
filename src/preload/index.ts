@@ -67,6 +67,8 @@ const electronAPI: ElectronAPI = {
   saveMetaJson: (targetPath, data) => invoke('save-meta-json', targetPath, data),
   addSoftware: () => invoke('add-software'),
   addSoftwareFromPath: (p) => invoke('add-software-from-path', p),
+  prepareFolderOnboarding: (payload) => invoke('folder-onboarding-prepare', payload),
+  applyFolderOnboarding: (payload) => invoke('folder-onboarding-apply', payload),
 
   // Medien
   addMedia: (targetPath, filePaths) => invoke('add-media', targetPath, filePaths),

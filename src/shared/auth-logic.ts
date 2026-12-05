@@ -137,6 +137,8 @@ export const PROTECTED_ADMIN_IPC_CHANNELS: ReadonlySet<string> = new Set<string>
   'save-meta-json',
   'add-software',
   'add-software-from-path',
+  'folder-onboarding-prepare',
+  'folder-onboarding-apply',
   'add-media',
   'add-icon',
   'delete-media',

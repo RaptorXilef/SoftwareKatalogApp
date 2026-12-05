@@ -3,7 +3,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJsonWithBackupAsync, writeJsonAtomicAsync } from '../main/safe-json-store.ts';
-import { normalizeDetectedName, normalizeMatchAliases } from '../shared/meta-enrichment-logic.ts';
+import {
+  formatFolderNameAsDisplayName,
+  normalizeDetectedName,
+  normalizeMatchAliases,
+} from '../shared/meta-enrichment-logic.ts';
 import {
   buildSoftwareMergeKeys,
   DEFAULT_AUTO_EXTENSIONS,
@@ -319,6 +323,8 @@ async function parseSoftwareMetadata(
   rootInfo: ScannerArchiveRoot | null,
   existingItem: MultiRootCatalogEntryInput | null = null
 ): Promise<ScannerCatalogEntry> {
+  const rawFolderName = path.basename(softwareDir);
+  const cleanedFolderName = formatFolderNameAsDisplayName(rawFolderName) || rawFolderName;
   let customName = '';
   let detectedName = '';
   let matchAliases: string[] = [];
@@ -396,7 +402,7 @@ async function parseSoftwareMetadata(
 
         const metaRes = await readJsonWithBackupAsync<Record<string, unknown>>(jsonPath, {
           fallback: {},
-          validator: (parsed) => validateMetaJson(parsed, path.basename(softwareDir)),
+          validator: (parsed) => validateMetaJson(parsed, cleanedFolderName),
         });
         const data: Record<string, unknown> = isRecord(metaRes.data) ? metaRes.data : {};
 
@@ -654,7 +660,7 @@ async function parseSoftwareMetadata(
 
   return {
     id: Buffer.from(relSoftwarePath).toString('base64url'),
-    name: customName || path.basename(softwareDir),
+    name: customName || cleanedFolderName,
     ...(detectedName ? { detectedName } : {}),
     matchAliases,
     path: relSoftwarePath,

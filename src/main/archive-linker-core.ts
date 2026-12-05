@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { formatFolderNameAsDisplayName } from '../shared/meta-enrichment-logic.ts';
 
 export type ArchiveCollisionMode = 'create' | 'link' | 'overwrite';
 
@@ -236,12 +237,14 @@ export function buildLinkedMetaObject({
   const normalizedMode = normalizeCollisionMode(collisionMode);
 
   // Anzeigename != Ordnername: In meta.json steht zwingend der echte Softwarename
+  const cleanedFolderName =
+    formatFolderNameAsDisplayName(path.basename(resolvedTargetDir)) || path.basename(resolvedTargetDir);
   const realDisplayName = String(
     softwareName ||
       (typeof fetchedPkg?.name === 'string' ? fetchedPkg.name : '') ||
       existingSummary?.name ||
       cleanPid ||
-      path.basename(resolvedTargetDir)
+      cleanedFolderName
   ).trim();
 
   if (normalizedMode === 'link' && existingSummary?.raw) {
