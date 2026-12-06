@@ -23,6 +23,7 @@ import {
 import {
   type BinaryFingerprint,
   deriveManualBindingsFromItem,
+  isBindingRejected,
   mergeProviderBindings,
   normalizeRejectedBindings,
   type ProviderBindingLike,
@@ -350,7 +351,9 @@ async function parseSoftwareMetadata(
   let wingetId = '';
   let hasExplicitPinnedProvider = false;
   let pinnedProvider: string | null = null;
+  let hasExplicitProviderBindings = false;
   let metaProviderBindings: ProviderBindingLike[] = [];
+  let hasExplicitRejectedBindings = false;
   let rejectedBindings: ReturnType<typeof normalizeRejectedBindings> = [];
   let keepAllVersions = false;
   let fileHashes: Record<string, string> = {};
@@ -457,6 +460,7 @@ async function parseSoftwareMetadata(
               : null;
         }
         if (Array.isArray(data.providerBindings)) {
+          hasExplicitProviderBindings = true;
           metaProviderBindings = data.providerBindings.filter(
             (entry): entry is ProviderBindingLike =>
               isRecord(entry) &&
@@ -466,6 +470,7 @@ async function parseSoftwareMetadata(
           );
         }
         if (Array.isArray(data.rejectedBindings)) {
+          hasExplicitRejectedBindings = true;
           rejectedBindings = normalizeRejectedBindings(
             data.rejectedBindings.filter((entry): entry is RejectedBindingLike => isRecord(entry))
           );
@@ -604,29 +609,34 @@ async function parseSoftwareMetadata(
     };
   }
 
-  const mergedRejectedBindings = normalizeRejectedBindings([
-    ...(Array.isArray(existingItem?.rejectedBindings) ? existingItem.rejectedBindings : []),
-    ...rejectedBindings,
-  ]);
+  const mergedRejectedBindings = hasExplicitRejectedBindings
+    ? rejectedBindings
+    : normalizeRejectedBindings(existingItem?.rejectedBindings);
   const legacyManualBindings = deriveManualBindingsFromItem({
     packageManager,
     packageId,
     wingetId,
     webVersion,
   });
-  const existingNonSuggested = (
-    Array.isArray(existingItem?.providerBindings) ? existingItem.providerBindings : []
-  ).filter(
-    (entry) =>
-      isRecord(entry) &&
-      String(entry.origin || '')
-        .trim()
-        .toLowerCase() !== 'suggested'
-  );
+  const existingNonSuggested = hasExplicitProviderBindings
+    ? []
+    : (Array.isArray(existingItem?.providerBindings) ? existingItem.providerBindings : []).filter(
+        (entry) =>
+          isRecord(entry) &&
+          String(entry.origin || '')
+            .trim()
+            .toLowerCase() !== 'suggested' &&
+          (String(entry.origin || '')
+            .trim()
+            .toLowerCase() === 'manual' ||
+            !isBindingRejected(String(entry.provider || ''), String(entry.packageId || ''), mergedRejectedBindings))
+      );
   const mergedProviderBindings = mergeProviderBindings(
-    mergeProviderBindings(existingNonSuggested, metaProviderBindings, {
-      rejectedBindings: mergedRejectedBindings,
-    }),
+    hasExplicitProviderBindings
+      ? metaProviderBindings
+      : mergeProviderBindings(existingNonSuggested, metaProviderBindings, {
+          rejectedBindings: mergedRejectedBindings,
+        }),
     legacyManualBindings,
     { rejectedBindings: mergedRejectedBindings }
   );

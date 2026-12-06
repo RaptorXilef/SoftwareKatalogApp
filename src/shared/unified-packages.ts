@@ -11,6 +11,7 @@ import {
   type BinaryFingerprint,
   deriveManualBindingsFromItem,
   hasProductEditionOrTrackConflict,
+  isBindingRejected,
   mergeProviderBindings,
   normalizeRejectedBindings,
   type ProviderBinding,
@@ -759,18 +760,45 @@ function buildPcAppIndex(installedApps: readonly InstalledPcAppInput[]): PcAppIn
   return { byArchiveId, byKey, byFile, byName, pathsByIdx, indicesWithDirs };
 }
 
+function isPcAppRejectedByArchive(
+  pcApp: InstalledPcAppInput | null | undefined,
+  rejectedBindings: readonly RejectedBinding[]
+): boolean {
+  if (!pcApp || rejectedBindings.length === 0) return false;
+  if (
+    pcApp.packageManager &&
+    pcApp.packageId &&
+    isBindingRejected(pcApp.packageManager, pcApp.packageId, rejectedBindings)
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(pcApp.providerBindings) &&
+    pcApp.providerBindings.some((b) =>
+      Boolean(b?.provider && b?.packageId && isBindingRejected(b.provider, b.packageId, rejectedBindings))
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function findMatchingPcApp(
   item: CatalogItemInput,
   itemPaths: NormalizedPathSet,
   installedApps: readonly InstalledPcAppInput[],
   usedIndices: ReadonlySet<number>,
-  pcIndex: PcAppIndex
+  pcIndex: PcAppIndex,
+  rejectedBindings: readonly RejectedBinding[] = []
 ): number {
+  const isAllowed = (idx: number): boolean =>
+    !usedIndices.has(idx) && !isPcAppRejectedByArchive(installedApps[idx], rejectedBindings);
+
   // 1. Explizite archiveItemId (O(1))
   const byArch = item.id ? pcIndex.byArchiveId.get(item.id) : null;
   if (byArch) {
     for (const idx of byArch) {
-      if (!usedIndices.has(idx)) return idx;
+      if (isAllowed(idx)) return idx;
     }
   }
 
@@ -778,7 +806,7 @@ function findMatchingPcApp(
   const itemKey = getArchivePackageKey(item);
   if (itemKey) {
     const idx = pcIndex.byKey.get(itemKey);
-    if (idx !== undefined && !usedIndices.has(idx)) return idx;
+    if (idx !== undefined && isAllowed(idx)) return idx;
   }
 
   // 3. Installationspfad (exakte Datei O(1), Verzeichnis-Praefix nur ueber vor-normalisierte dirs)
@@ -787,13 +815,13 @@ function findMatchingPcApp(
       const candidates = pcIndex.byFile.get(file);
       if (!candidates) continue;
       for (const idx of candidates) {
-        if (!usedIndices.has(idx)) return idx;
+        if (isAllowed(idx)) return idx;
       }
     }
   }
   if (itemPaths.dirs.size > 0) {
     for (const idx of pcIndex.indicesWithDirs) {
-      if (usedIndices.has(idx)) continue;
+      if (!isAllowed(idx)) continue;
       if (pathsMatch(itemPaths, pcIndex.pathsByIdx[idx])) return idx;
     }
   }
@@ -806,7 +834,7 @@ function findMatchingPcApp(
       const candidates = pcIndex.byName.get(nameKey);
       if (!candidates) continue;
       for (const idx of candidates) {
-        if (usedIndices.has(idx)) continue;
+        if (!isAllowed(idx)) continue;
         if (bestIdx !== -1 && idx >= bestIdx) continue;
         const pcApp = installedApps[idx];
         if (hasProductEditionOrTrackConflict(item.name, pcApp?.name)) continue;
@@ -861,8 +889,9 @@ export function buildUnifiedPackages({
   const unified: UnifiedPackage[] = [];
 
   for (const item of catalogItems || []) {
+    const rejectedBindings = normalizeRejectedBindings(item.rejectedBindings);
     const itemPaths = collectArchivePaths(item);
-    const matchIdx = findMatchingPcApp(item, itemPaths, safeInstalledApps, usedPcIndices, pcIndex);
+    const matchIdx = findMatchingPcApp(item, itemPaths, safeInstalledApps, usedPcIndices, pcIndex, rejectedBindings);
     const matchedPc = matchIdx !== -1 ? safeInstalledApps[matchIdx] : null;
     if (matchIdx !== -1) usedPcIndices.add(matchIdx);
 
@@ -875,8 +904,15 @@ export function buildUnifiedPackages({
     const itemVer = item.installedVersion ? extractVersion(item.installedVersion) || item.installedVersion : null;
     const installedVersion = pickMorePreciseInstalledVersion(pcVer, itemVer);
 
-    const rejectedBindings = normalizeRejectedBindings(item.rejectedBindings);
     const manualBindings = deriveManualBindingsFromItem(item);
+    const filteredItemBindings = (Array.isArray(item.providerBindings) ? item.providerBindings : []).filter((b) => {
+      if (!b || typeof b !== 'object') return false;
+      const originVal = String(b.origin || '')
+        .trim()
+        .toLowerCase();
+      if (originVal === 'manual') return true;
+      return !isBindingRejected(b.provider || b.packageManager, b.packageId, rejectedBindings);
+    });
     const pcBindings: readonly (ProviderBindingLike | null | undefined)[] = Array.isArray(matchedPc?.providerBindings)
       ? matchedPc.providerBindings
       : matchedPc?.packageManager && matchedPc?.packageId
@@ -893,7 +929,7 @@ export function buildUnifiedPackages({
           ]
         : [];
     const providerBindings = mergeProviderBindings(
-      mergeProviderBindings(manualBindings, item.providerBindings || [], { rejectedBindings }),
+      mergeProviderBindings(manualBindings, filteredItemBindings, { rejectedBindings }),
       pcBindings,
       { rejectedBindings }
     );
@@ -924,12 +960,22 @@ export function buildUnifiedPackages({
         ? pickHigherWebVersion(resolvedWebVersion, pickHigherWebVersion(item.webVersion, matchedPc?.availableVersion))
         : resolution.availableVersion || pickHigherWebVersion(item.webVersion, matchedPc?.availableVersion);
 
+    const pcFallbackAllowed = Boolean(
+      matchedPc?.packageManager &&
+        matchedPc?.packageId &&
+        !isBindingRejected(matchedPc.packageManager, matchedPc.packageId, rejectedBindings)
+    );
     const packageManager =
       resolvedBinding?.provider ||
       item.packageManager ||
-      matchedPc?.packageManager ||
+      (pcFallbackAllowed ? matchedPc?.packageManager : null) ||
       (item.wingetId ? 'winget' : null);
-    const packageId = resolvedBinding?.packageId || item.packageId || item.wingetId || matchedPc?.packageId || null;
+    const packageId =
+      resolvedBinding?.packageId ||
+      item.packageId ||
+      item.wingetId ||
+      (pcFallbackAllowed ? matchedPc?.packageId : null) ||
+      null;
     const wingetId = item.wingetId || (packageManager === 'winget' ? packageId : '') || '';
 
     const archiveIcon = item.icon || null;

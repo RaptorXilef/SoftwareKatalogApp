@@ -506,10 +506,137 @@ function sliceByOffsets(line: string, offsets: readonly number[]): string[] {
   return cells;
 }
 
+const WINGET_ID_SAFE_RE = /^[A-Za-z0-9_][A-Za-z0-9._+-]*$/;
+
+/**
+ * Prueft, ob eine vollstaendige (nicht abgeschnittene) Winget-Paket-ID syntaktisch gueltig und sicher ist.
+ * Erlaubt valide Winget-ID-Zeichen inkl. `+` (z. B. `Microsoft.VCRedist.2015+.x64`, `Notepad++.Notepad++`),
+ * blockiert aber Whitespaces, Steuerzeichen, Shell-Metazeichen und Path-Traversal (`..`).
+ */
+export function isValidWingetPackageId(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  if (trimmed.length < 2 || trimmed !== id) return false;
+  if (trimmed.startsWith('-') || trimmed.startsWith('<') || trimmed.startsWith('.') || trimmed.endsWith('.')) {
+    return false;
+  }
+  if (trimmed.includes('..')) return false;
+  return WINGET_ID_SAFE_RE.test(trimmed);
+}
+
+/**
+ * Erkennt, ob ein Suchbegriff wie eine vollqualifizierte Winget-Paket-ID aussieht
+ * (z. B. `Microsoft.VCRedist.2015+.x64`, `Notepad++.Notepad++`, `7zip.7zip`).
+ */
+export function looksLikeWingetPackageId(query: unknown): boolean {
+  if (typeof query !== 'string') return false;
+  const trimmed = query.trim();
+  return trimmed.includes('.') && isValidWingetPackageId(trimmed);
+}
+
 function isValidPackageId(id: string): boolean {
   if (!id || /\s/.test(id)) return false;
   if (id.startsWith('-') || id.startsWith('<')) return false;
   return id.includes('.') || id.length >= 2;
+}
+
+interface WingetSearchColumnMap {
+  name: number;
+  id: number;
+  version: number;
+  match: number;
+  source: number;
+}
+
+function mapWingetSearchHeaderColumns(headerLine: string): { offsets: number[]; colMap: WingetSearchColumnMap } {
+  const matches = [...String(headerLine || '').matchAll(/\S+/g)];
+  const offsets = matches.map((m) => m.index);
+  const colMap: WingetSearchColumnMap = {
+    name: 0,
+    id: 1,
+    version: 2,
+    match: -1,
+    source: -1,
+  };
+
+  for (let i = 0; i < matches.length; i++) {
+    const token = matches[i][0].toLowerCase();
+    if (token === 'name') colMap.name = i;
+    else if (token === 'id') colMap.id = i;
+    else if (token === 'version') colMap.version = i;
+    else if (token === 'match' || token === 'übereinstimmung' || token === 'uebereinstimmung' || token === 'treffer') {
+      colMap.match = i;
+    } else if (token === 'quelle' || token === 'source') {
+      colMap.source = i;
+    }
+  }
+
+  return { offsets, colMap };
+}
+
+function isSearchTokenVersionLike(token: string): boolean {
+  if (!token) return false;
+  if (/^(?:unbekannt|unknown)$/i.test(token)) return true;
+  return /^v?\d+(?:[._+-][0-9A-Za-z._+-]+)*$/i.test(token);
+}
+
+function parseSearchLineFallback(
+  trimmed: string,
+  colMap: WingetSearchColumnMap,
+  requireDotInId: boolean
+): { name: string; packageId: string; version: string; source: string } | null {
+  const cols = trimmed.split(/\s{2,}/);
+  if (cols.length >= 2) {
+    const name = (cols[colMap.name] || cols[0] || '').trim();
+    const packageId = (cols[colMap.id] || cols[1] || '').trim();
+    if (isValidWingetPackageId(packageId) && (!requireDotInId || packageId.includes('.'))) {
+      const version = (cols[colMap.version] || cols[2] || '').trim();
+      let source = '';
+      if (colMap.source !== -1 && cols[colMap.source]) {
+        source = cols[colMap.source].trim();
+      } else if (colMap.match === -1 && cols[3] && /^(?:winget|msstore)$/i.test(cols[3].trim())) {
+        source = cols[3].trim();
+      }
+      return { name, packageId, version, source };
+    }
+  }
+
+  // Einzel-Leerzeichen-Fallback (z. B. langer Anzeigename beruehrt ID-Spalte)
+  const tokens = trimmed.split(/\s+/);
+  if (tokens.length < 3) return null;
+
+  let end = tokens.length;
+  let source = '';
+  if (/^(?:winget|msstore)$/i.test(tokens[end - 1])) {
+    source = tokens[--end];
+  }
+
+  // Optionales Match-Spalten-Suffix (z. B. "Tag: vcredist" oder "Moniker: vcredist") abtrennen
+  for (let idx = end - 1; idx >= 2; idx--) {
+    if (/^(?:tag|moniker|command|befehl|produktcode|productcode):$/i.test(tokens[idx])) {
+      end = idx;
+      break;
+    }
+  }
+
+  if (end < 3) return null;
+
+  // Von rechts nach dem Paar (packageId, version) suchen
+  for (let vIdx = end - 1; vIdx >= 2; vIdx--) {
+    const verTok = tokens[vIdx];
+    const idTok = tokens[vIdx - 1];
+    if (!isSearchTokenVersionLike(verTok)) continue;
+    if (!isValidWingetPackageId(idTok)) continue;
+    if (requireDotInId && !idTok.includes('.')) continue;
+    const name = tokens
+      .slice(0, vIdx - 1)
+      .join(' ')
+      .trim();
+    if (!name) continue;
+    return { name, packageId: idTok, version: verTok, source };
+  }
+
+  return null;
 }
 
 /**
@@ -525,9 +652,10 @@ export function parseWingetSearchOutput(
   if (sepIdx === -1) return [];
 
   const headerLine = sepIdx > 0 ? lines[sepIdx - 1] : '';
-  const offsets = getColumnOffsets(headerLine);
+  const { offsets, colMap } = mapWingetSearchHeaderColumns(headerLine);
   const maxResults = Number.isFinite(limit) && limit > 0 ? limit : Number.POSITIVE_INFINITY;
   const results: WingetSearchResult[] = [];
+  const seenIds = new Set<string>();
 
   for (let i = sepIdx + 1; i < lines.length && results.length < maxResults; i++) {
     const line = lines[i];
@@ -541,29 +669,46 @@ export function parseWingetSearchOutput(
 
     if (offsets.length >= 3) {
       const cells = sliceByOffsets(line, offsets);
-      [name, packageId, version, source = ''] = cells;
-    }
-
-    if (!isValidPackageId(packageId)) {
-      const cols = trimmed.split(/\s{2,}/);
-      if (cols.length >= 2) {
-        name = cols[0]?.trim() || '';
-        packageId = cols[1]?.trim() || '';
-        version = cols[2]?.trim() || '';
-        source = cols[3]?.trim() || '';
+      name = cells[colMap.name] || '';
+      packageId = cells[colMap.id] || '';
+      version = cells[colMap.version] || '';
+      if (colMap.source !== -1) {
+        source = cells[colMap.source] || '';
+      } else if (colMap.match === -1 && cells[3] && /^(?:winget|msstore)$/i.test(cells[3])) {
+        source = cells[3];
       }
     }
 
-    if (!isValidPackageId(packageId) || !/^[A-Za-z0-9._-]+$/.test(packageId)) continue;
+    const offsetParsedValid =
+      isValidWingetPackageId(packageId) &&
+      (!requireDotInId || packageId.includes('.')) &&
+      (!version || !/\s/.test(version));
+
+    if (!offsetParsedValid) {
+      const fb = parseSearchLineFallback(trimmed, colMap, requireDotInId);
+      if (fb) {
+        name = fb.name;
+        packageId = fb.packageId;
+        version = fb.version;
+        source = fb.source;
+      }
+    }
+
+    if (isTableHeaderRow(name, packageId)) continue;
+    if (!isValidWingetPackageId(packageId)) continue;
     if (requireDotInId && !packageId.includes('.')) continue;
+
+    const dedupeKey = packageId.toLowerCase();
+    if (seenIds.has(dedupeKey)) continue;
+    seenIds.add(dedupeKey);
 
     results.push({
       packageManager: packageManager || 'winget',
       packageId,
       id: packageId,
-      name,
-      version,
-      source: source || defaultSource || 'winget',
+      name: name.trim(),
+      version: version.trim(),
+      source: source.trim() || defaultSource || 'winget',
     });
   }
 

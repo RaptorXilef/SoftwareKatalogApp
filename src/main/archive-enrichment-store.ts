@@ -20,9 +20,12 @@ import {
   mergeEnrichedMetaJson,
   normalizeDetectedName,
   normalizeMatchAliases,
+  type ReconcileEditedMetaResult,
 } from '../shared/meta-enrichment-logic.ts';
 import {
+  isBindingRejected,
   mergeProviderBindings,
+  normalizeProductNameForMatch,
   normalizeProviderBinding,
   normalizeRejectedBindings,
   type ProviderBinding,
@@ -67,12 +70,16 @@ export interface LocalArchiveEnrichmentStore {
 
 interface LocalArchiveEnrichmentPatch {
   detectedName?: string | null;
+  clearDetectedName?: boolean;
   matchAliases?: readonly (string | null | undefined)[] | null;
+  removeMatchAliases?: readonly (string | null | undefined)[] | null;
   providerBindings?: readonly (ProviderBindingLike | null | undefined)[] | null;
   replaceProviderBindings?: boolean;
+  removeBinding?: { provider: string; packageId: string } | null;
   rejectedBindings?: readonly (RejectedBindingLike | null | undefined)[] | null;
   replaceRejectedBindings?: boolean;
   pinnedProvider?: string | null | undefined;
+  clearPinnedProvider?: boolean;
 }
 
 export interface PersistArchiveMetaEnrichmentOptions {
@@ -249,21 +256,58 @@ async function upsertLocalEnrichmentEntryAsync(
       ? incomingRejected
       : normalizeRejectedBindings([...prevRejected, ...incomingRejected]);
 
-    const prevBindings = Array.isArray(prev?.providerBindings) ? prev.providerBindings : [];
+    const removePm = patch.removeBinding ? normalizeProviderId(patch.removeBinding.provider) : '';
+    const removePid = patch.removeBinding
+      ? String(patch.removeBinding.packageId || '')
+          .trim()
+          .toLowerCase()
+      : '';
+
+    const prevBindings = (Array.isArray(prev?.providerBindings) ? prev.providerBindings : []).filter((b) => {
+      if (removePm && removePid && b.provider === removePm && b.packageId.toLowerCase() === removePid) {
+        return false;
+      }
+      return b.origin === 'manual' || !isBindingRejected(b.provider, b.packageId, nextRejected);
+    });
     const incomingBindings = Array.isArray(patch.providerBindings) ? patch.providerBindings : [];
     const nextBindings = patch.replaceProviderBindings
       ? mergeProviderBindings([], incomingBindings, { rejectedBindings: nextRejected })
       : mergeProviderBindings(prevBindings, incomingBindings, { rejectedBindings: nextRejected });
 
-    const nextDetected = normalizeDetectedName(patch.detectedName) || normalizeDetectedName(prev?.detectedName);
-    const nextAliases = normalizeMatchAliases(prev?.matchAliases, [
+    const prevDetected = normalizeDetectedName(prev?.detectedName);
+    const nextDetected = patch.clearDetectedName ? '' : normalizeDetectedName(patch.detectedName) || prevDetected;
+
+    const removedAliasLower = new Set<string>();
+    const removedAliasKeys = new Set<string>();
+    const aliasesToRemove = [
+      ...(Array.isArray(patch.removeMatchAliases) ? patch.removeMatchAliases : []),
+      ...(patch.clearDetectedName && prevDetected ? [prevDetected] : []),
+    ];
+    for (const rawAlias of aliasesToRemove) {
+      const clean = String(rawAlias || '').trim();
+      if (!clean) continue;
+      removedAliasLower.add(clean.toLowerCase());
+      const normKey = normalizeProductNameForMatch(clean);
+      if (normKey) removedAliasKeys.add(normKey);
+    }
+    const prevAliases = (Array.isArray(prev?.matchAliases) ? prev.matchAliases : []).filter((alias) => {
+      if (removedAliasLower.has(alias.toLowerCase())) return false;
+      const normKey = normalizeProductNameForMatch(alias);
+      return !normKey || !removedAliasKeys.has(normKey);
+    });
+    const nextAliases = normalizeMatchAliases(prevAliases, [
       ...(Array.isArray(patch.matchAliases) ? patch.matchAliases : []),
       ...(nextDetected ? [nextDetected] : []),
     ]);
 
-    const hasPinned = patch.pinnedProvider !== undefined ? true : Boolean(prev?.hasPinnedProvider);
-    const nextPinned =
-      patch.pinnedProvider !== undefined
+    const hasPinned = patch.clearPinnedProvider
+      ? false
+      : patch.pinnedProvider !== undefined
+        ? true
+        : Boolean(prev?.hasPinnedProvider);
+    const nextPinned = patch.clearPinnedProvider
+      ? null
+      : patch.pinnedProvider !== undefined
         ? patch.pinnedProvider
           ? normalizeProviderId(patch.pinnedProvider)
           : null
@@ -301,6 +345,40 @@ async function upsertLocalEnrichmentEntryAsync(
 }
 
 /**
+ * Bereinigt nach einem manuellen Speichern (`saveMetaJson`) veraltete Eintraege im lokalen PC-Cache,
+ * damit entfernte oder ersetzte automatische Bindings nicht ueber das lokale Overlay zurueckkehren.
+ */
+export async function syncLocalEnrichmentAfterEditAsync(
+  userDataFolder: string,
+  itemId: string,
+  localSync: ReconcileEditedMetaResult['localSync'],
+  opts: {
+    nowFn?: () => number;
+    readJsonFn?: typeof readJsonWithBackupAsync;
+    writeJsonFn?: typeof writeJsonAtomicAsync;
+    logger?: EnrichmentLoggerLike | null;
+  } = {}
+): Promise<boolean> {
+  if (!localSync.hasChanges || !userDataFolder || !itemId) return false;
+  const existingStore = await readLocalEnrichmentCacheAsync(userDataFolder, opts.readJsonFn);
+  if (!existingStore.entries[itemId]) return false;
+  return upsertLocalEnrichmentEntryAsync(
+    userDataFolder,
+    itemId,
+    {
+      providerBindings: localSync.keepProviderBindings,
+      replaceProviderBindings: localSync.clearProviderBindings,
+      rejectedBindings: [],
+      replaceRejectedBindings: true,
+      clearDetectedName: localSync.clearDetectedName,
+      removeMatchAliases: localSync.removeMatchAliases,
+      clearPinnedProvider: true,
+    },
+    opts
+  );
+}
+
+/**
  * Blendet lokale PC-Cache-Eintraege (`suggested`-Vorschlaege oder Read-Only-Fallbacks)
  * nicht-destruktiv ueber einen geladenen Katalog-Eintrag.
  */
@@ -315,16 +393,19 @@ export function overlayLocalEnrichmentOnCatalogItem(
     ...(Array.isArray(localEntry.rejectedBindings) ? localEntry.rejectedBindings : []),
   ]);
 
+  const filteredItemBindings = (Array.isArray(item.providerBindings) ? item.providerBindings : []).filter((b) => {
+    if (b.origin === 'manual') return true;
+    return !isBindingRejected(b.provider, b.packageId, rejectedBindings);
+  });
+
   const filteredLocalBindings = (Array.isArray(localEntry.providerBindings) ? localEntry.providerBindings : []).filter(
     (b) => {
       if (b.origin === 'manual') return true;
-      return !rejectedBindings.some(
-        (r) => r.provider === b.provider && r.packageId.toLowerCase() === b.packageId.toLowerCase()
-      );
+      return !isBindingRejected(b.provider, b.packageId, rejectedBindings);
     }
   );
 
-  const providerBindings = mergeProviderBindings(item.providerBindings || [], filteredLocalBindings, {
+  const providerBindings = mergeProviderBindings(filteredItemBindings, filteredLocalBindings, {
     rejectedBindings,
   });
 
@@ -457,8 +538,12 @@ export async function persistArchiveMetaEnrichmentAsync({
         itemId,
         {
           detectedName: enrichment.detectedName,
+          clearDetectedName: Boolean(enrichment.clearDetectedName),
           matchAliases: enrichment.matchAliases,
+          removeMatchAliases: enrichment.removeMatchAliases,
           providerBindings: enrichment.providerBindings,
+          replaceProviderBindings: Boolean(enrichment.replaceProviderBindings),
+          removeBinding: enrichment.removeBinding ?? null,
           rejectedBindings: enrichment.rejectedBindings,
           replaceRejectedBindings: Boolean(enrichment.replaceRejectedBindings),
           pinnedProvider: enrichment.pinnedProvider,
@@ -475,11 +560,17 @@ export async function persistArchiveMetaEnrichmentAsync({
         { nowFn, readJsonFn, writeJsonFn, logger }
       );
     } else if (enrichment.source === 'detail-modal') {
-      // Nach erfolgreicher Detail-Modal-Aktion im Archiv lokale Cache-Vorschlaege bereinigen
+      // Nach erfolgreicher Detail-Modal-Aktion im Archiv lokale Cache-Vorschlaege & Fallbacks bereinigen
       const existingStore = await readLocalEnrichmentCacheAsync(userDataFolder, readJsonFn);
       const prevLocal = existingStore.entries[itemId];
       if (prevLocal) {
         const nextRejected = normalizeRejectedBindings(enrichment.rejectedBindings);
+        const removePm = enrichment.removeBinding ? normalizeProviderId(enrichment.removeBinding.provider) : '';
+        const removePid = enrichment.removeBinding
+          ? String(enrichment.removeBinding.packageId || '')
+              .trim()
+              .toLowerCase()
+          : '';
         const confirmedKeys = new Set(
           (Array.isArray(enrichment.providerBindings) ? enrichment.providerBindings : [])
             .map((b) => normalizeProviderBinding(b))
@@ -490,9 +581,10 @@ export async function persistArchiveMetaEnrichmentAsync({
           if (b.origin !== 'suggested') return false;
           const k = `${b.provider}:${b.packageId.toLowerCase()}`;
           if (confirmedKeys.has(k)) return false;
-          return !nextRejected.some(
-            (r) => r.provider === b.provider && r.packageId.toLowerCase() === b.packageId.toLowerCase()
-          );
+          if (removePm && removePid && b.provider === removePm && b.packageId.toLowerCase() === removePid) {
+            return false;
+          }
+          return !isBindingRejected(b.provider, b.packageId, nextRejected);
         });
         localCached = await upsertLocalEnrichmentEntryAsync(
           userDataFolder,
@@ -502,6 +594,9 @@ export async function persistArchiveMetaEnrichmentAsync({
             replaceProviderBindings: true,
             rejectedBindings: [],
             replaceRejectedBindings: true,
+            clearDetectedName: Boolean(enrichment.clearDetectedName),
+            removeMatchAliases: enrichment.removeMatchAliases,
+            ...(enrichment.pinnedProvider !== undefined ? { clearPinnedProvider: true } : {}),
           },
           { nowFn, readJsonFn, writeJsonFn, logger }
         );

@@ -54,17 +54,49 @@ interface MetaLegacyFallback {
   webSourceType?: string;
 }
 
+interface MetaBindingTarget {
+  provider: string;
+  packageId: string;
+}
+
 export interface MetaEnrichmentInput {
   source?: MetaEnrichmentSource;
   fallbackDisplayName?: string | null;
   detectedName?: string | null;
+  clearDetectedName?: boolean;
   matchAliases?: readonly (string | null | undefined)[] | null;
+  removeMatchAliases?: readonly (string | null | undefined)[] | null;
   providerBindings?: readonly (ProviderBindingLike | null | undefined)[] | null;
+  replaceProviderBindings?: boolean;
+  removeBinding?: MetaBindingTarget | null;
+  clearMatchingLegacyBinding?: MetaBindingTarget | null;
   rejectedBindings?: readonly (RejectedBindingLike | null | undefined)[] | null;
   replaceRejectedBindings?: boolean;
   pinnedProvider?: string | null | undefined;
   exactMsiMatch?: boolean;
   legacyFallback?: MetaLegacyFallback | null;
+}
+
+export interface ReconcileEditedMetaLocalEntry {
+  detectedName?: string;
+  matchAliases?: string[];
+  providerBindings?: ProviderBinding[];
+  rejectedBindings?: RejectedBinding[];
+  pinnedProvider?: string | null;
+  hasPinnedProvider?: boolean;
+}
+
+export interface ReconcileEditedMetaResult {
+  meta: Record<string, unknown>;
+  localSync: {
+    hasChanges: boolean;
+    rejectedBindings: RejectedBinding[];
+    clearDetectedName: boolean;
+    removeMatchAliases: string[];
+    pinnedProvider?: string | null;
+    clearProviderBindings: boolean;
+    keepProviderBindings: ProviderBinding[];
+  };
 }
 
 export interface MetaEnrichmentResult {
@@ -400,12 +432,28 @@ export function mergeEnrichedMetaJson(
     safeIncoming.push(b);
   }
 
-  // Bei Ablehnung im Detail-Modal nicht-manuelle Bindings entfernen, die nun abgelehnt sind
+  // Bei Ablehnung/Entfernung im Detail-Modal betroffene Bindings sauber entfernen
+  const removeTargetPm =
+    source === 'detail-modal' && enrichment.removeBinding ? normalizeProviderId(enrichment.removeBinding.provider) : '';
+  const removeTargetPid =
+    source === 'detail-modal' && enrichment.removeBinding
+      ? String(enrichment.removeBinding.packageId || '')
+          .trim()
+          .toLowerCase()
+      : '';
+
   const filteredExistingBindings =
     source === 'detail-modal'
-      ? existingCleanBindings.filter(
-          (b) => b.origin === 'manual' || !isBindingRejected(b.provider, b.packageId, nextRejected)
-        )
+      ? enrichment.replaceProviderBindings
+        ? []
+        : existingCleanBindings.filter((b) => {
+            if (removeTargetPm && removeTargetPid) {
+              if (b.provider === removeTargetPm && b.packageId.toLowerCase() === removeTargetPid) {
+                return false;
+              }
+            }
+            return b.origin === 'manual' || !isBindingRejected(b.provider, b.packageId, nextRejected);
+          })
       : existingCleanBindings;
 
   const mergedBindingsRaw = mergeProviderBindings(filteredExistingBindings, safeIncoming, {
@@ -417,7 +465,9 @@ export function mergeEnrichedMetaJson(
   const existingDetectedName = normalizeDetectedName(base.detectedName);
   const incomingDetectedName = normalizeDetectedName(enrichment.detectedName);
   let nextDetectedName = existingDetectedName;
-  if (incomingDetectedName) {
+  if (source === 'detail-modal' && enrichment.clearDetectedName) {
+    nextDetectedName = '';
+  } else if (incomingDetectedName) {
     const conflictsWithName =
       Boolean(effectiveName) &&
       !isGenericInstallerLabel(effectiveName) &&
@@ -431,13 +481,36 @@ export function mergeEnrichedMetaJson(
     }
   }
 
-  // 6. `matchAliases` dedupliziert und normalisiert zusammenfuehren
+  // 6. `matchAliases` dedupliziert und normalisiert zusammenfuehren (und im Detail-Modal gezielt bereinigen)
   const existingAliases = normalizeMatchAliases(base.matchAliases, []);
   const candidateAliases: unknown[] = [...(Array.isArray(enrichment.matchAliases) ? enrichment.matchAliases : [])];
-  if (incomingDetectedName) {
+  if (incomingDetectedName && !(source === 'detail-modal' && enrichment.clearDetectedName)) {
     candidateAliases.push(incomingDetectedName);
   }
-  const nextAliases = normalizeMatchAliases(existingAliases, candidateAliases, {
+  const removedAliasKeys = new Set<string>();
+  const removedAliasLower = new Set<string>();
+  if (source === 'detail-modal') {
+    const toRemove: unknown[] = [
+      ...(Array.isArray(enrichment.removeMatchAliases) ? enrichment.removeMatchAliases : []),
+      ...(enrichment.clearDetectedName && existingDetectedName ? [existingDetectedName] : []),
+    ];
+    for (const rawAlias of toRemove) {
+      const clean = String(rawAlias || '').trim();
+      if (!clean) continue;
+      removedAliasLower.add(clean.toLowerCase());
+      const normKey = normalizeProductNameForMatch(clean);
+      if (normKey) removedAliasKeys.add(normKey);
+    }
+  }
+  const filteredExistingAliases =
+    removedAliasLower.size > 0 || removedAliasKeys.size > 0
+      ? existingAliases.filter((alias) => {
+          if (removedAliasLower.has(alias.toLowerCase())) return false;
+          const normKey = normalizeProductNameForMatch(alias);
+          return !normKey || !removedAliasKeys.has(normKey);
+        })
+      : existingAliases;
+  const nextAliases = normalizeMatchAliases(filteredExistingAliases, candidateAliases, {
     excludeNames: effectiveName ? [effectiveName] : [],
     referenceName: effectiveName,
   });
@@ -458,9 +531,48 @@ export function mergeEnrichedMetaJson(
     }
   }
 
-  // 8. Legacy-Fallback (nur bei expliziter Detail-Modal-Bestaetigung und wenn noch kein manuelles Mapping existiert)
+  // 8. Legacy-Felder synchronisieren (Entfernen bei Ablehnung ODER Fallback bei Bestaetigung)
   const legacyUpdates: Record<string, string> = {};
-  if (source === 'detail-modal' && enrichment.legacyFallback && !hasCustomScraperOrManualWeb(base)) {
+  if (source === 'detail-modal' && enrichment.clearMatchingLegacyBinding) {
+    const targetPm = normalizeProviderId(enrichment.clearMatchingLegacyBinding.provider);
+    const targetPid = String(enrichment.clearMatchingLegacyBinding.packageId || '')
+      .trim()
+      .toLowerCase();
+    const basePm = normalizeProviderId(base.packageManager || (base.wingetId ? 'winget' : ''));
+    const basePid = String(base.packageId || '')
+      .trim()
+      .toLowerCase();
+    const baseWingetId = String(base.wingetId || '')
+      .trim()
+      .toLowerCase();
+
+    const matchesPrimary = Boolean(targetPm && targetPid && basePm === targetPm && basePid === targetPid);
+    const matchesWinget = Boolean(targetPm === 'winget' && targetPid && baseWingetId === targetPid);
+
+    if (matchesPrimary || matchesWinget) {
+      if (matchesPrimary) {
+        legacyUpdates.packageManager = '';
+        legacyUpdates.packageId = '';
+      }
+      if (matchesWinget || (matchesPrimary && targetPm === 'winget')) {
+        legacyUpdates.wingetId = '';
+      }
+      const rawWebType = String(base.webSourceType || '')
+        .trim()
+        .toLowerCase();
+      if ((rawWebType === 'winget' || rawWebType === 'provider') && !hasCustomScraperOrManualWeb(base)) {
+        legacyUpdates.webSourceType = 'none';
+      }
+      if (
+        nextBindings.length === 0 &&
+        !hasCustomScraperOrManualWeb(base) &&
+        typeof base.webVersion === 'string' &&
+        base.webVersion
+      ) {
+        legacyUpdates.webVersion = '';
+      }
+    }
+  } else if (source === 'detail-modal' && enrichment.legacyFallback && !hasCustomScraperOrManualWeb(base)) {
     const existingPkgId = typeof base.packageId === 'string' ? base.packageId.trim() : '';
     const existingWingetId = typeof base.wingetId === 'string' ? base.wingetId.trim() : '';
     if (!existingPkgId && !existingWingetId) {
@@ -527,11 +639,13 @@ export function mergeEnrichedMetaJson(
 
   if (nextDetectedName) {
     nextMeta.detectedName = nextDetectedName;
+  } else if (source === 'detail-modal' && enrichment.clearDetectedName) {
+    delete nextMeta.detectedName;
   }
   if (nextAliases.length > 0 || Array.isArray(base.matchAliases)) {
     nextMeta.matchAliases = nextAliases;
   }
-  if (nextBindings.length > 0 || Array.isArray(base.providerBindings)) {
+  if (nextBindings.length > 0 || Array.isArray(base.providerBindings) || enrichment.replaceProviderBindings) {
     nextMeta.providerBindings = nextBindings;
   }
   if (nextRejected.length > 0 || Array.isArray(base.rejectedBindings)) {
@@ -546,5 +660,251 @@ export function mergeEnrichedMetaJson(
     changed: true,
     changedFields,
     localOnlyBindings: localOnly,
+  };
+}
+
+/**
+ * Fuehrt einen manuellen Speichervorgang aus dem Bearbeitungsmodus (`saveMetaJson`)
+ * konfliktfrei mit bestehenden `meta.json`- und lokalen Cache-Anreicherungen zusammen:
+ * - Schuetzt unabhaengige Felder (`fileHashes`, `customScraper`) wenn nicht explizit uebergeben.
+ * - Beim bewussten Leeren der Paket-ID (oder Wechsel auf `none`/`web`/`github`) werden alte
+ *   automatische/gelernte Bindings dauerhaft entfernt und in `rejectedBindings` eingetragen.
+ * - Beim Ersetzen durch eine neue Paket-ID wird das neue Binding als `origin: 'manual'` gespeichert
+ *   und ersetzte automatische/gelernte Bindings werden entfernt und abgelehnt.
+ */
+export function reconcileEditedMetaJson(
+  existingMeta: Record<string, unknown> | null | undefined,
+  incomingMeta: Record<string, unknown> | null | undefined,
+  {
+    localEntry = null,
+    now = Date.now(),
+  }: {
+    localEntry?: ReconcileEditedMetaLocalEntry | null;
+    now?: number;
+  } = {}
+): ReconcileEditedMetaResult {
+  const existing = isPlainObject(existingMeta) ? existingMeta : {};
+  const incoming = isPlainObject(incomingMeta) ? { ...incomingMeta } : {};
+
+  // Unabhaengige Schutzfelder immer bewahren, sofern nicht explizit ueberschrieben
+  const alwaysPreservedKeys = ['fileHashes', 'customScraper'] as const;
+  const preserved: Record<string, unknown> = {};
+  for (const key of alwaysPreservedKeys) {
+    if (!Object.hasOwn(incoming, key) && existing[key] !== undefined) {
+      preserved[key] = existing[key];
+    }
+  }
+
+  const hasExplicitPackageFields =
+    Object.hasOwn(incoming, 'packageId') ||
+    Object.hasOwn(incoming, 'wingetId') ||
+    Object.hasOwn(incoming, 'packageManager') ||
+    Object.hasOwn(incoming, 'webSourceType');
+  const hasExplicitBindingsArray = Object.hasOwn(incoming, 'providerBindings');
+
+  if (!hasExplicitPackageFields || hasExplicitBindingsArray) {
+    const enrichmentPreservedKeys = [
+      'detectedName',
+      'matchAliases',
+      'providerBindings',
+      'rejectedBindings',
+      'pinnedProvider',
+    ] as const;
+    for (const key of enrichmentPreservedKeys) {
+      if (!Object.hasOwn(incoming, key) && existing[key] !== undefined) {
+        preserved[key] = existing[key];
+      }
+    }
+    return {
+      meta: { ...preserved, ...incoming },
+      localSync: {
+        hasChanges: false,
+        rejectedBindings: [],
+        clearDetectedName: false,
+        removeMatchAliases: [],
+        clearProviderBindings: false,
+        keepProviderBindings: [],
+      },
+    };
+  }
+
+  const rawWebSourceType = String(incoming.webSourceType || '')
+    .trim()
+    .toLowerCase();
+  const isNonProviderSource =
+    rawWebSourceType === 'none' || rawWebSourceType === 'web' || rawWebSourceType === 'github';
+
+  const rawIncomingPid = String(incoming.packageId || incoming.wingetId || '').trim();
+  const rawIncomingPm = normalizeProviderId(
+    incoming.packageManager || (incoming.wingetId || rawWebSourceType === 'winget' ? 'winget' : '')
+  );
+
+  const nextPid = !isNonProviderSource && rawIncomingPid ? rawIncomingPid : '';
+  const nextPm = nextPid && rawIncomingPm && rawIncomingPm !== 'archive' ? rawIncomingPm : '';
+  const nextWebSourceType =
+    !isNonProviderSource && !nextPid && (rawWebSourceType === 'winget' || rawWebSourceType === 'provider')
+      ? 'none'
+      : rawWebSourceType || (nextPm ? (nextPm === 'winget' ? 'winget' : 'provider') : 'none');
+
+  const existingBindings = mergeProviderBindings(deriveManualBindingsFromItem(existing), [
+    ...(Array.isArray(existing.providerBindings) ? existing.providerBindings : []),
+    ...(Array.isArray(localEntry?.providerBindings) ? localEntry.providerBindings : []),
+  ]);
+  const existingRejected = normalizeRejectedBindings([
+    ...(Array.isArray(existing.rejectedBindings) ? existing.rejectedBindings : []),
+    ...(Array.isArray(localEntry?.rejectedBindings) ? localEntry.rejectedBindings : []),
+  ]);
+
+  const existingPinned =
+    typeof existing.pinnedProvider === 'string' && existing.pinnedProvider.trim()
+      ? normalizeProviderId(existing.pinnedProvider)
+      : localEntry?.hasPinnedProvider && localEntry.pinnedProvider
+        ? normalizeProviderId(localEntry.pinnedProvider)
+        : null;
+  const existingDetectedName =
+    normalizeDetectedName(existing.detectedName) || normalizeDetectedName(localEntry?.detectedName);
+  const existingAliases = normalizeMatchAliases(existing.matchAliases, localEntry?.matchAliases || []);
+  const nextItemName = String(incoming.name || existing.name || '').trim();
+  const detectedDivergesFromName = Boolean(
+    existingDetectedName &&
+      nextItemName &&
+      normalizeProductNameForMatch(existingDetectedName) !== normalizeProductNameForMatch(nextItemName)
+  );
+
+  let nextBindings: ProviderBinding[] = [];
+  let nextRejected: RejectedBinding[] = existingRejected;
+  let nextPinned: string | null = existingPinned;
+  let clearDetectedName = false;
+  let removeMatchAliases: string[] = [];
+
+  if (!nextPid || !nextPm) {
+    // Bewusstes Leeren oder Abschalten der Paketmanager-Quelle:
+    // Alle bisherigen nicht-manuellen Bindings dauerhaft ablehnen und providerBindings leeren.
+    const newlyRejected = existingBindings
+      .filter((b) => b.origin !== 'manual')
+      .map((b) => ({ provider: b.provider, packageId: b.packageId, rejectedAt: now }));
+    nextRejected = stabilizeRejectedTimestamps(
+      existingRejected,
+      normalizeRejectedBindings([...existingRejected, ...newlyRejected])
+    );
+    nextBindings = [];
+    if (
+      nextPinned &&
+      !(nextPinned === 'custom-web' && (nextWebSourceType === 'web' || nextWebSourceType === 'github'))
+    ) {
+      nextPinned = null;
+    }
+    if (newlyRejected.length > 0 && detectedDivergesFromName) {
+      clearDetectedName = true;
+      removeMatchAliases = [existingDetectedName];
+    }
+  } else {
+    const nextKey = `${nextPm}:${nextPid.toLowerCase()}`;
+    const matchingExisting = existingBindings.find((b) => `${b.provider}:${b.packageId.toLowerCase()}` === nextKey);
+    const manualBinding = normalizeProviderBinding({
+      provider: nextPm,
+      packageId: nextPid,
+      latestVersion:
+        (typeof incoming.webVersion === 'string' && incoming.webVersion.trim() ? incoming.webVersion.trim() : null) ||
+        matchingExisting?.latestVersion ||
+        null,
+      installedViaThisProvider: Boolean(matchingExisting?.installedViaThisProvider),
+      confidence: 1,
+      origin: 'manual',
+      checkedAt: now,
+    });
+
+    // Neu manuell gewaehlte Zuordnung darf nicht in rejectedBindings stehen
+    const rejectedWithoutNew = existingRejected.filter(
+      (r) => !(r.provider === nextPm && r.packageId.toLowerCase() === nextPid.toLowerCase())
+    );
+
+    if (!matchingExisting) {
+      // Ersetzen einer bisherigen (z. B. falschen automatischen) Zuordnung durch eine neue Paket-ID:
+      // Alte nicht-manuelle Bindings entfernen und dauerhaft ablehnen.
+      const replacedAuto = existingBindings
+        .filter((b) => b.origin !== 'manual')
+        .map((b) => ({ provider: b.provider, packageId: b.packageId, rejectedAt: now }));
+      nextRejected = stabilizeRejectedTimestamps(
+        existingRejected,
+        normalizeRejectedBindings([...rejectedWithoutNew, ...replacedAuto])
+      );
+      nextBindings = manualBinding ? [manualBinding] : [];
+      if (nextPinned && nextPinned !== nextPm && nextPinned !== 'custom-web') {
+        nextPinned = null;
+      }
+      if (replacedAuto.length > 0 && detectedDivergesFromName) {
+        clearDetectedName = true;
+        removeMatchAliases = [existingDetectedName];
+      }
+    } else {
+      // Bestehende Zuordnung bestaetigt/beibehalten -> zu 'manual' hochstufen,
+      // konkurrierende IDs desselben Providers ablehnen, andere bestaetigte Provider behalten.
+      const conflictingSameProvider = existingBindings.filter(
+        (b) => b.provider === nextPm && b.packageId.toLowerCase() !== nextPid.toLowerCase()
+      );
+      const newlyRejected = conflictingSameProvider
+        .filter((b) => b.origin !== 'manual')
+        .map((b) => ({ provider: b.provider, packageId: b.packageId, rejectedAt: now }));
+      nextRejected = stabilizeRejectedTimestamps(
+        existingRejected,
+        normalizeRejectedBindings([...rejectedWithoutNew, ...newlyRejected])
+      );
+      const keptOtherBindings = existingBindings.filter(
+        (b) =>
+          b.origin !== 'suggested' &&
+          !(b.provider === nextPm && b.packageId.toLowerCase() !== nextPid.toLowerCase()) &&
+          `${b.provider}:${b.packageId.toLowerCase()}` !== nextKey
+      );
+      nextBindings = manualBinding ? [manualBinding, ...keptOtherBindings] : keptOtherBindings;
+    }
+  }
+
+  let nextAliases = existingAliases;
+  if (removeMatchAliases.length > 0) {
+    const rmLower = new Set(removeMatchAliases.map((a) => a.toLowerCase()));
+    const rmKeys = new Set(removeMatchAliases.map((a) => normalizeProductNameForMatch(a)).filter(Boolean));
+    nextAliases = existingAliases.filter((alias) => {
+      if (rmLower.has(alias.toLowerCase())) return false;
+      const normKey = normalizeProductNameForMatch(alias);
+      return !normKey || !rmKeys.has(normKey);
+    });
+  }
+
+  const finalMeta: Record<string, unknown> = {
+    ...preserved,
+    ...incoming,
+    webSourceType: nextWebSourceType,
+    packageManager: nextPm,
+    packageId: nextPid,
+    wingetId: nextPm === 'winget' ? nextPid : '',
+    providerBindings: nextBindings,
+    rejectedBindings: nextRejected,
+    pinnedProvider: nextPinned,
+  };
+
+  if (clearDetectedName) {
+    delete finalMeta.detectedName;
+  } else if (!Object.hasOwn(incoming, 'detectedName') && existing.detectedName !== undefined) {
+    finalMeta.detectedName = existing.detectedName;
+  }
+
+  if (!Object.hasOwn(incoming, 'matchAliases')) {
+    if (nextAliases.length > 0 || Array.isArray(existing.matchAliases)) {
+      finalMeta.matchAliases = nextAliases;
+    }
+  }
+
+  return {
+    meta: finalMeta,
+    localSync: {
+      hasChanges: true,
+      rejectedBindings: nextRejected,
+      clearDetectedName,
+      removeMatchAliases,
+      pinnedProvider: nextPinned,
+      clearProviderBindings: true,
+      keepProviderBindings: [],
+    },
   };
 }

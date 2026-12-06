@@ -1296,7 +1296,9 @@ export function clusterInstalledPackages<T extends InstalledProgramInput = Insta
 
     const primary = winnerMember || base;
     const resolvedName =
-      sortedMembers.find((m) => m.name && !/^[a-z0-9-]+\.[a-z0-9-]+$/i.test(m.name))?.name || primary.name || base.name;
+      sortedMembers.find((m) => m.name && !/^[a-z0-9._+-]+\.[a-z0-9._+-]+$/i.test(m.name))?.name ||
+      primary.name ||
+      base.name;
 
     const result: ClusteredInstalledPackage<T> = {
       ...base,

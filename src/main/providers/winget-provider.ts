@@ -16,7 +16,6 @@ import {
   mergeWingetShowResults,
   parseWingetExportJson,
   parseWingetListOutput,
-  parseWingetSearchOutput,
   parseWingetShowOutput,
   parseWingetUpgradeOutput,
   parseWingetVersionsOutput,
@@ -44,6 +43,7 @@ import type {
   ProviderSourcesResponse,
   ProviderUninstallOptions,
 } from './registry.ts';
+import { searchWingetPackages } from './winget-search-core.ts';
 
 const DEFAULT_TIMEOUT_MS = 45000;
 const INSTALL_TIMEOUT_MS = 30 * 60 * 1000;
@@ -241,26 +241,8 @@ export const wingetProvider = {
     return { success: false, error: 'Winget wird über den Microsoft Store (App-Installer) verwaltet.' };
   },
 
-  async search(query: string, { limit = 25, signal = null }: ProviderSearchOptions = {}) {
-    if (!query || query.trim().length < 2) {
-      return { success: false, results: [], error: 'Bitte mindestens 2 Zeichen eingeben.' };
-    }
-
-    const { code, stdout, stderr } = await runWinget(
-      ['search', '--query', query.trim(), '--source', 'winget', '--accept-source-agreements'],
-      { signal }
-    );
-
-    if (code === -1) {
-      return { success: false, results: [], error: stderr || 'Winget ist auf diesem PC nicht verfügbar.' };
-    }
-
-    const results = parseWingetSearchOutput(stdout, limit);
-    return {
-      success: true,
-      results,
-      hint: results.length === 0 ? stderr || 'Keine Winget-Treffer gefunden.' : '',
-    };
+  async search(query: string, opts: ProviderSearchOptions = {}) {
+    return searchWingetPackages(query, opts, { runWingetFn: runWinget });
   },
 
   async listInstalled({

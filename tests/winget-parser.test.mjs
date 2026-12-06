@@ -3,9 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { searchWingetPackages } from '../src/main/providers/winget-search-core.ts';
 import { createProviderCache, DEFAULT_CACHE_TTL_MS } from '../src/shared/provider-cache.ts';
 import {
   cleanCliLines,
+  isValidWingetPackageId,
+  looksLikeWingetPackageId,
   mergeWingetExportWithList,
   mergeWingetShowResults,
   parseWingetExportJson,
@@ -219,6 +222,196 @@ describe('parseWingetSearchOutput', () => {
 
     assert.equal(parseWingetSearchOutput(out).length, 25);
     assert.equal(parseWingetSearchOutput(out, 0).length, 32);
+  });
+
+  it('parst Winget-IDs mit Pluszeichen (+), 4-Spalten-Uebereinstimmung und engen Spaltengrenzen', () => {
+    const out = [
+      'Name                                                         ID                           Version        Übereinstimmung    Quelle',
+      '----------------------------------------------------------------------------------------------------------------------------------',
+      'Microsoft Visual C++ 2015-2022 Redistributable (x64)         Microsoft.VCRedist.2015+.x64 14.44.35211.0  Tag: vcredist      winget',
+      'Microsoft Visual C++ 2015-2022 Redistributable (x86)         Microsoft.VCRedist.2015+.x86 14.44.35211.0  Tag: vcredist      winget',
+      'Notepad++                                                    Notepad++.Notepad++          8.7.5                             winget',
+      'Microsoft Visual C++ 2015-2022 Redistributable (x64) Runtime Microsoft.VCRedist.2015+.arm64 14.44.35211.0                   winget',
+    ].join('\n');
+
+    const results = parseWingetSearchOutput(out, 0);
+    assert.equal(results.length, 4);
+    assert.equal(results[0].packageId, 'Microsoft.VCRedist.2015+.x64');
+    assert.equal(results[0].version, '14.44.35211.0');
+    assert.equal(results[0].source, 'winget');
+    assert.equal(results[1].packageId, 'Microsoft.VCRedist.2015+.x86');
+    assert.equal(results[2].packageId, 'Notepad++.Notepad++');
+    assert.equal(results[2].version, '8.7.5');
+    assert.equal(results[3].packageId, 'Microsoft.VCRedist.2015+.arm64');
+  });
+});
+
+describe('isValidWingetPackageId & looksLikeWingetPackageId', () => {
+  it('akzeptiert valide Winget-IDs inkl. Pluszeichen (+) und lehnt unsichere Eingaben ab', () => {
+    assert.equal(isValidWingetPackageId('Microsoft.VCRedist.2015+.x64'), true);
+    assert.equal(isValidWingetPackageId('Microsoft.VCRedist.2015+.x86'), true);
+    assert.equal(isValidWingetPackageId('Notepad++.Notepad++'), true);
+    assert.equal(isValidWingetPackageId('LLVM.clang+llvm'), true);
+    assert.equal(looksLikeWingetPackageId('Microsoft.VCRedist.2015+.x64'), true);
+    assert.equal(looksLikeWingetPackageId('Notepad++.Notepad++'), true);
+
+    assert.equal(isValidWingetPackageId('Microsoft.VCRedist.2015+…'), false);
+    assert.equal(isValidWingetPackageId('bad id'), false);
+    assert.equal(isValidWingetPackageId('bad;whoami'), false);
+    assert.equal(isValidWingetPackageId('Vendor..Pkg'), false);
+    assert.equal(isValidWingetPackageId('-leading.dash'), false);
+    assert.equal(looksLikeWingetPackageId('Visual C++ 2015+'), false);
+  });
+
+  it('parst Pluszeichen-IDs konsistent in winget list, upgrade und show', () => {
+    const listOut = [
+      'Name                                                 ID                           Version       Verfügbar     Quelle',
+      '--------------------------------------------------------------------------------------------------------------------',
+      'Microsoft Visual C++ 2015-2022 Redistributable (x64) Microsoft.VCRedist.2015+.x64 14.40.33810.0 14.44.35211.0 winget',
+      'Notepad++ (64-bit x64)                               Notepad++.Notepad++          8.7.1         8.7.5         winget',
+    ].join('\n');
+
+    const listed = parseWingetListOutput(listOut);
+    assert.equal(listed.length, 2);
+    assert.equal(listed[0].packageId, 'Microsoft.VCRedist.2015+.x64');
+    assert.equal(listed[1].packageId, 'Notepad++.Notepad++');
+
+    const upgrades = parseWingetUpgradeOutput(listOut);
+    assert.equal(upgrades.length, 2);
+    assert.equal(upgrades[0].packageId, 'Microsoft.VCRedist.2015+.x64');
+    assert.equal(upgrades[1].packageId, 'Notepad++.Notepad++');
+
+    const showOut = [
+      'Gefunden Microsoft Visual C++ 2015-2022 Redistributable (x64) [Microsoft.VCRedist.2015+.x64]',
+      'Version: 14.44.35211.0',
+      'Herausgeber: Microsoft Corporation',
+    ].join('\n');
+    const shown = parseWingetShowOutput(showOut);
+    assert.equal(shown.packageId, 'Microsoft.VCRedist.2015+.x64');
+    assert.equal(shown.version, '14.44.35211.0');
+  });
+});
+
+describe('searchWingetPackages (--id und show --exact Fallback)', () => {
+  it('findet Microsoft.VCRedist.2015+.x64 direkt ueber --query ohne Pluszeichen-Zeilen zu verwerfen', async () => {
+    const calls = [];
+    const res = await searchWingetPackages(
+      'Microsoft.VCRedist.2015+.x64',
+      { limit: 25 },
+      {
+        runWingetFn: async (args) => {
+          calls.push(args);
+          return {
+            code: 0,
+            stdout: [
+              'Name                                                 ID                           Version       Quelle',
+              '------------------------------------------------------------------------------------------------------',
+              'Microsoft.VCLibs.14                                  Microsoft.VCLibs.14          14.0.33519.0  winget',
+              'Microsoft Visual C++ 2015-2022 Redistributable (x64) Microsoft.VCRedist.2015+.x64 14.44.35211.0 winget',
+            ].join('\n'),
+            stderr: '',
+          };
+        },
+      }
+    );
+
+    assert.equal(res.success, true);
+    assert.equal(calls.length, 1);
+    assert.equal(res.results[0].packageId, 'Microsoft.VCRedist.2015+.x64');
+    assert.equal(res.results[1].packageId, 'Microsoft.VCLibs.14');
+  });
+
+  it('nutzt --id Fallback wenn --query nur Microsoft.VCLibs.14 liefert und rankt exakten ID-Treffer ganz oben', async () => {
+    const calls = [];
+    const res = await searchWingetPackages(
+      'Microsoft.VCRedist.2015+.x64',
+      { limit: 25 },
+      {
+        runWingetFn: async (args) => {
+          calls.push(args);
+          if (args.includes('--query')) {
+            return {
+              code: 0,
+              stdout: [
+                'Name                 ID                  Version      Quelle',
+                '------------------------------------------------------------',
+                'Microsoft.VCLibs.14  Microsoft.VCLibs.14 14.0.33519.0 winget',
+              ].join('\n'),
+              stderr: '',
+            };
+          }
+          if (args.includes('--id') && args[0] === 'search') {
+            return {
+              code: 0,
+              stdout: [
+                'Name                                                 ID                           Version       Quelle',
+                '------------------------------------------------------------------------------------------------------',
+                'Microsoft Visual C++ 2015-2022 Redistributable (x64) Microsoft.VCRedist.2015+.x64 14.44.35211.0 winget',
+                'Microsoft Visual C++ 2015-2022 Redistributable (x86) Microsoft.VCRedist.2015+.x86 14.44.35211.0 winget',
+              ].join('\n'),
+              stderr: '',
+            };
+          }
+          return { code: 1, stdout: '', stderr: 'unexpected call' };
+        },
+      }
+    );
+
+    assert.equal(res.success, true);
+    assert.equal(calls.length, 2);
+    assert.equal(res.results[0].packageId, 'Microsoft.VCRedist.2015+.x64');
+    assert.equal(
+      res.results.some((r) => r.packageId === 'Microsoft.VCRedist.2015+.x86'),
+      true
+    );
+    assert.equal(
+      res.results.some((r) => r.packageId === 'Microsoft.VCLibs.14'),
+      true
+    );
+  });
+
+  it('nutzt winget show --id --exact Fallback wenn search die lange ID abschneidet oder nicht liefert', async () => {
+    const calls = [];
+    const res = await searchWingetPackages(
+      'Microsoft.VCRedist.2015+.x64',
+      { limit: 25 },
+      {
+        runWingetFn: async (args) => {
+          calls.push(args);
+          if (args[0] === 'search') {
+            return {
+              code: 0,
+              stdout: [
+                'Name                 ID                   Version      Quelle',
+                '-------------------------------------------------------------',
+                'Microsoft.VCLibs.14  Microsoft.VCLibs.14  14.0.33519.0 winget',
+                'Microsoft Visual C++ Microsoft.VCRedist…  14.44.35211.0 winget',
+              ].join('\n'),
+              stderr: '',
+            };
+          }
+          if (args[0] === 'show' && args.includes('--exact')) {
+            return {
+              code: 0,
+              stdout: [
+                'Found Microsoft Visual C++ 2015-2022 Redistributable (x64) [Microsoft.VCRedist.2015+.x64]',
+                'Version: 14.44.35211.0',
+                'Publisher: Microsoft Corporation',
+              ].join('\n'),
+              stderr: '',
+            };
+          }
+          return { code: 1, stdout: '', stderr: '' };
+        },
+      }
+    );
+
+    assert.equal(res.success, true);
+    assert.equal(calls.length, 3);
+    assert.equal(res.results[0].packageId, 'Microsoft.VCRedist.2015+.x64');
+    assert.equal(res.results[0].version, '14.44.35211.0');
+    assert.equal(res.results[0].name, 'Microsoft Visual C++ 2015-2022 Redistributable (x64)');
+    assert.equal(res.results[1].packageId, 'Microsoft.VCLibs.14');
   });
 });
 

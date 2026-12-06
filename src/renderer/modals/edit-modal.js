@@ -4,7 +4,8 @@ import {
   sanitizeInnoInfFileName,
   sanitizeSilentArgs,
 } from '../../shared/installer-logic.ts';
-import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.ts';
+import { isBindingRejected } from '../../shared/multi-provider-logic.ts';
+import { filterUsableProviders, normalizeProviderId } from '../../shared/provider-lifecycle-logic.ts';
 import { getCachedIconForPackage, queueItemsForIconResolution } from '../components/cards.js';
 import { showToast } from '../components/toast.ts';
 import { getBaseName, getCatalogItemById, getItemById, state } from '../state.ts';
@@ -23,12 +24,105 @@ function getInstallModeDescription(mode) {
   return t('edit.modeInteractiveDesc');
 }
 
-function detectInitialSourceType(item) {
+function resolveInitialActiveBinding(item, unifiedItem, options = {}) {
+  const rejected = [
+    ...(Array.isArray(item.rejectedBindings) ? item.rejectedBindings : []),
+    ...(Array.isArray(unifiedItem?.rejectedBindings) ? unifiedItem.rejectedBindings : []),
+  ];
+  const allBindings = [
+    ...(Array.isArray(item.providerBindings) ? item.providerBindings : []),
+    ...(Array.isArray(unifiedItem?.providerBindings) ? unifiedItem.providerBindings : []),
+  ];
+
+  const findMatchingBinding = (pm, pid) => {
+    const cleanPm = normalizeProviderId(pm);
+    const cleanPid = String(pid || '')
+      .trim()
+      .toLowerCase();
+    if (!cleanPm || !cleanPid) return null;
+    return (
+      allBindings.find(
+        (b) =>
+          normalizeProviderId(b?.provider) === cleanPm &&
+          String(b?.packageId || '')
+            .trim()
+            .toLowerCase() === cleanPid
+      ) || null
+    );
+  };
+
+  if (options?.initialProvider && options?.initialPackageId) {
+    const optPm = normalizeProviderId(options.initialProvider);
+    const optPid = String(options.initialPackageId).trim();
+    if (optPm && optPid && optPm !== 'archive' && optPm !== 'msi') {
+      const matched = findMatchingBinding(optPm, optPid);
+      return {
+        provider: optPm,
+        packageId: optPid,
+        origin: matched?.origin || 'manual',
+        latestVersion: matched?.latestVersion || '',
+      };
+    }
+  }
+
+  const legacyPid = String(item.packageId || item.wingetId || '').trim();
+  const legacyPm = normalizeProviderId(item.packageManager || (item.wingetId ? 'winget' : ''));
+  if (legacyPid && legacyPm && legacyPm !== 'archive' && legacyPm !== 'msi') {
+    const matched = findMatchingBinding(legacyPm, legacyPid);
+    return {
+      provider: legacyPm,
+      packageId: legacyPid,
+      origin: matched?.origin || 'manual',
+      latestVersion: matched?.latestVersion || item.webVersion || '',
+    };
+  }
+
+  const activeBindings = [];
+  const seenKeys = new Set();
+  for (const b of allBindings) {
+    const pm = normalizeProviderId(b?.provider);
+    const pid = String(b?.packageId || '').trim();
+    if (!pm || !pid || pm === 'archive' || pm === 'msi' || pm === 'registry') continue;
+    if (b?.origin === 'suggested') continue;
+    if (b?.origin !== 'manual' && isBindingRejected(pm, pid, rejected)) continue;
+    const key = `${pm}:${pid.toLowerCase()}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    activeBindings.push({
+      provider: pm,
+      packageId: pid,
+      origin: b?.origin || 'auto',
+      latestVersion: b?.latestVersion || '',
+    });
+  }
+
+  if (activeBindings.length === 0) return null;
+
+  const preferredPm = normalizeProviderId(unifiedItem?.activeProviderResolution?.provider || item.pinnedProvider || '');
+  if (preferredPm) {
+    const preferred = activeBindings.find((b) => b.provider === preferredPm);
+    if (preferred) return preferred;
+  }
+
+  const priorityList = Array.isArray(state.settings?.providerPriority) ? state.settings.providerPriority : [];
+  activeBindings.sort((a, b) => {
+    const ia = priorityList.indexOf(a.provider);
+    const ib = priorityList.indexOf(b.provider);
+    return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+  });
+  return activeBindings[0];
+}
+
+function detectInitialSourceType(item, initialBinding = null, options = {}) {
+  if (options?.initialProvider && options?.initialPackageId) return 'provider';
   const src = String(item.webSourceType || '')
     .trim()
     .toLowerCase();
   if (src === 'github' || src === 'web') return src;
   if (src === 'winget' || src === 'provider') return 'provider';
+  if (initialBinding?.provider && initialBinding?.packageId) {
+    return 'provider';
+  }
   if (item.wingetId || (item.packageManager && item.packageManager !== 'archive' && item.packageId)) {
     return 'provider';
   }
@@ -37,13 +131,11 @@ function detectInitialSourceType(item) {
   return 'none';
 }
 
-function getSelectableProviders(item) {
+function getSelectableProviders(item, initialProvider = '') {
   const usable = filterUsableProviders(state.providers, { excludeIds: ['archive', 'msi'] }).filter(
     (p) => p.capabilities?.show || p.capabilities?.search
   );
-  const existingPm = String(item.packageManager || (item.wingetId ? 'winget' : ''))
-    .trim()
-    .toLowerCase();
+  const existingPm = normalizeProviderId(initialProvider || item.packageManager || (item.wingetId ? 'winget' : ''));
   if (existingPm && existingPm !== 'archive' && existingPm !== 'msi' && !usable.some((p) => p.id === existingPm)) {
     const raw = state.providers.find((p) => p.id === existingPm);
     usable.push({
@@ -74,7 +166,7 @@ function getProviderHintText(providerId) {
   return t('edit.providerHintGeneric', { name: label });
 }
 
-export function renderEditModal(id, initialTab = 'general') {
+export function renderEditModal(id, initialTab = 'general', options = {}) {
   const item = getCatalogItemById(id);
   if (!item) return;
 
@@ -94,18 +186,21 @@ export function renderEditModal(id, initialTab = 'general') {
     ...(item.autoPaths || []).map((p) => ({ path: p, origin: 'auto' })),
     ...(item.installPaths || []).map((p) => ({ path: p, origin: 'manual' })),
   ];
-  let currentSourceType = detectInitialSourceType(item);
-  const selectableProviders = getSelectableProviders(item);
-  const existingPm = String(item.packageManager || (item.wingetId ? 'winget' : ''))
-    .trim()
-    .toLowerCase();
+  const initialBinding = resolveInitialActiveBinding(item, unifiedItem, options);
+  let currentSourceType = detectInitialSourceType(item, initialBinding, options);
+  const selectableProviders = getSelectableProviders(item, initialBinding?.provider || '');
+  const existingPm = normalizeProviderId(
+    initialBinding?.provider || item.packageManager || (item.wingetId ? 'winget' : '')
+  );
   let selectedPackageManager =
     existingPm && existingPm !== 'archive' && existingPm !== 'msi'
       ? existingPm
       : selectableProviders.some((p) => p.id === 'winget')
         ? 'winget'
         : selectableProviders[0]?.id || 'winget';
-  const initialPackageId = item.packageId || item.wingetId || '';
+  const initialPackageId = initialBinding?.packageId || item.packageId || item.wingetId || '';
+  const initialBindingOrigin = initialBinding?.origin || '';
+  const initialWebVersion = item.webVersion || initialBinding?.latestVersion || '';
   let currentInstallMode = normalizeInstallMode(item.installMode);
   let detectedInstallerType = '';
   let infExists = Boolean(item.innoInfExists);
@@ -240,10 +335,20 @@ export function renderEditModal(id, initialTab = 'general') {
           </div>
           <div id="providerResults" class="winget-results" hidden></div>
 
-          <label class="form-field">
-            <span>${escapeHTML(t('edit.providerPackageIdLabel'))}</span>
-            <input type="text" id="editPackageId" value="${escapeHTML(initialPackageId)}" placeholder="${escapeHTML(t('edit.providerPackageIdPlaceholder'))}">
-          </label>
+          <div class="form-field">
+            <div class="field-header-row">
+              <span>${escapeHTML(t('edit.providerPackageIdLabel'))}</span>
+              ${
+                initialBindingOrigin === 'auto' || initialBindingOrigin === 'installed'
+                  ? `<span id="editBindingOriginBadge" class="detail-binding-origin-pill ${initialBindingOrigin === 'installed' ? 'is-installed' : 'is-auto'}">${escapeHTML(initialBindingOrigin === 'installed' ? t('edit.bindingOriginInstalledBadge') : t('edit.bindingOriginAutoBadge'))}</span>`
+                  : ''
+              }
+            </div>
+            <div class="input-action-row">
+              <input type="text" id="editPackageId" value="${escapeHTML(initialPackageId)}" placeholder="${escapeHTML(t('edit.providerPackageIdPlaceholder'))}">
+              <button type="button" class="btn btn-ghost" data-edit-action="clear-provider-binding" title="${escapeHTML(t('edit.clearBindingTitle'))}">✕ ${escapeHTML(t('edit.clearBindingBtn'))}</button>
+            </div>
+          </div>
         </div>
 
         <!-- GITHUB PANEL -->
@@ -312,7 +417,7 @@ export function renderEditModal(id, initialTab = 'general') {
           <div class="test-bar-info">
             <label class="inline-ver-field">
               <span>${escapeHTML(t('edit.detectedWebVersion'))}</span>
-              <input type="text" id="editWebVersion" value="${escapeHTML(item.webVersion || '')}" placeholder="${escapeHTML(t('edit.notCheckedYet'))}" readonly>
+              <input type="text" id="editWebVersion" value="${escapeHTML(initialWebVersion)}" placeholder="${escapeHTML(t('edit.notCheckedYet'))}" readonly>
             </label>
             <span id="onlineTestFeedback" class="test-feedback"></span>
           </div>
@@ -435,6 +540,15 @@ export function renderEditModal(id, initialTab = 'general') {
   `;
 
   overlay.hidden = false;
+  if (options?.focusField === 'providerQuery') {
+    const queryEl = qsInput(modal, '#providerQueryInput');
+    queryEl?.focus();
+    queryEl?.select();
+  } else if (options?.focusField === 'packageId') {
+    const pkgIdEl = qsInput(modal, '#editPackageId');
+    pkgIdEl?.focus();
+    pkgIdEl?.select();
+  }
 
   // Hilfs-Renderer für Pfadliste & Medien (aktualisieren nur ihren Teilbereich!)
   const renderPathList = () => {
@@ -538,7 +652,7 @@ export function renderEditModal(id, initialTab = 'general') {
     const signal = detectAdwareSignals({
       name: qsInput(modal, '#editName')?.value.trim() || item.name,
       fileName: primarySetupFile ? getBaseName(primarySetupFile) : '',
-      packageId: qsInput(modal, '#editPackageId')?.value.trim() || item.packageId || '',
+      packageId: qsInput(modal, '#editPackageId')?.value.trim() || '',
       publisher: itemPublisher,
       t,
     });
@@ -699,6 +813,8 @@ export function renderEditModal(id, initialTab = 'general') {
         qsInput(modal, '#editWebVersion').value = pkgPick.dataset.providerVer;
       }
       qs(modal, '#providerResults').hidden = true;
+      const originBadge = qs(modal, '#editBindingOriginBadge');
+      if (originBadge) originBadge.hidden = true;
       refreshAdwareBanner();
       showToast(t('edit.toastPkgIdApplied', { id: pickedId }), { type: 'success' });
       return;
@@ -775,6 +891,23 @@ export function renderEditModal(id, initialTab = 'general') {
 
     if (act === 'cancel-link') {
       qs(modal, '#inlineLinkBar').hidden = true;
+      return;
+    }
+
+    if (act === 'clear-provider-binding') {
+      const pkgInput = qsInput(modal, '#editPackageId');
+      if (pkgInput) pkgInput.value = '';
+      const webVerInput = qsInput(modal, '#editWebVersion');
+      if (webVerInput) webVerInput.value = '';
+      const resultsBox = qs(modal, '#providerResults');
+      if (resultsBox) {
+        resultsBox.hidden = true;
+        resultsBox.innerHTML = '';
+      }
+      const originBadge = qs(modal, '#editBindingOriginBadge');
+      if (originBadge) originBadge.hidden = true;
+      refreshAdwareBanner();
+      showToast(t('edit.toastBindingCleared'), { type: 'info' });
       return;
     }
 
@@ -1375,9 +1508,11 @@ export function renderEditModal(id, initialTab = 'general') {
       const nextPackageId = isProviderSource && enteredPkgId ? enteredPkgId : '';
       const savedWingetId = nextPackageManager === 'winget' ? nextPackageId : '';
       const nextWebSourceType = isProviderSource
-        ? nextPackageManager === 'winget'
-          ? 'winget'
-          : 'provider'
+        ? nextPackageManager
+          ? nextPackageManager === 'winget'
+            ? 'winget'
+            : 'provider'
+          : 'none'
         : currentSourceType;
 
       const payload = {
@@ -1420,7 +1555,7 @@ export function renderEditModal(id, initialTab = 'general') {
         downloadUrl: currentSourceType === 'web' ? qsInput(modal, '#editDownloadUrl').value.trim() : '',
         dlPrefix: currentSourceType === 'web' ? qsInput(modal, '#editDlPrefix').value : '',
         dlSuffix: currentSourceType === 'web' ? qsInput(modal, '#editDlSuffix').value : '',
-        webVersion: currentSourceType === 'none' ? '' : qsInput(modal, '#editWebVersion').value.trim(),
+        webVersion: nextWebSourceType === 'none' ? '' : qsInput(modal, '#editWebVersion').value.trim(),
         links: linksObj,
       };
 

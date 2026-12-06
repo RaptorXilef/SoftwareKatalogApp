@@ -89,19 +89,19 @@ export function openDetailModal(idOrItem, options = {}) {
   const resolvedId = typeof idOrItem === 'string' ? idOrItem : idOrItem?.id;
   if (!resolvedId) return;
   if (options?.startInEditMode) {
-    return openEditModal(resolvedId, options.initialTab || 'general');
+    return openEditModal(resolvedId, options.initialTab || 'general', options);
   }
   state.currentModalKind = 'detail';
   renderDetailModal(resolvedId, options);
 }
 
-export async function openEditModal(id, initialTab = 'general') {
+export async function openEditModal(id, initialTab = 'general', options = {}) {
   const ok = await ensureAdminAuthenticated({
     reason: t('modals.authReasonEdit'),
   });
   if (!ok) return false;
   state.currentModalKind = 'edit';
-  renderEditModal(id, initialTab);
+  renderEditModal(id, initialTab, options);
   return true;
 }
 

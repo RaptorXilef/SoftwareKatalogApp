@@ -6,8 +6,11 @@ import {
   type ClusterInstalledPackagesOptions,
   clusterInstalledPackages,
   hasProductEditionOrTrackConflict,
+  isBindingRejected,
   isGenericInstallerLabel,
+  normalizeRejectedBindings,
   type ProviderBindingLike,
+  type RejectedBindingLike,
 } from './multi-provider-logic.ts';
 import { compareVersions, extractVersion } from './version.ts';
 import { isZeroPaddedPeVersionMatch } from './version-refinement-logic.ts';
@@ -132,6 +135,7 @@ interface ArchiveCatalogItemInput {
   packageId?: string | null;
   wingetId?: string | null;
   providerBindings?: readonly (ProviderBindingLike | null | undefined)[] | null;
+  rejectedBindings?: readonly (RejectedBindingLike | null | undefined)[] | null;
   binaryFingerprint?: BinaryFingerprint | null;
   searchNames?: readonly (string | null | undefined)[] | null;
   validInstallPath?: string | null;
@@ -931,6 +935,7 @@ function buildArchiveLookup(
 
   for (const item of catalogItems || []) {
     if (!item) continue;
+    const rejected = normalizeRejectedBindings(item.rejectedBindings);
     const pm = (item.packageManager || (item.wingetId ? 'winget' : '')).toLowerCase();
     const pid = (item.packageId || item.wingetId || '').toLowerCase();
     if (pm && pid) {
@@ -941,7 +946,9 @@ function buildArchiveLookup(
         if (!b || b.origin === 'suggested') continue;
         const bPm = String(b.provider || '').toLowerCase();
         const bPid = String(b.packageId || '').toLowerCase();
-        if (bPm && bPid && !byPackageKey.has(`${bPm}:${bPid}`)) {
+        if (!bPm || !bPid) continue;
+        if (b.origin !== 'manual' && isBindingRejected(bPm, bPid, rejected)) continue;
+        if (!byPackageKey.has(`${bPm}:${bPid}`)) {
           byPackageKey.set(`${bPm}:${bPid}`, item);
         }
       }
@@ -976,29 +983,50 @@ function buildArchiveLookup(
   return { byPackageKey, byProductCode, byName };
 }
 
+function isArchiveMatchRejected(
+  candidate: ArchiveCatalogItemInput | null | undefined,
+  packageManager: string | null | undefined,
+  packageId: string | null | undefined
+): boolean {
+  if (!candidate || !packageManager || !packageId) return false;
+  return isBindingRejected(packageManager, packageId, candidate.rejectedBindings);
+}
+
 function findArchiveMatch(
   lookup: ArchiveLookup,
   { packageManager, packageId, name, productCode = '' }: FindArchiveMatchParams
 ): ArchiveCatalogItemInput | null {
   if (packageManager && packageId) {
     const direct = lookup.byPackageKey.get(`${packageManager.toLowerCase()}:${packageId.toLowerCase()}`);
-    if (direct) return direct;
+    if (direct && !isArchiveMatchRejected(direct, packageManager, packageId)) return direct;
   }
   const cleanCode = normalizeMsiProductCode(productCode || (packageManager === 'msi' ? packageId : ''));
   if (cleanCode) {
     const byCode = lookup.byProductCode.get(cleanCode);
-    if (byCode) return byCode;
+    if (byCode && !isArchiveMatchRejected(byCode, packageManager, packageId)) return byCode;
   }
   if (!name || isGenericInstallerLabel(name)) return null;
   const baseName = normalizeText(stripVersionSuffix(name));
   if (baseName && lookup.byName.has(baseName)) {
     const hit = lookup.byName.get(baseName);
-    if (hit && !hasProductEditionOrTrackConflict(hit.name, name)) return hit;
+    if (
+      hit &&
+      !hasProductEditionOrTrackConflict(hit.name, name) &&
+      !isArchiveMatchRejected(hit, packageManager, packageId)
+    ) {
+      return hit;
+    }
   }
   const fullName = normalizeText(name);
   if (fullName && lookup.byName.has(fullName)) {
     const hit = lookup.byName.get(fullName);
-    if (hit && !hasProductEditionOrTrackConflict(hit.name, name)) return hit;
+    if (
+      hit &&
+      !hasProductEditionOrTrackConflict(hit.name, name) &&
+      !isArchiveMatchRejected(hit, packageManager, packageId)
+    ) {
+      return hit;
+    }
   }
   return null;
 }

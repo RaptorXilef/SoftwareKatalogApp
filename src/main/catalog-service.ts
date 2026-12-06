@@ -11,11 +11,13 @@ import {
   mergeEnrichedMetaJson,
   normalizeDetectedName,
   normalizeMatchAliases,
+  reconcileEditedMetaJson,
 } from '../shared/meta-enrichment-logic.ts';
 import {
   deriveManualBindingsFromItem,
   isBindingRejected,
   mergeProviderBindings,
+  normalizeProductNameForMatch,
   normalizeProviderBinding,
   normalizeRejectedBindings,
   type ProviderBindingLike,
@@ -39,6 +41,7 @@ import {
   persistArchiveMetaEnrichmentAsync,
   readLocalEnrichmentCacheAsync,
   readLocalEnrichmentCacheSync,
+  syncLocalEnrichmentAfterEditAsync,
 } from './archive-enrichment-store.ts';
 import { invalidateArchiveIcon, lookupCachedArchiveIcon, queueArchiveIconWarm } from './archive-icon-cache.ts';
 import { getConfig, getIconCacheDir, getUserDataFolder, isInsideTargetDir, saveConfig } from './config.ts';
@@ -389,6 +392,8 @@ export function persistWebVersion(itemId: string, webVersion: string | null): bo
 function applyEnrichedMetaToCatalogItem(item: CatalogItem, meta: Record<string, unknown>): void {
   if (typeof meta.detectedName === 'string' && meta.detectedName.trim()) {
     item.detectedName = meta.detectedName.trim();
+  } else if (!meta.detectedName) {
+    delete item.detectedName;
   }
   if (Array.isArray(meta.matchAliases)) {
     item.matchAliases = normalizeMatchAliases(meta.matchAliases, []);
@@ -402,17 +407,20 @@ function applyEnrichedMetaToCatalogItem(item: CatalogItem, meta: Record<string, 
   if (Object.hasOwn(meta, 'pinnedProvider')) {
     item.pinnedProvider = typeof meta.pinnedProvider === 'string' && meta.pinnedProvider ? meta.pinnedProvider : null;
   }
-  if (typeof meta.packageManager === 'string' && meta.packageManager) {
+  if (Object.hasOwn(meta, 'packageManager') && typeof meta.packageManager === 'string') {
     item.packageManager = meta.packageManager;
   }
-  if (typeof meta.packageId === 'string' && meta.packageId) {
+  if (Object.hasOwn(meta, 'packageId') && typeof meta.packageId === 'string') {
     item.packageId = meta.packageId;
   }
-  if (typeof meta.wingetId === 'string' && meta.wingetId) {
+  if (Object.hasOwn(meta, 'wingetId') && typeof meta.wingetId === 'string') {
     item.wingetId = meta.wingetId;
   }
-  if (typeof meta.webSourceType === 'string' && meta.webSourceType) {
+  if (Object.hasOwn(meta, 'webSourceType') && typeof meta.webSourceType === 'string') {
     item.webSourceType = meta.webSourceType;
+  }
+  if (Object.hasOwn(meta, 'webVersion') && typeof meta.webVersion === 'string') {
+    item.webVersion = meta.webVersion || null;
   }
 }
 
@@ -608,7 +616,9 @@ export async function confirmItemProviderBinding(
 }
 
 /**
- * Lehnt einen Provider-Vorschlag dauerhaft ab (`rejectedBindings`), sodass der Auto-Resolver ihn nicht mehr vorschlaegt.
+ * Entfernt eine Provider-Zuordnung (Vorschlag, automatisch erkannt, aus PC-Scan gelernt oder manuell)
+ * dauerhaft aus `meta.json`, lokalem Cache und `catalog.json` und merkt das Paar in `rejectedBindings`,
+ * damit Auto-Resolver, Cross-Learning und Laufzeit-Matching es nicht erneut zuordnen.
  */
 export async function rejectItemProviderBinding(
   itemId: string,
@@ -642,19 +652,30 @@ export async function rejectItemProviderBinding(
         normalizeProviderId(b?.provider) === cleanPm &&
         String(b?.packageId || '')
           .trim()
-          .toLowerCase() === cleanPid.toLowerCase() &&
-        b?.origin !== 'manual'
+          .toLowerCase() === cleanPid.toLowerCase()
       )
   );
+  const remainingActiveBindings = remainingBindings.filter((b) => b?.origin !== 'suggested');
   const shouldClearPin =
     normalizeProviderId(overlaid.pinnedProvider) === cleanPm &&
     !remainingBindings.some((b) => normalizeProviderId(b.provider) === cleanPm);
 
+  const detectedName = normalizeDetectedName(overlaid.detectedName);
+  const detectedDivergesFromName = Boolean(
+    detectedName &&
+      overlaid.name &&
+      normalizeProductNameForMatch(detectedName) !== normalizeProductNameForMatch(overlaid.name)
+  );
+  const shouldClearDetectedName = detectedDivergesFromName && remainingActiveBindings.length === 0;
+
   const enrichment: MetaEnrichmentInput = {
     source: 'detail-modal',
+    removeBinding: { provider: cleanPm, packageId: cleanPid },
+    clearMatchingLegacyBinding: { provider: cleanPm, packageId: cleanPid },
     rejectedBindings: nextRejected,
     replaceRejectedBindings: true,
     ...(shouldClearPin ? { pinnedProvider: null } : {}),
+    ...(shouldClearDetectedName ? { clearDetectedName: true, removeMatchAliases: [detectedName] } : {}),
   };
 
   const absItemDir = item.path ? path.resolve(appFolder, item.path) : '';
@@ -685,6 +706,7 @@ export async function rejectItemProviderBinding(
     success: true,
     providerBindings: effectiveItem.providerBindings || [],
     rejectedBindings: effectiveItem.rejectedBindings || [],
+    pinnedProvider: effectiveItem.pinnedProvider || null,
   };
 }
 
@@ -727,7 +749,10 @@ export async function crossLearnArchiveBindingsAsync(
     return { learnedCount: 0 };
   }
 
-  const catData = await readCatalogItemsAsync();
+  const [catData, localCache] = await Promise.all([
+    readCatalogItemsAsync(),
+    readLocalEnrichmentCacheAsync(userDataFolder),
+  ]);
   if (catData.length === 0) {
     return { learnedCount: 0 };
   }
@@ -747,7 +772,8 @@ export async function crossLearnArchiveBindingsAsync(
     if (!archiveId) continue;
     const item = byId.get(archiveId);
     if (!item) continue;
-    const rejected = normalizeRejectedBindings(item.rejectedBindings);
+    const effectiveItem = overlayLocalEnrichmentOnCatalogItem(item, localCache.entries[archiveId]);
+    const rejected = normalizeRejectedBindings(effectiveItem.rejectedBindings);
 
     const rawInstalledBindings: Array<Partial<ProviderBinding>> = Array.isArray(prog.providerBindings)
       ? prog.providerBindings
@@ -765,9 +791,13 @@ export async function crossLearnArchiveBindingsAsync(
           ]
         : [];
 
-    const prevBindings = mergeProviderBindings(deriveManualBindingsFromItem(item), item.providerBindings || [], {
-      rejectedBindings: rejected,
-    });
+    const prevBindings = mergeProviderBindings(
+      deriveManualBindingsFromItem(effectiveItem),
+      effectiveItem.providerBindings || [],
+      {
+        rejectedBindings: rejected,
+      }
+    );
     const manualByProvider = new Map<string, string>();
     for (const b of prevBindings) {
       if (b.origin === 'manual') {
@@ -851,44 +881,46 @@ export async function saveMetaJson(targetPath: string, data: unknown): Promise<S
       throw new Error('Sicherheitsverletzung: Speicherpfad liegt außerhalb des Software-Verzeichnisses.');
     }
 
+    const { appFolder } = getConfig();
+    const userDataFolder = getUserDataFolder();
     const metaDir = path.join(resolvedTarget, '_metadata');
     await fsp.mkdir(metaDir, { recursive: true });
 
     const metaFile = path.join(metaDir, 'meta.json');
     const incomingObj =
       data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
-    let mergedInput: Record<string, unknown> = { ...incomingObj };
 
     const fallbackDisplayName =
       formatFolderNameAsDisplayName(path.basename(resolvedTarget)) || path.basename(resolvedTarget);
-    // Bestehende Anreicherungsfelder bewahren, falls sie im Edit-Formular nicht explizit uebergeben wurden
+
+    let existingMeta: Record<string, unknown> = {};
     if ((await fileExistsAsync(metaFile)) || (await fileExistsAsync(`${metaFile}.bak`))) {
       const existingRes = await readJsonWithBackupAsync<Record<string, unknown>>(metaFile, {
         fallback: {},
         validator: (parsed) => validateMetaJson(parsed, fallbackDisplayName),
       });
       if (existingRes.data && typeof existingRes.data === 'object' && !Array.isArray(existingRes.data)) {
-        const preservedKeys = [
-          'detectedName',
-          'matchAliases',
-          'providerBindings',
-          'rejectedBindings',
-          'pinnedProvider',
-          'fileHashes',
-          'customScraper',
-        ];
-        const preserved: Record<string, unknown> = {};
-        for (const key of preservedKeys) {
-          if (!Object.hasOwn(incomingObj, key) && existingRes.data[key] !== undefined) {
-            preserved[key] = existingRes.data[key];
-          }
-        }
-        mergedInput = { ...preserved, ...incomingObj };
+        existingMeta = existingRes.data;
       }
     }
 
-    const validated = validateMetaJson(mergedInput, fallbackDisplayName);
+    const [catData, localCache] = await Promise.all([
+      readCatalogItemsAsync(),
+      readLocalEnrichmentCacheAsync(userDataFolder),
+    ]);
+    const matchedItem = catData.find(
+      (i) => i.path && path.normalize(path.resolve(appFolder, i.path)) === resolvedTarget
+    );
+    const itemId = matchedItem?.id || Buffer.from(path.relative(appFolder, resolvedTarget)).toString('base64url');
+    const localEntry = itemId ? localCache.entries[itemId] : undefined;
+
+    const reconciled = reconcileEditedMetaJson(existingMeta, incomingObj, { localEntry });
+    const validated = validateMetaJson(reconciled.meta, fallbackDisplayName);
     await writeJsonAtomicAsync(metaFile, { ...validated.data, schemaVersion: SCHEMA_VERSIONS.meta });
+
+    if (reconciled.localSync.hasChanges && itemId) {
+      await syncLocalEnrichmentAfterEditAsync(userDataFolder, itemId, reconciled.localSync, { logger: appLog });
+    }
 
     // Einzelordner-Rescan haelt catalog.json (inkl. scanMtime) sofort synchron
     const res = await scanSingleFolder(resolvedTarget);

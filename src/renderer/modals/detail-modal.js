@@ -568,7 +568,8 @@ function buildProviderBindingsPanelHtml(item, { matchedArchive }) {
         if (b.origin === 'suggested') {
           actionsHtml = `
             <button type="button" class="btn btn-primary btn-xs" data-detail-binding-confirm data-binding-archive-id="${escapeHTML(archiveTargetId)}" data-binding-provider="${escapeHTML(pm)}" data-binding-package-id="${escapeHTML(b.packageId)}">✓ ${escapeHTML(t('detail.bindingConfirmBtn'))}</button>
-            <button type="button" class="btn btn-ghost btn-xs" data-detail-binding-reject data-binding-archive-id="${escapeHTML(archiveTargetId)}" data-binding-provider="${escapeHTML(pm)}" data-binding-package-id="${escapeHTML(b.packageId)}">✕ ${escapeHTML(t('detail.bindingRejectBtn'))}</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-detail-binding-edit data-binding-archive-id="${escapeHTML(archiveTargetId)}" data-binding-provider="${escapeHTML(pm)}" data-binding-package-id="${escapeHTML(b.packageId)}" title="${escapeHTML(t('detail.bindingEditTitle'))}">✏️ ${escapeHTML(t('detail.bindingEditBtn'))}</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-detail-binding-reject data-binding-origin="suggested" data-binding-archive-id="${escapeHTML(archiveTargetId)}" data-binding-provider="${escapeHTML(pm)}" data-binding-package-id="${escapeHTML(b.packageId)}" title="${escapeHTML(t('detail.bindingRemoveTitle'))}">✕ ${escapeHTML(t('detail.bindingRejectBtn'))}</button>
           `;
         } else {
           actionsHtml = `
@@ -582,6 +583,29 @@ function buildProviderBindingsPanelHtml(item, { matchedArchive }) {
               title="${escapeHTML(isPinned ? t('detail.bindingUnpinTitle') : t('detail.bindingPinTitle'))}"
             >
               📌 ${escapeHTML(isPinned ? t('detail.bindingPinnedBtn') : t('detail.bindingPinBtn'))}
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs"
+              data-detail-binding-edit
+              data-binding-archive-id="${escapeHTML(archiveTargetId)}"
+              data-binding-provider="${escapeHTML(pm)}"
+              data-binding-package-id="${escapeHTML(b.packageId)}"
+              title="${escapeHTML(t('detail.bindingEditTitle'))}"
+            >
+              ✏️ ${escapeHTML(t('detail.bindingEditBtn'))}
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs"
+              data-detail-binding-reject
+              data-binding-origin="${escapeHTML(b.origin || 'auto')}"
+              data-binding-archive-id="${escapeHTML(archiveTargetId)}"
+              data-binding-provider="${escapeHTML(pm)}"
+              data-binding-package-id="${escapeHTML(b.packageId)}"
+              title="${escapeHTML(t('detail.bindingRemoveTitle'))}"
+            >
+              ✕ ${escapeHTML(t('detail.bindingRemoveBtn'))}
             </button>
           `;
         }
@@ -2198,11 +2222,26 @@ function renderDetailModalCore(
       return;
     }
 
+    const editBindBtn = e.target.closest('[data-detail-binding-edit]');
+    if (editBindBtn instanceof HTMLButtonElement) {
+      const targetArchiveId = editBindBtn.dataset.bindingArchiveId || '';
+      const targetProvider = editBindBtn.dataset.bindingProvider || '';
+      const targetPkgId = editBindBtn.dataset.bindingPackageId || '';
+      if (!targetArchiveId) return;
+      await openEditModal(targetArchiveId, 'online', {
+        focusField: 'providerQuery',
+        initialProvider: targetProvider,
+        initialPackageId: targetPkgId,
+      });
+      return;
+    }
+
     const rejectBindBtn = e.target.closest('[data-detail-binding-reject]');
     if (rejectBindBtn instanceof HTMLButtonElement) {
       const targetArchiveId = rejectBindBtn.dataset.bindingArchiveId || '';
       const targetProvider = rejectBindBtn.dataset.bindingProvider || '';
       const targetPkgId = rejectBindBtn.dataset.bindingPackageId || '';
+      const bindingOrigin = rejectBindBtn.dataset.bindingOrigin || 'suggested';
       if (!targetArchiveId || !targetProvider || !targetPkgId) return;
       const ok = await ensureAdminAuthenticated({ reason: t('modals.authReasonEdit') });
       if (!ok || !isStillActive()) return;
@@ -2212,9 +2251,29 @@ function renderDetailModalCore(
       if (res?.success) {
         await triggerCatalogReload();
         const refreshed = getItemById(item.id) || getItemById(targetArchiveId);
-        showToast(t('detail.bindingRejectedToast', { id: targetPkgId }), { type: 'info' });
+        const filteredDiscovered = Array.isArray(discoveredSources)
+          ? discoveredSources.filter(
+              (src) =>
+                !(
+                  normalizeProviderId(src?.providerId) === normalizeProviderId(targetProvider) &&
+                  String(src?.packageId || '')
+                    .trim()
+                    .toLowerCase() === targetPkgId.toLowerCase()
+                )
+            )
+          : [];
+        showToast(
+          bindingOrigin === 'suggested'
+            ? t('detail.bindingRejectedToast', { id: targetPkgId })
+            : t('detail.bindingRemovedToast', { id: targetPkgId }),
+          { type: 'info' }
+        );
         if (refreshed) {
-          renderDetailModalCore(refreshed, { freshDownload, initialTab: 'overview', discoveredSources });
+          renderDetailModalCore(refreshed, {
+            freshDownload,
+            initialTab: 'overview',
+            discoveredSources: filteredDiscovered,
+          });
         }
       } else {
         rejectBindBtn.disabled = false;
