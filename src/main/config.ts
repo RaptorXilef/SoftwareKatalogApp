@@ -51,8 +51,8 @@ import {
 } from '../shared/version-refinement-logic.ts';
 import { readJsonWithBackupSync, writeJsonAtomicAsync, writeJsonAtomicSync } from './safe-json-store.ts';
 
-export type InstallKind = ReturnType<typeof detectInstallKind>['installKind'];
-export type AppArch = ReturnType<typeof normalizeArch>;
+type InstallKind = ReturnType<typeof detectInstallKind>['installKind'];
+type AppArch = ReturnType<typeof normalizeArch>;
 
 type ArchiveSaveMode = 'ask' | 'auto-id' | 'none';
 
@@ -77,6 +77,7 @@ interface LastKnownAppUpdate {
   releaseUrl: string;
   updateAssetUrl: string | null;
   updateAssetName?: string | null;
+  updateAssetSize?: number | null;
   expectedSha256?: string | null;
   checksumAssetUrl?: string | null;
   installKind: InstallKind;

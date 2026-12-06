@@ -149,6 +149,7 @@ export interface LastKnownAppUpdateInfo {
   releaseUrl: string;
   updateAssetUrl: string | null;
   updateAssetName?: string | null;
+  updateAssetSize?: number | null;
   expectedSha256?: string | null;
   checksumAssetUrl?: string | null;
   installKind: string;
@@ -389,6 +390,7 @@ export interface AppUpdateCheckResult extends DynamicResponse {
   releaseUrl?: string;
   updateAssetUrl?: string | null;
   updateAssetName?: string | null;
+  updateAssetSize?: number | null;
   expectedSha256?: string | null;
   checksumAssetUrl?: string | null;
   installKind?: string;
@@ -398,6 +400,7 @@ export interface AppUpdateCheckResult extends DynamicResponse {
 export interface AppUpdateInstallOptions {
   version?: string | null;
   assetName?: string | null;
+  expectedSize?: number | null;
   expectedSha256?: string | null;
   checksumAssetUrl?: string | null;
 }
@@ -408,6 +411,8 @@ export interface AppUpdateInstallResult extends IpcResultBase {
   appFolder?: string;
   sha256?: string;
   sha256Verified?: boolean;
+  reused?: boolean;
+  fileLocked?: boolean;
 }
 
 export interface QuitAppForUpdateOptions {

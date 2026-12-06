@@ -100,6 +100,7 @@ function setAvailableAppUpdate(updateInfo) {
     releaseUrl: updateInfo.releaseUrl || '',
     updateAssetUrl: updateInfo.updateAssetUrl || null,
     updateAssetName: updateInfo.updateAssetName || null,
+    updateAssetSize: typeof updateInfo.updateAssetSize === 'number' ? updateInfo.updateAssetSize : null,
     expectedSha256: updateInfo.expectedSha256 || null,
     checksumAssetUrl: updateInfo.checksumAssetUrl || null,
     installKind: updateInfo.installKind || 'portable-dir',

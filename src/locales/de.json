@@ -654,7 +654,10 @@
     "jobs": {
       "downloadingTitle": "App-Update wird heruntergeladen",
       "downloadingDetail": "Lade neue App-Version...",
+      "checkingExistingFile": "Prüfe vorhandene Installationsdatei...",
+      "reusingExistingFile": "Vorhandene Installationsdatei geprüft - wird direkt verwendet...",
       "verifyingChecksum": "Prüfe SHA-256-Prüfsumme...",
+      "waitingForFileUnlock": "Warte auf Dateifreigabe (Virenscanner-Prüfung)...",
       "launchingInstaller": "Starte Setup-Assistent...",
       "installerStarted": "Setup-Assistent gestartet - App wird beendet...",
       "zipDownloaded": "Update-ZIP heruntergeladen und im Explorer angezeigt.",
@@ -664,7 +667,9 @@
       "invalidUrl": "Ungültige Update-URL.",
       "emptyStream": "Leerer Download-Stream.",
       "sha256Mismatch": "SHA-256-Prüfung fehlgeschlagen: Die heruntergeladene Datei stimmt nicht mit der Release-Prüfsumme überein und wurde verworfen.",
+      "fileLockedByScanner": "Die heruntergeladene Setup-Datei wird derzeit noch von einem anderen Programm (z. B. Virenscanner) geprüft. Die Datei liegt bereits im Downloads-Ordner - klicke gleich erneut auf \"Jetzt updaten\" oder starte sie direkt im Explorer.",
       "openInstallerFailed": "Setup konnte nicht gestartet werden: {error}",
+      "openInstallerFailedWithHint": "Setup konnte nicht gestartet werden ({error}). Ein Virenscanner prüft die Datei ggf. noch - sie liegt bereits im Downloads-Ordner und kann direkt oder per erneutem Klick auf \"Jetzt updaten\" gestartet werden.",
       "fileNotFound": "Die heruntergeladene Update-Datei wurde nicht gefunden.",
       "invalidExecutable": "Die Update-Datei ist keine ausführbare .exe-Datei."
     },

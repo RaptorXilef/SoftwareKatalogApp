@@ -2246,6 +2246,7 @@ export async function renderSettingsModal(initialTab = 'general') {
           releaseUrl: res.releaseUrl || '',
           updateAssetUrl: res.updateAssetUrl,
           updateAssetName: res.updateAssetName || null,
+          updateAssetSize: typeof res.updateAssetSize === 'number' ? res.updateAssetSize : null,
           expectedSha256: res.expectedSha256 || null,
           checksumAssetUrl: res.checksumAssetUrl || null,
           installKind: res.installKind || info.installKind || 'portable-dir',
@@ -2796,6 +2797,7 @@ export async function renderSettingsModal(initialTab = 'general') {
       await startAppUpdateFlow({
         updateAssetUrl: installAppBtn.dataset.installAppUrl,
         updateAssetName: state.availableAppUpdate?.updateAssetName || null,
+        updateAssetSize: state.availableAppUpdate?.updateAssetSize ?? null,
         latestVersion: state.availableAppUpdate?.latestVersion || null,
         expectedSha256: state.availableAppUpdate?.expectedSha256 || null,
         checksumAssetUrl: state.availableAppUpdate?.checksumAssetUrl || null,

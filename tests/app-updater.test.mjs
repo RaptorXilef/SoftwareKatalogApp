@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  createAppUpdaterService,
+  INSTALLER_HANDOVER_QUIT_DELAY_MS,
+  renameWithRetry,
+  waitForFileUnlock,
+} from '../src/main/app-updater-core.ts';
+import {
   buildUpdateDownloadFileName,
+  canReuseDownloadedUpdateFile,
   detectInstallKind,
   extractExpectedSha256,
   formatInstallModeInfo,
@@ -381,7 +390,128 @@ describe('app-update-logic: formatInstallModeInfo, normalizeArch, Handover, SHA-
         assetName: 'SoftwareKatalog-Setup-x64.exe',
         version: '1.41.0',
       }),
-      'SoftwareKatalog-Setup-x64-1.41.0.exe'
+      'SoftwareKatalog-Setup-1.41.0-x64.exe'
+    );
+
+    assert.equal(
+      buildUpdateDownloadFileName({
+        installKind: 'portable-dir',
+        assetName: 'SoftwareKatalog-win.zip',
+        version: '1.41.0',
+      }),
+      'SoftwareKatalog-1.41.0-win.zip'
+    );
+
+    assert.equal(
+      buildUpdateDownloadFileName({
+        installKind: 'portable-dir',
+        assetName: 'Software.Katalog-1.41.0-win.zip',
+        version: '1.41.0',
+      }),
+      'Software.Katalog-1.41.0-win.zip'
+    );
+  });
+
+  it('prueft Wiederverwendbarkeit vorhandener Update-Dateien (SHA-256, Groesse + MZ/PK-Header, .part & 0 Byte)', () => {
+    const validSha = 'c'.repeat(64);
+    const wrongSha = 'd'.repeat(64);
+
+    assert.deepEqual(
+      canReuseDownloadedUpdateFile({
+        exists: true,
+        filePath: 'C:\\Users\\Max\\Downloads\\SoftwareKatalog-Setup-1.41.0-x64.exe',
+        fileSize: 80_000_000,
+        expectedSha256: validSha,
+        actualSha256: validSha.toUpperCase(),
+      }),
+      { reusable: true, verifiedBy: 'sha256', reason: 'ok-sha256' }
+    );
+
+    assert.deepEqual(
+      canReuseDownloadedUpdateFile({
+        exists: true,
+        filePath: 'C:\\Users\\Max\\Downloads\\SoftwareKatalog-Setup-1.41.0-x64.exe',
+        fileSize: 80_000_000,
+        expectedSha256: validSha,
+        actualSha256: wrongSha,
+      }),
+      { reusable: false, verifiedBy: 'none', reason: 'sha256-mismatch' }
+    );
+
+    assert.deepEqual(
+      canReuseDownloadedUpdateFile({
+        exists: true,
+        filePath: 'C:\\Users\\Max\\Downloads\\SoftwareKatalog-Setup-1.41.0-x64.exe',
+        fileSize: 123456,
+        expectedSize: 123456,
+        headerMagic: 'MZ',
+      }),
+      { reusable: true, verifiedBy: 'size-and-header', reason: 'ok-size-and-header' }
+    );
+
+    assert.deepEqual(
+      canReuseDownloadedUpdateFile({
+        exists: true,
+        filePath: 'C:\\Users\\Max\\Downloads\\Software.Katalog-1.41.0-win.zip',
+        fileSize: 55555,
+        expectedSize: 55555,
+        headerMagic: 'PK',
+      }),
+      { reusable: true, verifiedBy: 'size-and-header', reason: 'ok-size-and-header' }
+    );
+
+    assert.equal(
+      canReuseDownloadedUpdateFile({
+        exists: true,
+        filePath: 'C:\\Users\\Max\\Downloads\\SoftwareKatalog-Setup-1.41.0-x64.exe',
+        fileSize: 123456,
+        expectedSize: 123456,
+        headerMagic: '<!',
+      }).reason,
+      'invalid-header'
+    );
+
+    assert.equal(
+      canReuseDownloadedUpdateFile({
+        exists: true,
+        filePath: 'C:\\Users\\Max\\Downloads\\SoftwareKatalog-Setup-1.41.0-x64.exe',
+        fileSize: 120000,
+        expectedSize: 123456,
+        headerMagic: 'MZ',
+      }).reason,
+      'size-mismatch'
+    );
+
+    assert.equal(
+      canReuseDownloadedUpdateFile({
+        exists: true,
+        filePath: 'C:\\Users\\Max\\Downloads\\SoftwareKatalog-Setup-1.41.0-x64.exe.part',
+        fileSize: 123456,
+        expectedSha256: validSha,
+        actualSha256: validSha,
+      }).reason,
+      'part-file'
+    );
+
+    assert.equal(
+      canReuseDownloadedUpdateFile({
+        exists: true,
+        filePath: 'C:\\Users\\Max\\Downloads\\SoftwareKatalog-Setup-1.41.0-x64.exe',
+        fileSize: 0,
+        expectedSha256: validSha,
+        actualSha256: validSha,
+      }).reason,
+      'empty-file'
+    );
+
+    assert.equal(
+      canReuseDownloadedUpdateFile({
+        exists: true,
+        filePath: 'C:\\Users\\Max\\Downloads\\SoftwareKatalog-Setup-1.41.0-x64.exe',
+        fileSize: 123456,
+        headerMagic: 'MZ',
+      }).reason,
+      'no-verification-criteria'
     );
   });
 
@@ -456,18 +586,17 @@ describe('app-update-logic: formatInstallModeInfo, normalizeArch, Handover, SHA-
   it('stellt sicher, dass der App-Updater komplett ohne PowerShell-Skripte auskommt und kurz nach shell.openPath beendet', () => {
     const logicSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/shared/app-update-logic.ts'), 'utf-8');
     const updaterSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/main/app-updater.ts'), 'utf-8');
+    const coreSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/main/app-updater-core.ts'), 'utf-8');
 
     assert.doesNotMatch(logicSrc, /powershell\.exe|\.ps1|buildUpdatePowerShellScript|Start-Process|Expand-Archive/i);
     assert.doesNotMatch(updaterSrc, /powershell\.exe|\.ps1|child_process|\bspawn\b|cmd\.exe|execFile/i);
+    assert.doesNotMatch(coreSrc, /powershell\.exe|\.ps1|child_process|\bspawn\b|cmd\.exe|execFile/i);
     assert.match(updaterSrc, /shell\.openPath\(/);
     assert.match(updaterSrc, /shell\.showItemInFolder\(/);
 
-    const delayMatch = /INSTALLER_HANDOVER_QUIT_DELAY_MS\s*=\s*(\d+)/.exec(updaterSrc);
-    assert.ok(delayMatch, 'INSTALLER_HANDOVER_QUIT_DELAY_MS muss in app-updater.ts definiert sein');
-    const quitDelayMs = Number(delayMatch[1]);
     assert.ok(
-      quitDelayMs >= 50 && quitDelayMs <= 100,
-      `Erwarteter Quit-Delay zwischen 50 und 100 ms, erhalten: ${quitDelayMs}`
+      INSTALLER_HANDOVER_QUIT_DELAY_MS >= 50 && INSTALLER_HANDOVER_QUIT_DELAY_MS <= 100,
+      `Erwarteter Quit-Delay zwischen 50 und 100 ms, erhalten: ${INSTALLER_HANDOVER_QUIT_DELAY_MS}`
     );
   });
 
@@ -503,5 +632,336 @@ describe('app-update-logic: formatInstallModeInfo, normalizeArch, Handover, SHA-
     const msgBoxIdx = nsh.indexOf('MessageBox MB_OKCANCEL');
     const taskkillIdx = nsh.indexOf('taskkill.exe');
     assert.ok(prewaitIdx > 0 && msgBoxIdx > prewaitIdx && taskkillIdx > msgBoxIdx);
+  });
+});
+
+describe('app-updater-core: Reuse, waitForFileUnlock & sichere Handover-Orchestrierung (DI)', () => {
+  function makeFsError(message, code) {
+    return Object.assign(new Error(message), { code });
+  }
+
+  function makeMockJob() {
+    const controller = new AbortController();
+    const updates = [];
+    const finishes = [];
+    return {
+      job: {
+        signal: controller.signal,
+        update: (progress, detail) => updates.push({ progress, detail }),
+        finish: (status, detail) => finishes.push({ status, detail }),
+      },
+      updates,
+      finishes,
+      abort: () => controller.abort(),
+    };
+  }
+
+  function makeStreamResponse(buffer) {
+    return {
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name) => (name.toLowerCase() === 'content-length' ? String(buffer.length) : null),
+      },
+      body: {
+        async *[Symbol.asyncIterator]() {
+          yield buffer;
+        },
+      },
+    };
+  }
+
+  it('waitForFileUnlock uebersteht mehrere simulierte EBUSY/EACCES-AV-Locks und oeffnet erst danach', async () => {
+    let clock = 0;
+    let openCalls = 0;
+    let closedCount = 0;
+    const logs = [];
+
+    const res = await waitForFileUnlock('C:\\Downloads\\SoftwareKatalog-Setup-1.41.0-x64.exe', {
+      maxWaitMs: 3000,
+      pollIntervalMs: 250,
+      initialDelayMs: 250,
+      settleDelayMs: 150,
+      nowFn: () => clock,
+      sleepFn: async (ms) => {
+        clock += ms;
+      },
+      openFn: async () => {
+        openCalls += 1;
+        if (openCalls === 1) {
+          throw makeFsError('resource busy', 'EBUSY');
+        }
+        if (openCalls === 2) {
+          throw makeFsError('permission denied', 'EACCES');
+        }
+        return {
+          close: async () => {
+            closedCount += 1;
+          },
+        };
+      },
+      logger: {
+        info: (cat, msg) => logs.push({ level: 'info', cat, msg }),
+        error: (cat, msg) => logs.push({ level: 'error', cat, msg }),
+      },
+    });
+
+    assert.equal(res.unlocked, true);
+    assert.equal(res.attempts, 3);
+    assert.equal(closedCount, 1);
+    assert.ok(logs.some((l) => l.cat === 'app-updater:wait-unlock'));
+  });
+
+  it('renameWithRetry wiederholt bei EBUSY und benennt atomar um', async () => {
+    let calls = 0;
+    let renamed = false;
+    await renameWithRetry('a.part', 'a.exe', {
+      maxAttempts: 4,
+      retryDelayMs: 10,
+      existsFn: () => false,
+      sleepFn: async () => {},
+      renameFn: async () => {
+        calls += 1;
+        if (calls < 3) {
+          throw makeFsError('busy', 'EBUSY');
+        }
+        renamed = true;
+      },
+    });
+    assert.equal(calls, 3);
+    assert.equal(renamed, true);
+  });
+
+  it('verwendet vorhandene valide Update-Datei ohne erneuten fetch-Aufruf wieder', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-upd-reuse-'));
+    try {
+      const payload = Buffer.concat([Buffer.from('MZ'), Buffer.from('valid-nsis-installer-payload')]);
+      const sha256 = crypto.createHash('sha256').update(payload).digest('hex');
+      const expectedFile = path.join(tmpDir, 'SoftwareKatalog-Setup-1.41.0-x64.exe');
+      fs.writeFileSync(expectedFile, payload);
+
+      let fetchCalls = 0;
+      const openedPaths = [];
+      let quitRequested = 0;
+      const { job } = makeMockJob();
+
+      const service = createAppUpdaterService({
+        getAppVersion: () => '1.40.0',
+        getInstallInfo: () => ({
+          installKind: 'installed',
+          isAllUsersInstall: false,
+          arch: 'x64',
+          isPackaged: true,
+          platform: 'win32',
+        }),
+        getAppFolder: () => tmpDir,
+        getLastKnownAppUpdate: () => null,
+        saveAppUpdateState: () => {},
+        getDownloadsPath: () => tmpDir,
+        getTempPath: () => tmpDir,
+        createJob: () => job,
+        openPath: async (p) => {
+          openedPaths.push(p);
+          return '';
+        },
+        showItemInFolder: () => {},
+        quitAppFallback: () => {},
+        flushLogs: () => {},
+        logger: { info: () => {}, error: () => {} },
+        t: (key) => key,
+        fetchFn: async () => {
+          fetchCalls += 1;
+          throw new Error('fetch darf bei gueltiger vorhandener Datei nicht aufgerufen werden');
+        },
+        unlockWaitOptions: { initialDelayMs: 0, pollIntervalMs: 5, settleDelayMs: 0, maxWaitMs: 500 },
+        scheduleTimer: (fn) => {
+          fn();
+        },
+      });
+      service.configureAppUpdater({
+        onRequestQuit: () => {
+          quitRequested += 1;
+        },
+      });
+
+      const res = await service.downloadAndInstallAppUpdate(
+        'https://github.com/RaptorXilef/SoftwareKatalogApp/releases/download/v1.41.0/SoftwareKatalog-Setup-x64.exe',
+        'installed',
+        {
+          version: '1.41.0',
+          assetName: 'SoftwareKatalog-Setup-x64.exe',
+          expectedSha256: sha256,
+        }
+      );
+
+      assert.equal(res.success, true);
+      assert.equal(res.reused, true);
+      assert.equal(res.sha256Verified, true);
+      assert.equal(fetchCalls, 0);
+      assert.deepEqual(openedPaths, [expectedFile]);
+      assert.equal(quitRequested, 1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('laedt bei beschaedigter vorhandener Datei (falscher Hash) sauber neu herunter und startet nach Unlock', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-upd-redl-'));
+    try {
+      const freshPayload = Buffer.concat([Buffer.from('MZ'), Buffer.from('fresh-clean-setup-binary')]);
+      const expectedSha = crypto.createHash('sha256').update(freshPayload).digest('hex');
+      const targetFile = path.join(tmpDir, 'SoftwareKatalog-Setup-1.41.0-x64.exe');
+
+      // Beschaedigte/veraltete Datei liegt bereits im Downloads-Ordner
+      fs.writeFileSync(targetFile, Buffer.from('MZcorrupted-old-download'));
+
+      let fetchCalls = 0;
+      const events = [];
+      let quitRequested = 0;
+      const { job } = makeMockJob();
+
+      const service = createAppUpdaterService({
+        getAppVersion: () => '1.40.0',
+        getInstallInfo: () => ({
+          installKind: 'installed',
+          isAllUsersInstall: false,
+          arch: 'x64',
+          isPackaged: true,
+          platform: 'win32',
+        }),
+        getAppFolder: () => tmpDir,
+        getLastKnownAppUpdate: () => null,
+        saveAppUpdateState: () => {},
+        getDownloadsPath: () => tmpDir,
+        getTempPath: () => tmpDir,
+        createJob: () => job,
+        openPath: async (p) => {
+          events.push(`open:${path.basename(p)}`);
+          return '';
+        },
+        showItemInFolder: () => {},
+        quitAppFallback: () => {},
+        flushLogs: () => {},
+        logger: { info: () => {}, error: () => {} },
+        t: (key) => key,
+        fetchFn: async () => {
+          fetchCalls += 1;
+          events.push('fetch');
+          return makeStreamResponse(freshPayload);
+        },
+        waitForFileUnlockFn: async (p) => {
+          events.push(`unlock:${path.basename(p)}`);
+          return { unlocked: true, waitedMs: 300, attempts: 2 };
+        },
+        scheduleTimer: (fn) => {
+          fn();
+        },
+      });
+      service.configureAppUpdater({
+        onRequestQuit: () => {
+          quitRequested += 1;
+        },
+      });
+
+      const res = await service.downloadAndInstallAppUpdate(
+        'https://github.com/RaptorXilef/SoftwareKatalogApp/releases/download/v1.41.0/SoftwareKatalog-Setup-x64.exe',
+        'installed',
+        {
+          version: '1.41.0',
+          assetName: 'SoftwareKatalog-Setup-x64.exe',
+          expectedSha256: expectedSha,
+        }
+      );
+
+      assert.equal(res.success, true);
+      assert.equal(res.reused, false);
+      assert.equal(fetchCalls, 1);
+      assert.deepEqual(events, [
+        'fetch',
+        'unlock:SoftwareKatalog-Setup-1.41.0-x64.exe',
+        'open:SoftwareKatalog-Setup-1.41.0-x64.exe',
+      ]);
+      assert.deepEqual(fs.readFileSync(targetFile), freshPayload);
+      assert.equal(fs.existsSync(`${targetFile}.part`), false);
+      assert.equal(quitRequested, 1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('faengt dauerhaften Dateilock sauber ab: kein shell.openPath, Datei bleibt erhalten, kein App-Quit', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-upd-locked-'));
+    try {
+      const payload = Buffer.concat([Buffer.from('MZ'), Buffer.from('locked-by-av-binary')]);
+      const targetFile = path.join(tmpDir, 'SoftwareKatalog-Setup-1.41.0-x64.exe');
+      fs.writeFileSync(targetFile, payload);
+
+      let openPathCalls = 0;
+      const revealedPaths = [];
+      let quitRequested = 0;
+      const { job } = makeMockJob();
+
+      const service = createAppUpdaterService({
+        getAppVersion: () => '1.40.0',
+        getInstallInfo: () => ({
+          installKind: 'installed',
+          isAllUsersInstall: false,
+          arch: 'x64',
+          isPackaged: true,
+          platform: 'win32',
+        }),
+        getAppFolder: () => tmpDir,
+        getLastKnownAppUpdate: () => null,
+        saveAppUpdateState: () => {},
+        getDownloadsPath: () => tmpDir,
+        getTempPath: () => tmpDir,
+        createJob: () => job,
+        openPath: async () => {
+          openPathCalls += 1;
+          return '';
+        },
+        showItemInFolder: (p) => revealedPaths.push(p),
+        quitAppFallback: () => {
+          quitRequested += 1;
+        },
+        flushLogs: () => {},
+        logger: { info: () => {}, error: () => {} },
+        t: (key) => key,
+        fetchFn: async () => {
+          throw new Error('fetch darf bei wiederverwendeter Datei nicht laufen');
+        },
+        waitForFileUnlockFn: async () => ({
+          unlocked: false,
+          waitedMs: 8000,
+          attempts: 32,
+          lastErrorCode: 'EBUSY',
+        }),
+      });
+      service.configureAppUpdater({
+        onRequestQuit: () => {
+          quitRequested += 1;
+        },
+      });
+
+      const res = await service.downloadAndInstallAppUpdate(
+        'https://github.com/RaptorXilef/SoftwareKatalogApp/releases/download/v1.41.0/SoftwareKatalog-Setup-x64.exe',
+        'installed',
+        {
+          version: '1.41.0',
+          assetName: 'SoftwareKatalog-Setup-x64.exe',
+          expectedSize: payload.length,
+        }
+      );
+
+      assert.equal(res.success, false);
+      assert.equal(res.fileLocked, true);
+      assert.equal(res.error, 'appUpdate.errors.fileLockedByScanner');
+      assert.equal(openPathCalls, 0);
+      assert.equal(quitRequested, 0);
+      assert.equal(fs.existsSync(targetFile), true);
+      assert.deepEqual(revealedPaths, [targetFile]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

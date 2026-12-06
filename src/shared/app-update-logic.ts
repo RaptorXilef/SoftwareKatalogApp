@@ -38,12 +38,14 @@ export interface GitHubReleaseAssetInput {
   name?: string;
   browser_download_url?: string;
   digest?: string | null;
+  size?: number | null;
 }
 
 export interface ValidGitHubReleaseAsset {
   name: string;
   browser_download_url: string;
   digest?: string | null;
+  size?: number | null;
 }
 
 export interface SelectReleaseAssetOptions {
@@ -55,6 +57,7 @@ export interface SelectReleaseAssetOptions {
 export interface SelectedReleaseAsset<T extends ValidGitHubReleaseAsset = ValidGitHubReleaseAsset> {
   name: string;
   url: string;
+  size: number | null;
   asset: T;
 }
 
@@ -85,6 +88,34 @@ export interface VerifySha256Result {
   expected: string | null;
   actual: string;
   reason?: 'missing-expected' | 'invalid-format' | 'mismatch';
+}
+
+export interface CanReuseDownloadedUpdateFileOptions {
+  exists: boolean;
+  filePath: string;
+  fileSize?: number | null;
+  expectedSha256?: string | null;
+  actualSha256?: string | null;
+  expectedSize?: number | null;
+  headerMagic?: string | null;
+}
+
+type ReuseUpdateFileReason =
+  | 'ok-sha256'
+  | 'ok-size-and-header'
+  | 'not-found'
+  | 'part-file'
+  | 'empty-file'
+  | 'sha256-mismatch'
+  | 'missing-actual-sha256'
+  | 'size-mismatch'
+  | 'invalid-header'
+  | 'no-verification-criteria';
+
+export interface CanReuseDownloadedUpdateFileResult {
+  reusable: boolean;
+  verifiedBy: 'sha256' | 'size-and-header' | 'none';
+  reason: ReuseUpdateFileReason;
 }
 
 export interface BuildUpdateDownloadFileNameOptions {
@@ -377,6 +408,11 @@ function isValidReleaseAsset<T extends GitHubReleaseAssetInput>(
   return true;
 }
 
+function normalizeAssetSize(raw: unknown): number | null {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  return Number.isFinite(num) && num > 0 ? Math.trunc(num) : null;
+}
+
 /**
  * Waehlt aus GitHub-Release-Assets das exakt passende Windows-Asset fuer installKind & Architektur.
  */
@@ -432,6 +468,7 @@ export function selectReleaseAsset<T extends GitHubReleaseAssetInput>(
   return {
     name: chosen.name,
     url: chosen.browser_download_url,
+    size: normalizeAssetSize(chosen.size),
     asset: chosen,
   };
 }
@@ -465,23 +502,43 @@ export function selectChecksumAsset<T extends GitHubReleaseAssetInput>(
       );
     });
     if (exactPerFile) {
-      return { name: exactPerFile.name, url: exactPerFile.browser_download_url, asset: exactPerFile };
+      return {
+        name: exactPerFile.name,
+        url: exactPerFile.browser_download_url,
+        size: normalizeAssetSize(exactPerFile.size),
+        asset: exactPerFile,
+      };
     }
   }
 
   const shaSums = valid.find((asset) => /^(?:sha256sums(?:\.txt)?|checksums(?:\.txt)?)$/i.test(asset.name));
   if (shaSums) {
-    return { name: shaSums.name, url: shaSums.browser_download_url, asset: shaSums };
+    return {
+      name: shaSums.name,
+      url: shaSums.browser_download_url,
+      size: normalizeAssetSize(shaSums.size),
+      asset: shaSums,
+    };
   }
 
   const anyShaFile = valid.find((asset) => /\.(?:sha256|sha256sum|sha256\.txt)$/i.test(asset.name));
   if (anyShaFile) {
-    return { name: anyShaFile.name, url: anyShaFile.browser_download_url, asset: anyShaFile };
+    return {
+      name: anyShaFile.name,
+      url: anyShaFile.browser_download_url,
+      size: normalizeAssetSize(anyShaFile.size),
+      asset: anyShaFile,
+    };
   }
 
   const latestYml = valid.find((asset) => asset.name.toLowerCase() === 'latest.yml');
   if (latestYml) {
-    return { name: latestYml.name, url: latestYml.browser_download_url, asset: latestYml };
+    return {
+      name: latestYml.name,
+      url: latestYml.browser_download_url,
+      size: normalizeAssetSize(latestYml.size),
+      asset: latestYml,
+    };
   }
 
   return null;
@@ -592,6 +649,69 @@ export function verifySha256Match(expectedSha256: string | null | undefined, act
   return { valid: true, expected: cleanExpected, actual: cleanActual };
 }
 
+/**
+ * Prueft rein funktional, ob eine bereits heruntergeladene Update-Datei sicher wiederverwendet werden darf.
+ * - Niemals .part-Dateien oder 0-Byte-Dateien wiederverwenden.
+ * - Fall A (expectedSha256 vorhanden): exakter SHA-256-Abgleich erforderlich.
+ * - Fall B (kein expectedSha256, aber expectedSize > 0): exakte Dateigroesse + Magic-Header ('MZ' fuer .exe, 'PK' fuer .zip).
+ */
+export function canReuseDownloadedUpdateFile({
+  exists,
+  filePath,
+  fileSize = 0,
+  expectedSha256 = null,
+  actualSha256 = null,
+  expectedSize = null,
+  headerMagic = null,
+}: CanReuseDownloadedUpdateFileOptions): CanReuseDownloadedUpdateFileResult {
+  if (!exists) {
+    return { reusable: false, verifiedBy: 'none', reason: 'not-found' };
+  }
+
+  const lowerPath = String(filePath || '')
+    .trim()
+    .toLowerCase();
+  if (!lowerPath || lowerPath.endsWith('.part')) {
+    return { reusable: false, verifiedBy: 'none', reason: 'part-file' };
+  }
+
+  const cleanFileSize = typeof fileSize === 'number' && Number.isFinite(fileSize) ? fileSize : 0;
+  if (cleanFileSize <= 0) {
+    return { reusable: false, verifiedBy: 'none', reason: 'empty-file' };
+  }
+
+  const cleanExpectedSha = normalizeSha256Hex(expectedSha256);
+  if (cleanExpectedSha) {
+    if (!actualSha256) {
+      return { reusable: false, verifiedBy: 'none', reason: 'missing-actual-sha256' };
+    }
+    const shaCheck = verifySha256Match(cleanExpectedSha, actualSha256);
+    if (!shaCheck.valid) {
+      return { reusable: false, verifiedBy: 'none', reason: 'sha256-mismatch' };
+    }
+    return { reusable: true, verifiedBy: 'sha256', reason: 'ok-sha256' };
+  }
+
+  const cleanExpectedSize = normalizeAssetSize(expectedSize);
+  if (cleanExpectedSize !== null) {
+    if (cleanFileSize !== cleanExpectedSize) {
+      return { reusable: false, verifiedBy: 'none', reason: 'size-mismatch' };
+    }
+
+    const cleanMagic = String(headerMagic || '');
+    if (lowerPath.endsWith('.exe') && cleanMagic !== 'MZ') {
+      return { reusable: false, verifiedBy: 'none', reason: 'invalid-header' };
+    }
+    if (lowerPath.endsWith('.zip') && cleanMagic !== 'PK') {
+      return { reusable: false, verifiedBy: 'none', reason: 'invalid-header' };
+    }
+
+    return { reusable: true, verifiedBy: 'size-and-header', reason: 'ok-size-and-header' };
+  }
+
+  return { reusable: false, verifiedBy: 'none', reason: 'no-verification-criteria' };
+}
+
 function sanitizeUpdateFileName(rawName: unknown, fallback: string): string {
   const base = String(rawName || '')
     .trim()
@@ -605,9 +725,25 @@ function sanitizeUpdateFileName(rawName: unknown, fallback: string): string {
   return base;
 }
 
+function injectVersionIntoFileName(fileName: string, cleanVersion: string, fallbackExt: string): string {
+  if (!cleanVersion || fileName.toLowerCase().includes(cleanVersion.toLowerCase())) {
+    return fileName;
+  }
+  const extMatch = /(\.[^.]+)$/.exec(fileName);
+  const ext = extMatch ? extMatch[1] : fallbackExt;
+  const stem = extMatch ? fileName.slice(0, -ext.length) : fileName;
+  const suffixMatch = /(-(win(?:-(?:x64|ia32|arm64))?|x64|ia32|arm64))$/i.exec(stem);
+  if (suffixMatch) {
+    const prefix = stem.slice(0, -suffixMatch[1].length);
+    return `${prefix}-${cleanVersion}${suffixMatch[1]}${ext}`;
+  }
+  return `${stem}-${cleanVersion}${ext}`;
+}
+
 /**
  * Ermittelt einen sauberen, nachvollziehbaren Dateinamen fuer heruntergeladene App-Updates.
- * Stellt bei Portable-EXE sicher, dass der Versionsname enthalten ist und nie die laufende EXE ueberschrieben wird.
+ * Stellt fuer alle Modi (installed, portable-exe, portable-dir) sicher, dass die konkrete Release-Version
+ * im Dateinamen enthalten ist und bei Portable-EXE nie die laufende EXE ueberschrieben wird.
  */
 export function buildUpdateDownloadFileName({
   installKind,
@@ -658,15 +794,10 @@ export function buildUpdateDownloadFileName({
       const suffix = cleanVersion ? `-${cleanVersion}-new` : '-new';
       candidate = `${stem}${suffix}${ext}`;
     }
-  } else if (
-    installKind === 'installed' &&
-    cleanVersion &&
-    !candidate.toLowerCase().includes(cleanVersion.toLowerCase())
-  ) {
-    const extMatch = /(\.[^.]+)$/.exec(candidate);
-    const ext = extMatch ? extMatch[1] : '.exe';
-    const stem = extMatch ? candidate.slice(0, -ext.length) : candidate;
-    candidate = `${stem}-${cleanVersion}${ext}`;
+  } else if (installKind === 'installed') {
+    candidate = injectVersionIntoFileName(candidate, cleanVersion, '.exe');
+  } else {
+    candidate = injectVersionIntoFileName(candidate, cleanVersion, '.zip');
   }
 
   return candidate;

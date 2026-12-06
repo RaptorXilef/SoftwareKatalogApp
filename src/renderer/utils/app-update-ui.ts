@@ -7,6 +7,7 @@ import { escapeHTML } from './sanitize.ts';
 export interface AppUpdateTriggerPayload {
   updateAssetUrl: string | null | undefined;
   updateAssetName?: string | null;
+  updateAssetSize?: number | null;
   latestVersion?: string | null;
   expectedSha256?: string | null;
   checksumAssetUrl?: string | null;
@@ -138,6 +139,7 @@ export async function startAppUpdateFlow(updateInfo: AppUpdateTriggerPayload): P
   const res = await window.electronAPI.installAppUpdate(url, targetKind, {
     version: updateInfo.latestVersion ?? null,
     assetName: updateInfo.updateAssetName ?? null,
+    expectedSize: updateInfo.updateAssetSize ?? null,
     expectedSha256: updateInfo.expectedSha256 ?? null,
     checksumAssetUrl: updateInfo.checksumAssetUrl ?? null,
   });
@@ -146,7 +148,7 @@ export async function startAppUpdateFlow(updateInfo: AppUpdateTriggerPayload): P
     if (!res?.canceled && !res?.alreadyRunning) {
       showToast(t('settings.updates.updateFailedToast', { error: res?.error || t('common.unknownError') }), {
         type: 'error',
-        duration: 6000,
+        duration: res?.fileLocked ? 9000 : 6000,
       });
     }
     return res || { success: false, error: t('common.unknownError') };

@@ -654,7 +654,10 @@
     "jobs": {
       "downloadingTitle": "Downloading app update",
       "downloadingDetail": "Downloading new app version...",
+      "checkingExistingFile": "Checking existing installer file...",
+      "reusingExistingFile": "Existing installer verified - reusing directly...",
       "verifyingChecksum": "Verifying SHA-256 checksum...",
+      "waitingForFileUnlock": "Waiting for file unlock (antivirus scan)...",
       "launchingInstaller": "Launching setup wizard...",
       "installerStarted": "Setup wizard started - closing app...",
       "zipDownloaded": "Update ZIP downloaded and revealed in Explorer.",
@@ -664,7 +667,9 @@
       "invalidUrl": "Invalid update URL.",
       "emptyStream": "Empty download stream.",
       "sha256Mismatch": "SHA-256 verification failed: the downloaded file does not match the release checksum and was discarded.",
+      "fileLockedByScanner": "The downloaded setup file is still being scanned by another program (such as antivirus software). The file is already saved in your Downloads folder - click \"Update now\" again in a moment or launch it directly in Explorer.",
       "openInstallerFailed": "Could not launch setup: {error}",
+      "openInstallerFailedWithHint": "Could not launch setup ({error}). An antivirus scanner may still be checking the file - it is already saved in your Downloads folder and can be launched directly or by clicking \"Update now\" again.",
       "fileNotFound": "The downloaded update file could not be found.",
       "invalidExecutable": "The update file is not a valid .exe executable."
     },
