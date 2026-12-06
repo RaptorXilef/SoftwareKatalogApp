@@ -5,10 +5,13 @@ import {
   type ClusteredInstalledPackage,
   type ClusterInstalledPackagesOptions,
   clusterInstalledPackages,
+  extractPackageArchitecture,
+  hasPackageArchitectureConflict,
   hasProductEditionOrTrackConflict,
   isBindingRejected,
   isGenericInstallerLabel,
   normalizeRejectedBindings,
+  type PackageArchitecture,
   type ProviderBindingLike,
   type RejectedBindingLike,
 } from './multi-provider-logic.ts';
@@ -213,6 +216,7 @@ interface PreparedRegistryEntry {
   regNameBase: string;
   regCompact: string;
   regPubCompact: string;
+  arch: PackageArchitecture | null;
   richness: number;
   verLower: string;
 }
@@ -225,9 +229,9 @@ interface RegistryIndex {
 }
 
 interface ArchiveLookup {
-  byPackageKey: Map<string, ArchiveCatalogItemInput>;
-  byProductCode: Map<string, ArchiveCatalogItemInput>;
-  byName: Map<string, ArchiveCatalogItemInput>;
+  byPackageKey: Map<string, ArchiveCatalogItemInput[]>;
+  byProductCode: Map<string, ArchiveCatalogItemInput[]>;
+  byName: Map<string, ArchiveCatalogItemInput[]>;
 }
 
 interface FindArchiveMatchParams {
@@ -427,16 +431,38 @@ function hasExactPathMatch(archivePaths: StrictPathSet | null, reg: CleanRegistr
 
 function resolveTruncatedWingetId(
   truncatedId: string | null | undefined,
-  exportsList: readonly (WingetExportEntry | null | undefined)[]
+  exportsList: readonly (WingetExportEntry | null | undefined)[],
+  contextName = ''
 ): string {
-  if (!truncatedId) return '';
-  if (!truncatedId.endsWith('…') && !truncatedId.endsWith('...')) return truncatedId;
+  const cleanId = String(truncatedId || '').trim();
+  if (!cleanId) return '';
+  if (!cleanId.endsWith('…') && !cleanId.endsWith('...')) return cleanId;
 
-  const prefix = truncatedId.replace(/(?:…|\.\.\.)$/, '').toLowerCase();
-  if (!prefix) return truncatedId;
+  const prefix = cleanId.replace(/(?:…|\.\.\.)$/, '').toLowerCase();
+  if (!prefix) return cleanId;
 
-  const match = exportsList.find((e) => Boolean(e?.packageId?.toLowerCase().startsWith(prefix)));
-  return match?.packageId || truncatedId;
+  const matches = exportsList.filter((e): e is WingetExportEntry =>
+    Boolean(e?.packageId?.trim().toLowerCase().startsWith(prefix))
+  );
+  if (matches.length === 0) return cleanId;
+  if (matches.length === 1) return String(matches[0].packageId || cleanId).trim();
+
+  const contextArch = extractPackageArchitecture(contextName);
+  const compatMatches = matches.filter((e) => {
+    const expArch = extractPackageArchitecture(e.packageId, e.name);
+    return !hasPackageArchitectureConflict(contextArch, expArch);
+  });
+  const pool = compatMatches.length > 0 ? compatMatches : matches;
+  if (contextArch) {
+    const exactArch = pool.find((e) => extractPackageArchitecture(e.packageId, e.name) === contextArch);
+    if (exactArch?.packageId) return exactArch.packageId.trim();
+  }
+  const contextNorm = normalizeText(contextName);
+  if (contextNorm) {
+    const exactName = pool.find((e) => normalizeText(e.name) === contextNorm);
+    if (exactName?.packageId) return exactName.packageId.trim();
+  }
+  return String(pool[0]?.packageId || cleanId).trim();
 }
 
 function registryRichnessScore(entry: CleanRegistryEntry): number {
@@ -744,6 +770,7 @@ function prepareRegistryIndex(registryEntries: readonly CleanRegistryEntry[]): R
       regNameBase: normalizeText(stripped),
       regCompact: normalizeCompact(stripped),
       regPubCompact: normalizeCompact(reg.publisher),
+      arch: extractPackageArchitecture(reg.displayName),
       richness: registryRichnessScore(reg),
       verLower: reg.displayVersion ? reg.displayVersion.toLowerCase() : '',
     };
@@ -802,7 +829,16 @@ function findMatchingRegistryIndex(
   const idFullCompact = normalizeCompact(idSegments.join(''));
 
   const pkgVer = (pkgItem.version || upgradeInfo?.installedVersion || '').toLowerCase();
-  const archiveItem = archiveLookup?.byPackageKey?.get(`${pkgPm}:${pkgIdLower}`) || null;
+  const archiveCandidates = archiveLookup?.byPackageKey?.get(`${pkgPm}:${pkgIdLower}`) || [];
+  const archiveItem =
+    archiveCandidates.find((cand) => !isArchiveMatchRejected(cand, pkgPm, pkgId)) || archiveCandidates[0] || null;
+  const pkgArch = extractPackageArchitecture(
+    pkgId,
+    pkgItem.name,
+    upgradeInfo?.name,
+    cachedMeta?.name,
+    archiveItem?.name
+  );
   const archivePaths = archiveItem
     ? collectStrictPaths([
         archiveItem.validInstallPath,
@@ -865,6 +901,8 @@ function findMatchingRegistryIndex(
     if (usedRegIndices.has(i)) continue;
     const prep = regIndex ? regIndex.prepared[i] : null;
     const reg = prep ? prep.reg : registryEntries[i];
+    const regArch = prep ? prep.arch : extractPackageArchitecture(reg.displayName);
+    if (hasPackageArchitectureConflict(pkgArch, regArch)) continue;
     let tierScore = 0;
 
     // Tier 1: Exakter Registry-Schluessel == Winget-Paket-ID
@@ -907,6 +945,9 @@ function findMatchingRegistryIndex(
     if (tierScore === 0) continue;
 
     let tieScore = tierScore + (prep ? prep.richness : registryRichnessScore(reg));
+    if (pkgArch && regArch && pkgArch === regArch) {
+      tieScore += 30;
+    }
     if (idPublisherCompact && regPubCompact && regPubCompact === idPublisherCompact) {
       tieScore += 15;
     }
@@ -929,33 +970,57 @@ function findMatchingRegistryIndex(
 function buildArchiveLookup(
   catalogItems: readonly (ArchiveCatalogItemInput | null | undefined)[] | null | undefined
 ): ArchiveLookup {
-  const byPackageKey = new Map<string, ArchiveCatalogItemInput>();
-  const byProductCode = new Map<string, ArchiveCatalogItemInput>();
-  const byName = new Map<string, ArchiveCatalogItemInput>();
+  const byPackageKey = new Map<string, ArchiveCatalogItemInput[]>();
+  const byProductCode = new Map<string, ArchiveCatalogItemInput[]>();
+  const byName = new Map<string, ArchiveCatalogItemInput[]>();
+
+  const pushArchive = (
+    map: Map<string, ArchiveCatalogItemInput[]>,
+    key: string,
+    item: ArchiveCatalogItemInput
+  ): void => {
+    if (!key) return;
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = [];
+      map.set(key, bucket);
+    }
+    if (!bucket.includes(item)) {
+      bucket.push(item);
+    }
+  };
 
   for (const item of catalogItems || []) {
     if (!item) continue;
     const rejected = normalizeRejectedBindings(item.rejectedBindings);
-    const pm = (item.packageManager || (item.wingetId ? 'winget' : '')).toLowerCase();
-    const pid = (item.packageId || item.wingetId || '').toLowerCase();
+    const pm = (item.packageManager || (item.wingetId ? 'winget' : '')).trim().toLowerCase();
+    const pid = (item.packageId || item.wingetId || '').trim().toLowerCase();
     if (pm && pid) {
-      byPackageKey.set(`${pm}:${pid}`, item);
+      pushArchive(byPackageKey, `${pm}:${pid}`, item);
+    }
+    if (item.wingetId) {
+      const cleanWinget = item.wingetId.trim().toLowerCase();
+      if (cleanWinget) {
+        pushArchive(byPackageKey, `winget:${cleanWinget}`, item);
+      }
     }
     if (Array.isArray(item.providerBindings)) {
       for (const b of item.providerBindings) {
         if (!b || b.origin === 'suggested') continue;
-        const bPm = String(b.provider || '').toLowerCase();
-        const bPid = String(b.packageId || '').toLowerCase();
+        const bPm = String(b.provider || '')
+          .trim()
+          .toLowerCase();
+        const bPid = String(b.packageId || '')
+          .trim()
+          .toLowerCase();
         if (!bPm || !bPid) continue;
         if (b.origin !== 'manual' && isBindingRejected(bPm, bPid, rejected)) continue;
-        if (!byPackageKey.has(`${bPm}:${bPid}`)) {
-          byPackageKey.set(`${bPm}:${bPid}`, item);
-        }
+        pushArchive(byPackageKey, `${bPm}:${bPid}`, item);
       }
     }
     const fpCode = normalizeMsiProductCode(item.binaryFingerprint?.productCode || '');
-    if (fpCode && !byProductCode.has(fpCode)) {
-      byProductCode.set(fpCode, item);
+    if (fpCode) {
+      pushArchive(byProductCode, fpCode, item);
     }
     const fpName =
       item.binaryFingerprint?.productName && !isGenericInstallerLabel(item.binaryFingerprint.productName)
@@ -970,12 +1035,12 @@ function buildArchiveLookup(
     ].filter((c): c is string => Boolean(c) && !isGenericInstallerLabel(c));
     for (const c of candidates) {
       const norm = normalizeText(c);
-      if (norm && !byName.has(norm)) {
-        byName.set(norm, item);
+      if (norm) {
+        pushArchive(byName, norm, item);
       }
       const strippedNorm = normalizeText(stripVersionSuffix(c));
-      if (strippedNorm && !byName.has(strippedNorm)) {
-        byName.set(strippedNorm, item);
+      if (strippedNorm && strippedNorm !== norm) {
+        pushArchive(byName, strippedNorm, item);
       }
     }
   }
@@ -992,41 +1057,87 @@ function isArchiveMatchRejected(
   return isBindingRejected(packageManager, packageId, candidate.rejectedBindings);
 }
 
+function getArchiveExplicitProviderIds(item: ArchiveCatalogItemInput, pm: string): Set<string> {
+  const ids = new Set<string>();
+  const cleanPm = pm.trim().toLowerCase();
+  if (!cleanPm) return ids;
+  const legacyPm = (item.packageManager || (item.wingetId ? 'winget' : '')).trim().toLowerCase();
+  const legacyPid = (item.packageId || item.wingetId || '').trim().toLowerCase();
+  if (legacyPm === cleanPm && legacyPid) ids.add(legacyPid);
+  if (cleanPm === 'winget' && item.wingetId?.trim()) ids.add(item.wingetId.trim().toLowerCase());
+  const rejected = normalizeRejectedBindings(item.rejectedBindings);
+  if (Array.isArray(item.providerBindings)) {
+    for (const b of item.providerBindings) {
+      if (!b || b.origin === 'suggested') continue;
+      const bPm = String(b.provider || '')
+        .trim()
+        .toLowerCase();
+      const bPid = String(b.packageId || '')
+        .trim()
+        .toLowerCase();
+      if (bPm !== cleanPm || !bPid) continue;
+      if (b.origin !== 'manual' && isBindingRejected(bPm, bPid, rejected)) continue;
+      ids.add(bPid);
+    }
+  }
+  return ids;
+}
+
 function findArchiveMatch(
   lookup: ArchiveLookup,
   { packageManager, packageId, name, productCode = '' }: FindArchiveMatchParams
 ): ArchiveCatalogItemInput | null {
-  if (packageManager && packageId) {
-    const direct = lookup.byPackageKey.get(`${packageManager.toLowerCase()}:${packageId.toLowerCase()}`);
-    if (direct && !isArchiveMatchRejected(direct, packageManager, packageId)) return direct;
+  const cleanPm = String(packageManager || '')
+    .trim()
+    .toLowerCase();
+  const cleanPid = String(packageId || '').trim();
+  const cleanPidLower = cleanPid.toLowerCase();
+  const targetArch = extractPackageArchitecture(cleanPid, name);
+
+  const pickCompatible = (
+    candidates: readonly ArchiveCatalogItemInput[] | undefined,
+    { isNameFallback = false }: { isNameFallback?: boolean } = {}
+  ): ArchiveCatalogItemInput | null => {
+    if (!candidates || candidates.length === 0) return null;
+    let fallbackHit: ArchiveCatalogItemInput | null = null;
+    for (const hit of candidates) {
+      if (!hit) continue;
+      if (isArchiveMatchRejected(hit, cleanPm, cleanPid)) continue;
+      const itemArch = extractPackageArchitecture(hit.packageId || hit.wingetId, hit.name, hit.detectedName);
+      if (hasPackageArchitectureConflict(targetArch, itemArch)) continue;
+      if (isNameFallback) {
+        if (hasProductEditionOrTrackConflict(hit.name, name)) continue;
+        if (cleanPm && cleanPidLower) {
+          const explicitIds = getArchiveExplicitProviderIds(hit, cleanPm);
+          if (explicitIds.size > 0 && !explicitIds.has(cleanPidLower)) continue;
+        }
+      }
+      if (targetArch && itemArch === targetArch) return hit;
+      if (!fallbackHit) fallbackHit = hit;
+    }
+    return fallbackHit;
+  };
+
+  if (cleanPm && cleanPidLower) {
+    const direct = pickCompatible(lookup.byPackageKey.get(`${cleanPm}:${cleanPidLower}`));
+    if (direct) return direct;
   }
-  const cleanCode = normalizeMsiProductCode(productCode || (packageManager === 'msi' ? packageId : ''));
+  const cleanCode = normalizeMsiProductCode(productCode || (cleanPm === 'msi' ? cleanPid : ''));
   if (cleanCode) {
-    const byCode = lookup.byProductCode.get(cleanCode);
-    if (byCode && !isArchiveMatchRejected(byCode, packageManager, packageId)) return byCode;
+    const byCode = pickCompatible(lookup.byProductCode.get(cleanCode));
+    if (byCode) return byCode;
   }
   if (!name || isGenericInstallerLabel(name)) return null;
-  const baseName = normalizeText(stripVersionSuffix(name));
-  if (baseName && lookup.byName.has(baseName)) {
-    const hit = lookup.byName.get(baseName);
-    if (
-      hit &&
-      !hasProductEditionOrTrackConflict(hit.name, name) &&
-      !isArchiveMatchRejected(hit, packageManager, packageId)
-    ) {
-      return hit;
-    }
-  }
+  // Vollen Namen (inkl. Architektur-Token wie x64/x86) vor gekuerztem Basisnamen pruefen
   const fullName = normalizeText(name);
-  if (fullName && lookup.byName.has(fullName)) {
-    const hit = lookup.byName.get(fullName);
-    if (
-      hit &&
-      !hasProductEditionOrTrackConflict(hit.name, name) &&
-      !isArchiveMatchRejected(hit, packageManager, packageId)
-    ) {
-      return hit;
-    }
+  if (fullName) {
+    const hit = pickCompatible(lookup.byName.get(fullName), { isNameFallback: true });
+    if (hit) return hit;
+  }
+  const baseName = normalizeText(stripVersionSuffix(name));
+  if (baseName && baseName !== fullName) {
+    const hit = pickCompatible(lookup.byName.get(baseName), { isNameFallback: true });
+    if (hit) return hit;
   }
   return null;
 }
@@ -1097,7 +1208,7 @@ export function mergeInstalledSoftware({
   const upgradeById = new Map<string, NormalizedWingetUpgrade>();
   for (const up of filteredWingetUpgrades) {
     if (!up) continue;
-    const resolvedId = resolveTruncatedWingetId(up.packageId, filteredWingetExports);
+    const resolvedId = resolveTruncatedWingetId(up.packageId || up.id, filteredWingetExports, up.name || '');
     if (resolvedId) {
       upgradeById.set(resolvedId.toLowerCase(), { ...up, packageId: resolvedId });
     }
@@ -1105,21 +1216,22 @@ export function mergeInstalledSoftware({
 
   const wingetMap = new Map<string, NormalizedWingetPackage>();
   for (const exp of filteredWingetExports) {
-    if (!exp?.packageId) continue;
-    const key = exp.packageId.toLowerCase();
+    const cleanExpId = String(exp?.packageId || '').trim();
+    if (!cleanExpId) continue;
+    const key = cleanExpId.toLowerCase();
     wingetMap.set(key, {
       packageManager: 'winget',
-      packageId: exp.packageId,
-      name: String(exp.name || '').trim(),
-      version: exp.version || '',
-      availableVersion: String(exp.availableVersion || '').trim(),
-      installedVersionIsLowerBound: Boolean(exp.installedVersionIsLowerBound),
-      source: exp.source || 'winget',
+      packageId: cleanExpId,
+      name: String(exp?.name || '').trim(),
+      version: exp?.version || '',
+      availableVersion: String(exp?.availableVersion || '').trim(),
+      installedVersionIsLowerBound: Boolean(exp?.installedVersionIsLowerBound),
+      source: exp?.source || 'winget',
     });
-    if (exp.availableVersion && !upgradeById.has(key)) {
+    if (exp?.availableVersion && !upgradeById.has(key)) {
       upgradeById.set(key, {
         packageManager: 'winget',
-        packageId: exp.packageId,
+        packageId: cleanExpId,
         name: String(exp.name || '').trim(),
         installedVersion: exp.version || '',
         availableVersion: String(exp.availableVersion).trim(),

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { executeScanMode, SCAN_MODES } from '../src/shared/scan-orchestrator-logic.ts';
+import {
+  executeScanMode,
+  reconcileArchiveInstalledVersions,
+  SCAN_MODES,
+} from '../src/shared/scan-orchestrator-logic.ts';
+import { buildUnifiedPackages, getPackageStatus } from '../src/shared/unified-packages.ts';
 
 function createTrackedDeps() {
   const calls = [];
@@ -89,7 +94,7 @@ describe('scan-orchestrator-logic: Strikte Isolation der 4 Scan-Modi', () => {
     assert.ok(calls.some((c) => c.fn === 'reloadUI'));
   });
 
-  it('Auf Updates pruefen (all) fuehrt alle Stufen (Archiv, PC inkl. Online-Upgrades, Web-Updater + Auto-Resolver) aus', async () => {
+  it('Auf Updates pruefen (all) fuehrt Archiv -> frischen Voll-PC-Scan -> lokale Versionen & Web-Updater -> UI-Reload in sauberer Reihenfolge aus', async () => {
     const { calls, deps } = createTrackedDeps();
     const res = await executeScanMode(SCAN_MODES.ALL, { ...deps, archiveMode: 'smart' });
 
@@ -106,10 +111,96 @@ describe('scan-orchestrator-logic: Strikte Isolation der 4 Scan-Modi', () => {
     assert.ok(calledNames.includes('scanLocalVersions'));
     assert.ok(calledNames.includes('reloadUI'));
 
+    // Reihenfolge: Archiv-Scan vor frischem PC-Scan, PC-Scan vor scanLocalVersions/checkWebVersions, reloadUI zuletzt
+    assert.ok(calledNames.indexOf('runArchiveScan') < calledNames.indexOf('scanInstalled'));
+    assert.ok(calledNames.indexOf('scanInstalled') < calledNames.indexOf('scanLocalVersions'));
+    assert.ok(calledNames.indexOf('scanInstalled') < calledNames.indexOf('checkWebVersions'));
+    assert.equal(calledNames[calledNames.length - 1], 'reloadUI');
+
     const installedCall = calls.find((c) => c.fn === 'scanInstalled');
-    assert.deepEqual(installedCall.opts, { silent: true, online: true });
+    assert.deepEqual(installedCall.opts, { silent: false, online: true });
 
     const webCall = calls.find((c) => c.fn === 'checkWebVersions');
     assert.deepEqual(webCall.opts, { runAutoResolve: true });
+  });
+
+  it('bereinigt nach Voll-PC-Scan (all) deinstallierte Programme aus installedVersions und nimmt neu installierte Programme auf', async () => {
+    const catalogBefore = [
+      {
+        id: 'arch-removed',
+        name: 'Old App',
+        path: 'OldApp',
+        packageManager: 'winget',
+        packageId: 'Vendor.OldApp',
+        wingetId: 'Vendor.OldApp',
+        webVersion: '2.0.0',
+        isInstalled: false,
+      },
+      {
+        id: 'arch-portable',
+        name: 'Portable Tool',
+        path: 'PortableTool',
+        webVersion: '1.2.0',
+        isInstalled: true,
+      },
+    ];
+
+    // Frischer PC-Scan: Old App wurde deinstalliert, New App wurde neu installiert (mit Update)
+    const freshPcPrograms = [
+      {
+        id: 'winget:vendor.newapp',
+        name: 'New App',
+        packageManager: 'winget',
+        packageId: 'Vendor.NewApp',
+        installedVersion: '1.0.0',
+        availableVersion: '1.5.0',
+        hasUpdate: true,
+        archiveItemId: null,
+        inArchive: false,
+      },
+    ];
+
+    const reconciled = reconcileArchiveInstalledVersions({
+      existingVersions: {
+        'arch-removed': '1.0.0',
+        'arch-portable': '1.0.0',
+      },
+      programs: freshPcPrograms,
+      catalogItems: catalogBefore,
+      verifiedMap: {
+        'id:arch-removed': { reportedVersion: '1.0', verifiedVersion: '1.0.0', updatedAt: 1_700_000_000_000 },
+        'pm:winget:vendor.oldapp': { reportedVersion: '1.0', verifiedVersion: '1.0.0', updatedAt: 1_700_000_000_000 },
+      },
+      pruneUninstalled: true,
+    });
+
+    assert.equal(reconciled.changed, true);
+    assert.deepEqual(reconciled.removedIds, ['arch-removed']);
+    assert.equal(reconciled.nextVersions['arch-removed'], undefined);
+    assert.equal(reconciled.nextVersions['arch-portable'], '1.0.0');
+    assert.ok(reconciled.staleVerifiedKeys.includes('id:arch-removed'));
+    assert.ok(reconciled.staleVerifiedKeys.includes('pm:winget:vendor.oldapp'));
+
+    // Nach Aktualisierung der live catalogItems: Old App hat kein verwaistes Update mehr, New App erscheint als Update
+    const refreshedCatalog = catalogBefore.map((item) => ({
+      ...item,
+      installedVersion: reconciled.nextVersions[item.id] ?? null,
+    }));
+    const unified = buildUnifiedPackages({
+      catalogItems: refreshedCatalog,
+      installedApps: freshPcPrograms,
+      providerPriority: ['winget'],
+    });
+
+    const oldPkg = unified.find((u) => u.id === 'arch-removed');
+    assert.ok(oldPkg);
+    assert.equal(oldPkg.isInstalled, false);
+    assert.equal(oldPkg.installedVersion, null);
+    assert.equal(getPackageStatus(oldPkg).hasInstalledUpdate, false);
+
+    const newPkg = unified.find((u) => u.packageId === 'Vendor.NewApp');
+    assert.ok(newPkg);
+    assert.equal(newPkg.isInstalled, true);
+    assert.equal(getPackageStatus(newPkg).hasInstalledUpdate, true);
   });
 });

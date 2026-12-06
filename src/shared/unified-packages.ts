@@ -10,10 +10,13 @@ import {
   type ActiveProviderResolutionSummary,
   type BinaryFingerprint,
   deriveManualBindingsFromItem,
+  extractPackageArchitecture,
+  hasPackageArchitectureConflict,
   hasProductEditionOrTrackConflict,
   isBindingRejected,
   mergeProviderBindings,
   normalizeRejectedBindings,
+  type PackageArchitecture,
   type ProviderBinding,
   type ProviderBindingLike,
   type RejectedBinding,
@@ -99,6 +102,8 @@ type PcIconCache =
 interface CatalogItemInput {
   id?: string;
   name?: string;
+  detectedName?: string | null;
+  matchAliases?: readonly (string | null | undefined)[] | null;
   path?: string | null;
   folder?: string | null;
   softwareType?: string | null;
@@ -463,10 +468,11 @@ interface NormalizedPathSet {
 
 interface PcAppIndex {
   byArchiveId: Map<string, number[]>;
-  byKey: Map<string, number>;
+  byKey: Map<string, number[]>;
   byFile: Map<string, number[]>;
   byName: Map<string, number[]>;
   pathsByIdx: NormalizedPathSet[];
+  archByIdx: (PackageArchitecture | null)[];
   indicesWithDirs: number[];
 }
 
@@ -657,35 +663,108 @@ function pathsMatch(archivePaths: NormalizedPathSet, pcPaths: NormalizedPathSet)
   return false;
 }
 
-function getArchivePackageKey(item: CatalogItemInput): string {
-  const pm = String(item.packageManager || (item.wingetId ? 'winget' : ''))
-    .trim()
-    .toLowerCase();
-  const pid = String(item.packageId || item.wingetId || '')
-    .trim()
-    .toLowerCase();
-  return pm && pid ? `${pm}:${pid}` : '';
+function getArchivePackageKeys(item: CatalogItemInput, rejectedBindings: readonly RejectedBinding[]): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  const addKey = (rawPm: unknown, rawPid: unknown): void => {
+    const pm = normalizeProviderId(rawPm);
+    const pid = String(rawPid || '')
+      .trim()
+      .toLowerCase();
+    if (!pm || pm === 'archive' || !pid) return;
+    const key = `${pm}:${pid}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    keys.push(key);
+  };
+
+  const legacyPm = normalizeProviderId(item.packageManager || (item.wingetId ? 'winget' : ''));
+  const legacyPid = String(item.packageId || item.wingetId || '').trim();
+  if (legacyPm && legacyPid) {
+    addKey(legacyPm, legacyPid);
+  }
+  if (item.wingetId) {
+    addKey('winget', item.wingetId);
+  }
+  if (Array.isArray(item.providerBindings)) {
+    for (const b of item.providerBindings) {
+      if (!b || typeof b !== 'object') continue;
+      const originVal = String(b.origin || '')
+        .trim()
+        .toLowerCase();
+      if (originVal === 'suggested') continue;
+      const bPm = normalizeProviderId(b.provider || b.packageManager);
+      const bPid = String(b.packageId || '').trim();
+      if (!bPm || !bPid) continue;
+      if (originVal !== 'manual' && isBindingRejected(bPm, bPid, rejectedBindings)) continue;
+      addKey(bPm, bPid);
+    }
+  }
+  return keys;
 }
 
 function getPcPackageKey(pcApp: InstalledPcAppInput): string {
-  const pm = String(pcApp.packageManager || '')
-    .trim()
-    .toLowerCase();
+  const pm = normalizeProviderId(pcApp.packageManager);
   const pid = String(pcApp.packageId || '')
     .trim()
     .toLowerCase();
   return pm && pid ? `${pm}:${pid}` : '';
 }
 
-function getArchiveNameSet(item: CatalogItemInput): Set<string> {
-  const names = new Set<string>();
-  for (const candidate of [item.name, ...(item.searchNames || [])]) {
+function getPcPackageKeys(pcApp: InstalledPcAppInput): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  const primary = getPcPackageKey(pcApp);
+  if (primary) {
+    seen.add(primary);
+    keys.push(primary);
+  }
+  if (Array.isArray(pcApp.providerBindings)) {
+    for (const b of pcApp.providerBindings) {
+      if (!b || b.origin === 'suggested') continue;
+      const pm = normalizeProviderId(b.provider);
+      const pid = String(b.packageId || '')
+        .trim()
+        .toLowerCase();
+      if (!pm || !pid) continue;
+      const key = `${pm}:${pid}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        keys.push(key);
+      }
+    }
+  }
+  return keys;
+}
+
+function hasConflictingProviderKey(
+  archiveKeys: readonly string[],
+  pcApp: InstalledPcAppInput | null | undefined
+): boolean {
+  if (!pcApp || archiveKeys.length === 0) return false;
+  const pcPm = normalizeProviderId(pcApp.packageManager);
+  const pcPid = String(pcApp.packageId || '')
+    .trim()
+    .toLowerCase();
+  if (!pcPm || !pcPid) return false;
+  const pcKey = `${pcPm}:${pcPid}`;
+  if (archiveKeys.includes(pcKey)) return false;
+  const prefix = `${pcPm}:`;
+  return archiveKeys.some((k) => k.startsWith(prefix));
+}
+
+function getArchiveNameSets(item: CatalogItemInput): { fullNames: Set<string>; baseNames: Set<string> } {
+  const fullNames = new Set<string>();
+  const baseNames = new Set<string>();
+  const rawCandidates = [item.name, item.detectedName, ...(item.matchAliases || []), ...(item.searchNames || [])];
+  for (const candidate of rawCandidates) {
+    if (!candidate) continue;
     const full = normalizeText(candidate);
     const base = normalizeText(stripVersionSuffix(candidate));
-    if (full) names.add(full);
-    if (base) names.add(base);
+    if (full) fullNames.add(full);
+    if (base && base !== full) baseNames.add(base);
   }
-  return names;
+  return { fullNames, baseNames };
 }
 
 function pickHigherWebVersion(archiveWebVer: unknown, pcAvailableVer: unknown): string | null {
@@ -701,10 +780,11 @@ function pickHigherWebVersion(archiveWebVer: unknown, pcAvailableVer: unknown): 
 
 function buildPcAppIndex(installedApps: readonly InstalledPcAppInput[]): PcAppIndex {
   const byArchiveId = new Map<string, number[]>();
-  const byKey = new Map<string, number>();
+  const byKey = new Map<string, number[]>();
   const byFile = new Map<string, number[]>();
   const byName = new Map<string, number[]>();
   const pathsByIdx: NormalizedPathSet[] = new Array(installedApps.length);
+  const archByIdx: (PackageArchitecture | null)[] = new Array(installedApps.length);
   const indicesWithDirs: number[] = [];
 
   const pushIdx = (map: Map<string, number[]>, key: string, idx: number): void => {
@@ -714,32 +794,27 @@ function buildPcAppIndex(installedApps: readonly InstalledPcAppInput[]): PcAppIn
       arr = [];
       map.set(key, arr);
     }
-    arr.push(idx);
+    if (!arr.includes(idx)) {
+      arr.push(idx);
+    }
   };
 
   for (let i = 0; i < installedApps.length; i++) {
     const pcApp = installedApps[i];
     if (!pcApp || typeof pcApp !== 'object') {
       pathsByIdx[i] = { files: new Set(), dirs: new Set() };
+      archByIdx[i] = null;
       continue;
     }
+
+    archByIdx[i] = extractPackageArchitecture(pcApp.packageId, pcApp.name, pcApp.arch);
 
     if (pcApp.archiveItemId) {
       pushIdx(byArchiveId, pcApp.archiveItemId, i);
     }
 
-    const key = getPcPackageKey(pcApp);
-    if (key && !byKey.has(key)) {
-      byKey.set(key, i);
-    }
-    if (Array.isArray(pcApp.providerBindings)) {
-      for (const b of pcApp.providerBindings) {
-        const bKey =
-          b?.provider && b?.packageId ? `${normalizeProviderId(b.provider)}:${String(b.packageId).toLowerCase()}` : '';
-        if (bKey && !byKey.has(bKey)) {
-          byKey.set(bKey, i);
-        }
-      }
+    for (const key of getPcPackageKeys(pcApp)) {
+      pushIdx(byKey, key, i);
     }
 
     const pcPaths = collectPcAppPaths(pcApp);
@@ -757,7 +832,7 @@ function buildPcAppIndex(installedApps: readonly InstalledPcAppInput[]): PcAppIn
     if (pcFull && pcFull !== pcBase) pushIdx(byName, pcFull, i);
   }
 
-  return { byArchiveId, byKey, byFile, byName, pathsByIdx, indicesWithDirs };
+  return { byArchiveId, byKey, byFile, byName, pathsByIdx, archByIdx, indicesWithDirs };
 }
 
 function isPcAppRejectedByArchive(
@@ -783,67 +858,126 @@ function isPcAppRejectedByArchive(
   return false;
 }
 
-function findMatchingPcApp(
-  item: CatalogItemInput,
-  itemPaths: NormalizedPathSet,
+interface PreparedArchiveMatchMeta {
+  item: CatalogItemInput;
+  rejectedBindings: RejectedBinding[];
+  itemPaths: NormalizedPathSet;
+  itemKeys: string[];
+  itemArch: PackageArchitecture | null;
+}
+
+function pickCompatiblePcIndex(
+  candidates: readonly number[] | undefined,
+  meta: PreparedArchiveMatchMeta,
   installedApps: readonly InstalledPcAppInput[],
   usedIndices: ReadonlySet<number>,
   pcIndex: PcAppIndex,
-  rejectedBindings: readonly RejectedBinding[] = []
+  { checkProviderKeyConflict = false, checkEditionConflict = false } = {}
 ): number {
-  const isAllowed = (idx: number): boolean =>
-    !usedIndices.has(idx) && !isPcAppRejectedByArchive(installedApps[idx], rejectedBindings);
+  if (!candidates || candidates.length === 0) return -1;
+  let fallbackIdx = -1;
+  for (const idx of candidates) {
+    if (usedIndices.has(idx)) continue;
+    const pcApp = installedApps[idx];
+    if (!pcApp || isPcAppRejectedByArchive(pcApp, meta.rejectedBindings)) continue;
+    const pcArch = pcIndex.archByIdx[idx];
+    if (hasPackageArchitectureConflict(meta.itemArch, pcArch)) continue;
+    if (checkProviderKeyConflict && hasConflictingProviderKey(meta.itemKeys, pcApp)) continue;
+    if (checkEditionConflict && hasProductEditionOrTrackConflict(meta.item.name, pcApp.name)) continue;
+    if (meta.itemArch && pcArch === meta.itemArch) return idx;
+    if (fallbackIdx === -1) fallbackIdx = idx;
+  }
+  return fallbackIdx;
+}
 
-  // 1. Explizite archiveItemId (O(1))
-  const byArch = item.id ? pcIndex.byArchiveId.get(item.id) : null;
-  if (byArch) {
-    for (const idx of byArch) {
-      if (isAllowed(idx)) return idx;
+function matchPcAppPass1ByPackageKey(
+  meta: PreparedArchiveMatchMeta,
+  installedApps: readonly InstalledPcAppInput[],
+  usedIndices: ReadonlySet<number>,
+  pcIndex: PcAppIndex
+): number {
+  for (const key of meta.itemKeys) {
+    const idx = pickCompatiblePcIndex(pcIndex.byKey.get(key), meta, installedApps, usedIndices, pcIndex);
+    if (idx !== -1) return idx;
+  }
+  return -1;
+}
+
+function matchPcAppPass2ByArchiveId(
+  meta: PreparedArchiveMatchMeta,
+  installedApps: readonly InstalledPcAppInput[],
+  usedIndices: ReadonlySet<number>,
+  pcIndex: PcAppIndex
+): number {
+  if (!meta.item.id) return -1;
+  return pickCompatiblePcIndex(pcIndex.byArchiveId.get(meta.item.id), meta, installedApps, usedIndices, pcIndex, {
+    checkProviderKeyConflict: true,
+  });
+}
+
+function matchPcAppPass3ByPath(
+  meta: PreparedArchiveMatchMeta,
+  installedApps: readonly InstalledPcAppInput[],
+  usedIndices: ReadonlySet<number>,
+  pcIndex: PcAppIndex
+): number {
+  if (meta.itemPaths.files.size > 0) {
+    for (const file of meta.itemPaths.files) {
+      const idx = pickCompatiblePcIndex(pcIndex.byFile.get(file), meta, installedApps, usedIndices, pcIndex, {
+        checkProviderKeyConflict: true,
+      });
+      if (idx !== -1) return idx;
     }
   }
-
-  // 2. packageId / wingetId (O(1))
-  const itemKey = getArchivePackageKey(item);
-  if (itemKey) {
-    const idx = pcIndex.byKey.get(itemKey);
-    if (idx !== undefined && isAllowed(idx)) return idx;
-  }
-
-  // 3. Installationspfad (exakte Datei O(1), Verzeichnis-Praefix nur ueber vor-normalisierte dirs)
-  if (itemPaths.files.size > 0) {
-    for (const file of itemPaths.files) {
-      const candidates = pcIndex.byFile.get(file);
-      if (!candidates) continue;
-      for (const idx of candidates) {
-        if (isAllowed(idx)) return idx;
-      }
-    }
-  }
-  if (itemPaths.dirs.size > 0) {
+  if (meta.itemPaths.dirs.size > 0) {
+    let fallbackIdx = -1;
     for (const idx of pcIndex.indicesWithDirs) {
-      if (!isAllowed(idx)) continue;
-      if (pathsMatch(itemPaths, pcIndex.pathsByIdx[idx])) return idx;
+      if (usedIndices.has(idx)) continue;
+      const pcApp = installedApps[idx];
+      if (!pcApp || isPcAppRejectedByArchive(pcApp, meta.rejectedBindings)) continue;
+      const pcArch = pcIndex.archByIdx[idx];
+      if (hasPackageArchitectureConflict(meta.itemArch, pcArch)) continue;
+      if (hasConflictingProviderKey(meta.itemKeys, pcApp)) continue;
+      if (!pathsMatch(meta.itemPaths, pcIndex.pathsByIdx[idx])) continue;
+      if (meta.itemArch && pcArch === meta.itemArch) return idx;
+      if (fallbackIdx === -1) fallbackIdx = idx;
     }
+    if (fallbackIdx !== -1) return fallbackIdx;
   }
+  return -1;
+}
 
-  // 4. Normalisierter Name / searchNames (O(1) Lookup + Schutz vor Editions-/Major-Track-Konflikten)
-  const archiveNames = getArchiveNameSet(item);
-  if (archiveNames.size > 0) {
+function matchPcAppPass4ByName(
+  meta: PreparedArchiveMatchMeta,
+  installedApps: readonly InstalledPcAppInput[],
+  usedIndices: ReadonlySet<number>,
+  pcIndex: PcAppIndex
+): number {
+  const { fullNames, baseNames } = getArchiveNameSets(meta.item);
+  for (const nameSet of [fullNames, baseNames]) {
+    if (nameSet.size === 0) continue;
     let bestIdx = -1;
-    for (const nameKey of archiveNames) {
+    let bestArchMatch = false;
+    for (const nameKey of nameSet) {
       const candidates = pcIndex.byName.get(nameKey);
       if (!candidates) continue;
       for (const idx of candidates) {
-        if (!isAllowed(idx)) continue;
-        if (bestIdx !== -1 && idx >= bestIdx) continue;
+        if (usedIndices.has(idx)) continue;
         const pcApp = installedApps[idx];
-        if (hasProductEditionOrTrackConflict(item.name, pcApp?.name)) continue;
-        bestIdx = idx;
+        if (!pcApp || isPcAppRejectedByArchive(pcApp, meta.rejectedBindings)) continue;
+        const pcArch = pcIndex.archByIdx[idx];
+        if (hasPackageArchitectureConflict(meta.itemArch, pcArch)) continue;
+        if (hasConflictingProviderKey(meta.itemKeys, pcApp)) continue;
+        if (hasProductEditionOrTrackConflict(meta.item.name, pcApp.name)) continue;
+        const exactArch = Boolean(meta.itemArch && pcArch === meta.itemArch);
+        if (bestIdx === -1 || (exactArch && !bestArchMatch) || (exactArch === bestArchMatch && idx < bestIdx)) {
+          bestIdx = idx;
+          bestArchMatch = exactArch;
+        }
       }
     }
     if (bestIdx !== -1) return bestIdx;
   }
-
   return -1;
 }
 
@@ -882,24 +1016,78 @@ export function buildUnifiedPackages({
   enabledProviders = null,
   versionCompareDepth = 3,
 }: BuildUnifiedPackagesOptions = {}): UnifiedPackage[] {
+  const safeCatalogItems = catalogItems || [];
   const safeInstalledApps = installedApps || [];
   const usedPcIndices = new Set<number>();
   const pcIndex = buildPcAppIndex(safeInstalledApps);
 
-  const unified: UnifiedPackage[] = [];
-
-  for (const item of catalogItems || []) {
+  // 4-stufiges Prioritaets-Matching (exakte Paket-ID vor archiveItemId vor Pfad vor Name),
+  // damit kein generischer/architekturloser Eintrag eine explizite Paket-ID-Zuordnung wegschnappen kann.
+  const preparedArchive: PreparedArchiveMatchMeta[] = safeCatalogItems.map((item) => {
     const rejectedBindings = normalizeRejectedBindings(item.rejectedBindings);
-    const itemPaths = collectArchivePaths(item);
-    const matchIdx = findMatchingPcApp(item, itemPaths, safeInstalledApps, usedPcIndices, pcIndex, rejectedBindings);
-    const matchedPc = matchIdx !== -1 ? safeInstalledApps[matchIdx] : null;
-    if (matchIdx !== -1) usedPcIndices.add(matchIdx);
+    return {
+      item,
+      rejectedBindings,
+      itemPaths: collectArchivePaths(item),
+      itemKeys: getArchivePackageKeys(item, rejectedBindings),
+      itemArch: extractPackageArchitecture(item.packageId || item.wingetId, item.name, item.detectedName),
+    };
+  });
 
-    const isInstalled = Boolean(matchedPc || item.isInstalled);
+  const matchedPcIdxByArchivePos = new Array<number>(preparedArchive.length).fill(-1);
+  const runPass = (
+    matcher: (
+      meta: PreparedArchiveMatchMeta,
+      apps: readonly InstalledPcAppInput[],
+      used: ReadonlySet<number>,
+      index: PcAppIndex
+    ) => number
+  ): void => {
+    for (let pos = 0; pos < preparedArchive.length; pos++) {
+      if (matchedPcIdxByArchivePos[pos] !== -1) continue;
+      const idx = matcher(preparedArchive[pos], safeInstalledApps, usedPcIndices, pcIndex);
+      if (idx !== -1) {
+        matchedPcIdxByArchivePos[pos] = idx;
+        usedPcIndices.add(idx);
+      }
+    }
+  };
+
+  runPass(matchPcAppPass1ByPackageKey);
+  runPass(matchPcAppPass2ByArchiveId);
+  runPass(matchPcAppPass3ByPath);
+  runPass(matchPcAppPass4ByName);
+
+  const unified: UnifiedPackage[] = [];
+  const claimedArchivePackageKeys = new Set<string>();
+
+  for (let pos = 0; pos < preparedArchive.length; pos++) {
+    const { item, rejectedBindings, itemKeys } = preparedArchive[pos];
+    const matchIdx = matchedPcIdxByArchivePos[pos];
+    const matchedPc = matchIdx !== -1 ? safeInstalledApps[matchIdx] : null;
+
+    // Eventuelle doppelte PC-Eintraege mit exakt derselben (provider, packageId) wie dieser Archiv-Eintrag
+    // ebenfalls als abgedeckt markieren und ggf. deren Update-Version mit einbeziehen.
+    const extraMatchedPcApps: InstalledPcAppInput[] = [];
+    for (const key of itemKeys) {
+      const sameKeyIndices = pcIndex.byKey.get(key);
+      if (!sameKeyIndices) continue;
+      for (const extraIdx of sameKeyIndices) {
+        if (usedPcIndices.has(extraIdx)) continue;
+        const extraPc = safeInstalledApps[extraIdx];
+        if (!extraPc || isPcAppRejectedByArchive(extraPc, rejectedBindings)) continue;
+        if (hasPackageArchitectureConflict(preparedArchive[pos].itemArch, pcIndex.archByIdx[extraIdx])) continue;
+        usedPcIndices.add(extraIdx);
+        extraMatchedPcApps.push(extraPc);
+      }
+    }
+
+    const effectivePc = matchedPc || extraMatchedPcApps[0] || null;
+    const isInstalled = Boolean(effectivePc || item.isInstalled);
     const origin: LocalPackageOrigin = isInstalled ? 'both' : 'archive';
 
-    const pcVer = matchedPc?.installedVersion
-      ? extractVersion(matchedPc.installedVersion) || matchedPc.installedVersion
+    const pcVer = effectivePc?.installedVersion
+      ? extractVersion(effectivePc.installedVersion) || effectivePc.installedVersion
       : null;
     const itemVer = item.installedVersion ? extractVersion(item.installedVersion) || item.installedVersion : null;
     const installedVersion = pickMorePreciseInstalledVersion(pcVer, itemVer);
@@ -913,21 +1101,30 @@ export function buildUnifiedPackages({
       if (originVal === 'manual') return true;
       return !isBindingRejected(b.provider || b.packageManager, b.packageId, rejectedBindings);
     });
-    const pcBindings: readonly (ProviderBindingLike | null | undefined)[] = Array.isArray(matchedPc?.providerBindings)
-      ? matchedPc.providerBindings
-      : matchedPc?.packageManager && matchedPc?.packageId
-        ? [
-            {
-              provider: matchedPc.packageManager,
-              packageId: matchedPc.packageId,
-              latestVersion: matchedPc.availableVersion || null,
-              installedViaThisProvider: true,
-              confidence: 1,
-              origin: 'installed',
-              checkedAt: 0,
-            },
-          ]
-        : [];
+    const collectPcBindings = (pc: InstalledPcAppInput | null): (ProviderBindingLike | null | undefined)[] => {
+      if (!pc) return [];
+      if (Array.isArray(pc.providerBindings) && pc.providerBindings.length > 0) {
+        return [...pc.providerBindings];
+      }
+      if (pc.packageManager && pc.packageId) {
+        return [
+          {
+            provider: pc.packageManager,
+            packageId: pc.packageId,
+            latestVersion: pc.availableVersion || null,
+            installedViaThisProvider: true,
+            confidence: 1,
+            origin: 'installed',
+            checkedAt: 0,
+          },
+        ];
+      }
+      return [];
+    };
+    const pcBindings: (ProviderBindingLike | null | undefined)[] = [
+      ...collectPcBindings(effectivePc),
+      ...extraMatchedPcApps.flatMap((extra) => (extra === effectivePc ? [] : collectPcBindings(extra))),
+    ];
     const providerBindings = mergeProviderBindings(
       mergeProviderBindings(manualBindings, filteredItemBindings, { rejectedBindings }),
       pcBindings,
@@ -942,7 +1139,7 @@ export function buildUnifiedPackages({
     const resolution = resolveActiveUpdateProvider({
       bindings: providerBindings,
       installedVersion,
-      pinnedProvider: item.pinnedProvider || matchedPc?.pinnedProvider || null,
+      pinnedProvider: item.pinnedProvider || effectivePc?.pinnedProvider || null,
       customWebSource,
       providerPriority,
       multiProviderStrategy,
@@ -953,33 +1150,52 @@ export function buildUnifiedPackages({
     });
 
     const resolvedBinding = resolution.activeBinding;
-    const resolvedWebVersion =
-      resolution.availableVersion || pickHigherWebVersion(item.webVersion, matchedPc?.availableVersion);
+    const bestPcAvailableVer = [effectivePc?.availableVersion, ...extraMatchedPcApps.map((e) => e.availableVersion)]
+      .filter(Boolean)
+      .reduce<string | null>((acc, cur) => pickHigherWebVersion(acc, cur), null);
+    const resolvedWebVersion = resolution.availableVersion || pickHigherWebVersion(item.webVersion, bestPcAvailableVer);
     const webVersion =
       multiProviderStrategy === 'newest-version'
-        ? pickHigherWebVersion(resolvedWebVersion, pickHigherWebVersion(item.webVersion, matchedPc?.availableVersion))
-        : resolution.availableVersion || pickHigherWebVersion(item.webVersion, matchedPc?.availableVersion);
+        ? pickHigherWebVersion(resolvedWebVersion, pickHigherWebVersion(item.webVersion, bestPcAvailableVer))
+        : resolution.availableVersion || pickHigherWebVersion(item.webVersion, bestPcAvailableVer);
 
     const pcFallbackAllowed = Boolean(
-      matchedPc?.packageManager &&
-        matchedPc?.packageId &&
-        !isBindingRejected(matchedPc.packageManager, matchedPc.packageId, rejectedBindings)
+      effectivePc?.packageManager &&
+        effectivePc?.packageId &&
+        !isBindingRejected(effectivePc.packageManager, effectivePc.packageId, rejectedBindings)
     );
     const packageManager =
       resolvedBinding?.provider ||
       item.packageManager ||
-      (pcFallbackAllowed ? matchedPc?.packageManager : null) ||
+      (pcFallbackAllowed ? effectivePc?.packageManager : null) ||
       (item.wingetId ? 'winget' : null);
     const packageId =
       resolvedBinding?.packageId ||
       item.packageId ||
       item.wingetId ||
-      (pcFallbackAllowed ? matchedPc?.packageId : null) ||
+      (pcFallbackAllowed ? effectivePc?.packageId : null) ||
       null;
     const wingetId = item.wingetId || (packageManager === 'winget' ? packageId : '') || '';
 
+    // Alle aktiven (provider, packageId)-Schluessel dieses Archiv-Eintrags als beansprucht vermerken
+    for (const k of itemKeys) claimedArchivePackageKeys.add(k);
+    if (packageManager && packageId) {
+      const activeKey = `${normalizeProviderId(packageManager)}:${String(packageId).trim().toLowerCase()}`;
+      if (activeKey && !isBindingRejected(packageManager, packageId, rejectedBindings)) {
+        claimedArchivePackageKeys.add(activeKey);
+      }
+    }
+    for (const b of providerBindings) {
+      if (
+        b.origin !== 'suggested' &&
+        (b.origin === 'manual' || !isBindingRejected(b.provider, b.packageId, rejectedBindings))
+      ) {
+        claimedArchivePackageKeys.add(`${b.provider}:${b.packageId.toLowerCase()}`);
+      }
+    }
+
     const archiveIcon = item.icon || null;
-    const matchedPcIcon = matchedPc ? resolvePcIcon(matchedPc, pcIconCache) : null;
+    const matchedPcIcon = effectivePc ? resolvePcIcon(effectivePc, pcIconCache) : null;
     const directCachedIcon = lookupIconInCache(item.id, pcIconCache) || item.cachedIconPath || null;
     const resolvedIcon = resolvePackageIcon({
       archiveIcon,
@@ -989,9 +1205,12 @@ export function buildUnifiedPackages({
     });
 
     const preferredArchiveName =
-      isIdLikeDisplayName(item.name, packageId) && matchedPc?.name && !isIdLikeDisplayName(matchedPc.name, packageId)
-        ? matchedPc.name
+      isIdLikeDisplayName(item.name, packageId) &&
+      effectivePc?.name &&
+      !isIdLikeDisplayName(effectivePc.name, packageId)
+        ? effectivePc.name
         : item.name;
+    const hasExtraPcUpdate = extraMatchedPcApps.some((e) => Boolean(e.hasUpdate));
 
     unified.push({
       ...item,
@@ -1004,27 +1223,27 @@ export function buildUnifiedPackages({
       iconSource: resolvedIcon.source,
       isInstalled,
       installedVersion,
-      installedVersionIsLowerBound: Boolean(matchedPc?.installedVersionIsLowerBound),
+      installedVersionIsLowerBound: Boolean(effectivePc?.installedVersionIsLowerBound),
       webVersion,
       packageManager,
       packageId,
       wingetId,
       providerName: getProviderBadgeInfo(packageManager)?.label || '',
-      bucket: matchedPc?.bucket || item.bucket || '',
-      isActive: Boolean(matchedPc?.isActive),
-      publisher: matchedPc?.publisher || item.publisher || '',
-      homepage: matchedPc?.homepage || item.homepage || '',
-      appxPackageFamilyName: matchedPc?.appxPackageFamilyName || '',
-      pcApp: matchedPc || null,
-      canUninstall: Boolean(matchedPc?.canUninstall),
-      uninstallString: matchedPc?.uninstallString || '',
-      quietUninstallString: matchedPc?.quietUninstallString || '',
-      installLocation: matchedPc?.installLocation || '',
-      displayIcon: matchedPc?.displayIcon || '',
-      pcSource: matchedPc?.source || null,
-      hasWingetUpgrade: Boolean(matchedPc?.hasUpdate || resolution.hasUpdate),
-      hasProviderUpgrade: Boolean(matchedPc?.hasUpdate || resolution.hasUpdate),
-      pinnedProvider: item.pinnedProvider || matchedPc?.pinnedProvider || null,
+      bucket: effectivePc?.bucket || item.bucket || '',
+      isActive: Boolean(effectivePc?.isActive),
+      publisher: effectivePc?.publisher || item.publisher || '',
+      homepage: effectivePc?.homepage || item.homepage || '',
+      appxPackageFamilyName: effectivePc?.appxPackageFamilyName || '',
+      pcApp: effectivePc || null,
+      canUninstall: Boolean(effectivePc?.canUninstall),
+      uninstallString: effectivePc?.uninstallString || '',
+      quietUninstallString: effectivePc?.quietUninstallString || '',
+      installLocation: effectivePc?.installLocation || '',
+      displayIcon: effectivePc?.displayIcon || '',
+      pcSource: effectivePc?.source || null,
+      hasWingetUpgrade: Boolean(effectivePc?.hasUpdate || hasExtraPcUpdate || resolution.hasUpdate),
+      hasProviderUpgrade: Boolean(effectivePc?.hasUpdate || hasExtraPcUpdate || resolution.hasUpdate),
+      pinnedProvider: item.pinnedProvider || effectivePc?.pinnedProvider || null,
       providerBindings,
       rejectedBindings,
       binaryFingerprint: item.binaryFingerprint || null,
@@ -1040,9 +1259,17 @@ export function buildUnifiedPackages({
     });
   }
 
+  const emittedUnlinkedPcKeys = new Set<string>();
   for (let i = 0; i < safeInstalledApps.length; i++) {
     if (usedPcIndices.has(i)) continue;
     const pcApp = safeInstalledApps[i];
+    const pcPrimaryKey = getPcPackageKey(pcApp);
+    if (pcPrimaryKey && (claimedArchivePackageKeys.has(pcPrimaryKey) || emittedUnlinkedPcKeys.has(pcPrimaryKey))) {
+      continue;
+    }
+    if (pcPrimaryKey) {
+      emittedUnlinkedPcKeys.add(pcPrimaryKey);
+    }
     const pkgManager = pcApp.packageManager || null;
     const pkgId = pcApp.packageId || null;
     const installedVersion = pcApp.installedVersion

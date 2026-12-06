@@ -101,6 +101,8 @@ export interface ActiveUpdateProviderResolution {
   candidates: ProviderBinding[];
 }
 
+export type PackageArchitecture = 'x64' | 'x86' | 'arm64';
+
 export interface InstalledProgramInput {
   name?: string | null;
   publisher?: string | null;
@@ -109,6 +111,7 @@ export interface InstalledProgramInput {
   hasUpdate?: boolean;
   packageManager?: string | null;
   packageId?: string | null;
+  arch?: string | null;
   pinnedProvider?: string | null;
   homepage?: string | null;
   cachedIconPath?: string | null;
@@ -274,6 +277,7 @@ interface AnnotatedCandidate {
 }
 
 interface ProgramHardSignals {
+  packageKeys: Set<string>;
   productCodes: Set<string>;
   upgradeCodes: Set<string>;
   appxFamilies: Set<string>;
@@ -284,6 +288,8 @@ interface ProgramHardSignals {
 interface PreparedProgram<T extends InstalledProgramInput> {
   raw: T;
   pm: string;
+  pkgIdLower: string;
+  arch: PackageArchitecture | null;
   isIsolated: boolean;
   signals: ProgramHardSignals;
   normName: string;
@@ -294,9 +300,11 @@ interface PackageCluster<T extends InstalledProgramInput> {
   order: number;
   primaryName: string;
   normName: string;
+  arch: PackageArchitecture | null;
   publisher: string;
   normPublisher: string;
   providers: Set<string>;
+  providerPackageIds: Map<string, Set<string>>;
   hasIsolatedProvider: boolean;
   signals: ProgramHardSignals;
   members: T[];
@@ -592,11 +600,57 @@ export function normalizePublisherForMatch(rawPublisher: unknown): string {
   return tokens.join(' ');
 }
 
+const ARCH_ARM64_RE = /(?:^|[\s._(/\\-])(?:arm64|aarch64)(?:$|[\s._)/\\-])/i;
+const ARCH_X64_RE = /(?:^|[\s._(/\\-])(?:x64|amd64|x86[_-]64|win64|64-?bit)(?:$|[\s._)/\\-])/i;
+const ARCH_X86_RE = /(?:^|[\s._(/\\-])(?:x86|ia32|i386|i686|win32|32-?bit)(?:$|[\s._)/\\-])/i;
+
+function extractSingleValueArchitecture(raw: unknown): PackageArchitecture | null {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  const hasArm64 = ARCH_ARM64_RE.test(text);
+  const hasX64 = ARCH_X64_RE.test(text);
+  // `x86_64` / `x86-64` enthaelt "x86" nur als Teilstring -> fuer x86-Pruefung entfernen
+  const withoutX8664 = text.replace(/x86[_-]64/gi, ' ');
+  const hasX86 = ARCH_X86_RE.test(withoutX8664);
+
+  const count = Number(hasArm64) + Number(hasX64) + Number(hasX86);
+  if (count !== 1) return null;
+  if (hasArm64) return 'arm64';
+  if (hasX64) return 'x64';
+  return 'x86';
+}
+
 /**
- * Prueft, ob zwei Produktnamen einen harten Editions- oder Versions-Spur-Konflikt aufweisen
- * (z. B. Python 3.11 vs. Python 3.12 oder VS Code vs. VS Code Insiders).
+ * Extrahiert eine explizite Paket-Architektur ('x64' | 'x86' | 'arm64') aus Paket-ID, Name oder Arch-Feld.
+ * Gibt `null` zurueck, wenn keine eindeutige Architektur erkennbar ist (oder mehrere Architekturen genannt werden).
+ */
+export function extractPackageArchitecture(...values: unknown[]): PackageArchitecture | null {
+  for (const val of values) {
+    const arch = extractSingleValueArchitecture(val);
+    if (arch) return arch;
+  }
+  return null;
+}
+
+/**
+ * Prueft, ob zwei explizite Architekturen im harten Konflikt stehen (z. B. x64 vs. x86).
+ * Wenn mindestens eine Seite keine explizite Architektur traegt (`null`), liegt kein Konflikt vor.
+ */
+export function hasPackageArchitectureConflict(
+  archA: PackageArchitecture | null | undefined,
+  archB: PackageArchitecture | null | undefined
+): boolean {
+  return Boolean(archA && archB && archA !== archB);
+}
+
+/**
+ * Prueft, ob zwei Produktnamen einen harten Editions-, Architektur- oder Versions-Spur-Konflikt aufweisen
+ * (z. B. Python 3.11 vs. Python 3.12, VS Code vs. VS Code Insiders, VC++ Redist x64 vs. x86).
  */
 export function hasProductEditionOrTrackConflict(nameA: unknown, nameB: unknown): boolean {
+  if (hasPackageArchitectureConflict(extractPackageArchitecture(nameA), extractPackageArchitecture(nameB))) {
+    return true;
+  }
   const trackA = extractMajorVersionTrack(nameA);
   const trackB = extractMajorVersionTrack(nameB);
   if (trackA && trackB && trackA !== trackB) return true;
@@ -991,12 +1045,28 @@ export function resolveActiveUpdateProvider({
 
 function getProgramHardSignals(prog: InstalledProgramInput | null | undefined): ProgramHardSignals {
   const signals: ProgramHardSignals = {
+    packageKeys: new Set<string>(),
     productCodes: new Set<string>(),
     upgradeCodes: new Set<string>(),
     appxFamilies: new Set<string>(),
     installDirs: new Set<string>(),
     archiveItemId: prog?.archiveItemId ? String(prog.archiveItemId).trim() : '',
   };
+
+  const pm = normalizeProviderId(prog?.packageManager);
+  const pid = String(prog?.packageId || '')
+    .trim()
+    .toLowerCase();
+  if (pm && pid) {
+    signals.packageKeys.add(`${pm}:${pid}`);
+  }
+  if (Array.isArray(prog?.providerBindings)) {
+    for (const rawBinding of prog.providerBindings) {
+      const b = normalizeProviderBinding(rawBinding);
+      if (!b || b.origin === 'suggested') continue;
+      signals.packageKeys.add(`${b.provider}:${b.packageId.toLowerCase()}`);
+    }
+  }
 
   const pc = normalizeMsiProductCode(prog?.productCode || (prog?.packageManager === 'msi' ? prog?.packageId : ''));
   if (pc) signals.productCodes.add(pc);
@@ -1041,6 +1111,8 @@ function canClusterMergePrepared<T extends InstalledProgramInput>(
 ): boolean {
   const {
     pm: candPm,
+    pkgIdLower: candPkgIdLower,
+    arch: candArch,
     isIsolated: candIsIsolated,
     signals: candSignals,
     normName: candNormName,
@@ -1065,9 +1137,27 @@ function canClusterMergePrepared<T extends InstalledProgramInput>(
     }
   }
 
+  // Gegensaetzliche explizite Architekturen (z. B. x64 vs. x86) sind IMMER getrennte Side-by-Side-Pakete
+  if (hasPackageArchitectureConflict(cluster.arch, candArch)) {
+    return false;
+  }
+
   // Editions- oder Versions-Spur-Konflikte verhindern Merging immer
   if (hasProductEditionOrTrackConflict(cluster.primaryName, candidate.name)) {
     return false;
+  }
+
+  // Exakt identisches (provider, packageId) -> immer dasselbe Paket (z. B. winget list + winget upgrade)
+  if (setsIntersect(cluster.signals.packageKeys, candSignals.packageKeys)) {
+    return true;
+  }
+
+  // Derselbe Provider mit zwei unterschiedlichen expliziten Paket-IDs -> niemals zusammenlegen
+  if (candPm && candPkgIdLower) {
+    const existingIdsForPm = cluster.providerPackageIds.get(candPm);
+    if (existingIdsForPm && existingIdsForPm.size > 0 && !existingIdsForPm.has(candPkgIdLower)) {
+      return false;
+    }
   }
 
   // Harte Signale: ProductCode, UpgradeCode, PackageFamilyName, ArchiveItemId, Installationsordner
@@ -1117,6 +1207,7 @@ export function clusterInstalledPackages<T extends InstalledProgramInput = Insta
     pm ? (priorityRankMap.get(pm) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
 
   const clusters: PackageCluster<T>[] = [];
+  const byPackageKey = new Map<string, PackageCluster<T>[]>();
   const byArchiveId = new Map<string, PackageCluster<T>[]>();
   const byProductCode = new Map<string, PackageCluster<T>[]>();
   const byUpgradeCode = new Map<string, PackageCluster<T>[]>();
@@ -1136,7 +1227,18 @@ export function clusterInstalledPackages<T extends InstalledProgramInput = Insta
     }
   };
 
+  const addProviderPackageId = (map: Map<string, Set<string>>, pm: string, pidLower: string): void => {
+    if (!pm || !pidLower) return;
+    let set = map.get(pm);
+    if (!set) {
+      set = new Set<string>();
+      map.set(pm, set);
+    }
+    set.add(pidLower);
+  };
+
   const indexClusterSignals = (cluster: PackageCluster<T>, sig: ProgramHardSignals, normName: string): void => {
+    for (const v of sig.packageKeys) indexPush(byPackageKey, v, cluster);
     if (sig.archiveItemId) indexPush(byArchiveId, sig.archiveItemId, cluster);
     for (const v of sig.productCodes) indexPush(byProductCode, v, cluster);
     for (const v of sig.upgradeCodes) indexPush(byUpgradeCode, v, cluster);
@@ -1148,12 +1250,18 @@ export function clusterInstalledPackages<T extends InstalledProgramInput = Insta
   for (const prog of Array.isArray(programs) ? programs : []) {
     if (!prog || typeof prog !== 'object') continue;
     const normPm = normalizeProviderId(prog.packageManager);
+    const pkgIdLower = String(prog.packageId || '')
+      .trim()
+      .toLowerCase();
+    const progArch = extractPackageArchitecture(prog.packageId, prog.name, prog.arch);
     const sig = getProgramHardSignals(prog);
     const candNormName = normalizeProductNameForMatch(prog.name || '');
     const candNormPub = normalizePublisherForMatch(prog.publisher || '');
     const prepared: PreparedProgram<T> = {
       raw: prog,
       pm: normPm,
+      pkgIdLower,
+      arch: progArch,
       isIsolated: Boolean(normPm && isIsolatedProvider(normPm)),
       signals: sig,
       normName: candNormName,
@@ -1170,6 +1278,7 @@ export function clusterInstalledPackages<T extends InstalledProgramInput = Insta
       }
     };
 
+    for (const v of sig.packageKeys) collectFrom(byPackageKey, v);
     if (sig.archiveItemId) collectFrom(byArchiveId, sig.archiveItemId);
     for (const v of sig.productCodes) collectFrom(byProductCode, v);
     for (const v of sig.upgradeCodes) collectFrom(byUpgradeCode, v);
@@ -1195,9 +1304,18 @@ export function clusterInstalledPackages<T extends InstalledProgramInput = Insta
 
     if (matchedCluster) {
       matchedCluster.members.push(prog);
+      if (!matchedCluster.arch && progArch) {
+        matchedCluster.arch = progArch;
+      }
       if (normPm) {
         matchedCluster.providers.add(normPm);
+        addProviderPackageId(matchedCluster.providerPackageIds, normPm, pkgIdLower);
         if (prepared.isIsolated) matchedCluster.hasIsolatedProvider = true;
+      }
+      for (const v of sig.packageKeys) {
+        matchedCluster.signals.packageKeys.add(v);
+        const sep = v.indexOf(':');
+        if (sep > 0) addProviderPackageId(matchedCluster.providerPackageIds, v.slice(0, sep), v.slice(sep + 1));
       }
       for (const v of sig.productCodes) matchedCluster.signals.productCodes.add(v);
       for (const v of sig.upgradeCodes) matchedCluster.signals.upgradeCodes.add(v);
@@ -1213,14 +1331,24 @@ export function clusterInstalledPackages<T extends InstalledProgramInput = Insta
       indexClusterSignals(matchedCluster, sig, '');
     } else {
       const providers = new Set<string>();
-      if (normPm) providers.add(normPm);
+      const providerPackageIds = new Map<string, Set<string>>();
+      if (normPm) {
+        providers.add(normPm);
+        addProviderPackageId(providerPackageIds, normPm, pkgIdLower);
+      }
+      for (const v of sig.packageKeys) {
+        const sep = v.indexOf(':');
+        if (sep > 0) addProviderPackageId(providerPackageIds, v.slice(0, sep), v.slice(sep + 1));
+      }
       const newCluster: PackageCluster<T> = {
         order: clusters.length,
         primaryName: prog.name || prog.packageId || '',
         normName: candNormName,
+        arch: progArch,
         publisher: prog.publisher || '',
         normPublisher: candNormPub,
         providers,
+        providerPackageIds,
         hasIsolatedProvider: prepared.isIsolated,
         signals: sig,
         members: [prog],

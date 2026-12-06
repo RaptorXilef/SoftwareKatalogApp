@@ -15,6 +15,7 @@ import {
   normalizeProviderBinding,
 } from '../shared/multi-provider-logic.ts';
 import { normalizeProviderId } from '../shared/provider-lifecycle-logic.ts';
+import { reconcileArchiveInstalledVersions } from '../shared/scan-orchestrator-logic.ts';
 import {
   createScanProgressState,
   markScanFinished,
@@ -26,7 +27,6 @@ import { validateRegistryDumpJson } from '../shared/schema-validator.ts';
 import { compareVersions, extractVersion } from '../shared/version.ts';
 import {
   buildVerifiedVersionKeys,
-  isCompatibleReportedVersion,
   isShortRegistryVersion,
   isZeroPaddedPeVersionMatch,
   resolveEffectiveInstalledVersion,
@@ -242,6 +242,7 @@ export async function scanLocalVersions({
     const targetById = new Map(targets.map((t) => [t.id, t]));
     const catalogById = new Map(data.filter((item) => item.id).map((item) => [String(item.id), item]));
     const staleVerifiedKeys = new Set<string>();
+    const foundIds = new Set<string>();
     let updatedCount = 0;
 
     for (const line of stdout.split(/\r?\n/)) {
@@ -298,7 +299,17 @@ export async function scanLocalVersions({
       }
 
       updatedVersions[id] = resolved.version || ver;
+      foundIds.add(id);
       updatedCount++;
+    }
+
+    // Bei gezielter Pruefung (z. B. nach Deinstallation): nicht mehr gefundene Eintraege bereinigen
+    if (Array.isArray(itemIds) && itemIds.length > 0) {
+      for (const target of targets) {
+        if (!foundIds.has(target.id) && !target.path && Object.hasOwn(updatedVersions, target.id)) {
+          delete updatedVersions[target.id];
+        }
+      }
     }
 
     const configPatch: Record<string, unknown> = { installedVersions: updatedVersions };
@@ -572,47 +583,25 @@ export async function readRegistryUninstallEntries(signal: AbortSignal | null = 
   }
 }
 
-async function syncArchiveInstalledVersionsAsync(programs: readonly InstalledApp[]): Promise<void> {
+async function syncArchiveInstalledVersionsAsync(
+  programs: readonly InstalledApp[],
+  catalogItems: readonly CatalogItem[] = [],
+  { pruneUninstalled = false }: { pruneUninstalled?: boolean } = {}
+): Promise<void> {
   const cfg = getConfig();
-  const nextVersions: Record<string, string> = { ...(cfg.installedVersions || {}) };
-  const verifiedMap = cfg.verifiedUpdateVersions || {};
-  let changed = false;
+  const reconciled = reconcileArchiveInstalledVersions({
+    existingVersions: cfg.installedVersions || {},
+    programs,
+    catalogItems,
+    verifiedMap: cfg.verifiedUpdateVersions || {},
+    pruneUninstalled,
+  });
 
-  for (const prog of programs) {
-    if (prog.archiveItemId && prog.installedVersion) {
-      let normalized = extractVersion(prog.installedVersion) || prog.installedVersion;
-      const keys = buildVerifiedVersionKeys({
-        id: prog.id,
-        archiveItemId: prog.archiveItemId,
-        name: prog.name,
-        packageManager: prog.packageManager,
-        packageId: prog.packageId,
-        providerBindings: prog.providerBindings,
-      });
-      const resolved = resolveEffectiveInstalledVersion({
-        reportedVersion: normalized,
-        keys,
-        verifiedMap,
-      });
-      if (resolved.fromVerifiedFallback && resolved.version) {
-        normalized = resolved.version;
-      }
-
-      const prev = nextVersions[prog.archiveItemId];
-      // Verifizierte praezisere Archiv-Version nicht auf gekuerztes Praefix oder 4-Segment-Null-Padding zurueckdruecken
-      if (prev && prev !== normalized && isCompatibleReportedVersion(normalized, prev)) {
-        continue;
-      }
-
-      if (prev !== normalized) {
-        nextVersions[prog.archiveItemId] = normalized;
-        changed = true;
-      }
-    }
+  if (reconciled.changed) {
+    await saveConfigAsync({ installedVersions: reconciled.nextVersions });
   }
-
-  if (changed) {
-    await saveConfigAsync({ installedVersions: nextVersions });
+  if (reconciled.staleVerifiedKeys.length > 0) {
+    await pruneStaleVerifiedUpdateKeysAsync(reconciled.staleVerifiedKeys);
   }
 }
 
@@ -690,6 +679,7 @@ async function pruneStaleVerifiedUpdateKeysAsync(staleKeys: readonly string[]): 
 
 let activeInstalledScanPromise: Promise<InstalledScanResult> | null = null;
 let activeInstalledScanSilent = false;
+let activeInstalledScanOnline = true;
 
 /**
  * Sendet Live-Fortschritt des PC-/Provider-Scans an alle Renderer-Fenster.
@@ -795,13 +785,23 @@ export async function scanInstalledSoftware({
 } = {}): Promise<InstalledScanResult> {
   const checkOnline = online !== false;
   if (activeInstalledScanPromise) {
-    if (!silent && !activeInstalledScanSilent) {
+    if (!silent && !activeInstalledScanSilent && activeInstalledScanOnline === checkOnline) {
       return { success: false, alreadyRunning: true, error: 'Ein PC-Scan läuft bereits.' };
     }
-    return activeInstalledScanPromise;
+    if ((!silent && activeInstalledScanSilent) || activeInstalledScanOnline !== checkOnline) {
+      // Laufenden Hintergrund- oder Modus-fremden Scan abwarten, dann einen frischen Scan starten
+      try {
+        await activeInstalledScanPromise;
+      } catch {
+        // Ignorieren
+      }
+    } else {
+      return activeInstalledScanPromise;
+    }
   }
 
   activeInstalledScanSilent = Boolean(silent);
+  activeInstalledScanOnline = checkOnline;
   let runPromise: Promise<InstalledScanResult> | null = null;
   runPromise = (async (): Promise<InstalledScanResult> => {
     releaseIdleMemoryCaches();
@@ -1168,7 +1168,7 @@ export async function scanInstalledSoftware({
         }
       }
 
-      await syncArchiveInstalledVersionsAsync(programs);
+      await syncArchiveInstalledVersionsAsync(programs, catalogItems, { pruneUninstalled: true });
       await crossLearnArchiveBindingsAsync(programs);
 
       for (const prog of programs) {
@@ -1213,6 +1213,7 @@ export async function scanInstalledSoftware({
       if (activeInstalledScanPromise === runPromise) {
         activeInstalledScanPromise = null;
         activeInstalledScanSilent = false;
+        activeInstalledScanOnline = true;
       }
     }
   })();

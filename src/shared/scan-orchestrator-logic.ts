@@ -8,6 +8,14 @@
  * Keine Node-/Electron-Imports, voll kompatibel mit Renderer und Unit-Tests.
  */
 
+import { extractVersion } from './version.ts';
+import {
+  buildVerifiedVersionKeys,
+  isCompatibleReportedVersion,
+  resolveEffectiveInstalledVersion,
+  type VerifiedUpdateVersionMap,
+} from './version-refinement-logic.ts';
+
 export const SCAN_MODES = Object.freeze({
   ALL: 'all',
   ONLINE_ONLY: 'online-only',
@@ -108,10 +116,8 @@ export async function executeScanMode(mode: ScanMode, deps: ScanModeDependencies
 
   if (mode === SCAN_MODES.PC_ONLY) {
     await ensureProviders();
-    const [pcRes, localRes] = await Promise.all([
-      scanInstalled({ silent: false, online: false }),
-      scanLocalVersions({ silent: true }),
-    ]);
+    const pcRes = await scanInstalled({ silent: false, online: false });
+    const localRes = await scanLocalVersions({ silent: true });
     if (pcRes?.success || localRes?.success) {
       await reloadUI();
     }
@@ -132,16 +138,158 @@ export async function executeScanMode(mode: ScanMode, deps: ScanModeDependencies
 
   if (mode === SCAN_MODES.ALL) {
     await ensureProviders();
-    const pcScanPromise = scanInstalled({ silent: true, online: true });
+    // 1. Zuerst frischer Archiv-Scan, damit der PC-Scan gegen den aktuellen Katalog verknuepft
     const archiveRes = await runArchiveScan(deps.archiveMode || 'smart');
-    const [pcRes, webRes, localRes] = await Promise.all([
-      pcScanPromise,
-      checkWebVersions({ runAutoResolve: true }),
+    // 2. Danach vollstaendiger, frischer PC-Inventar- & Online-Provider-Scan (inkl. Bereinigung deinstallierter Programme)
+    const pcRes = await scanInstalled({ silent: false, online: true });
+    // 3. Lokale .exe-Versionen & Online-Web-Updater/Auto-Resolver auf Basis des frischen Bestands pruefen
+    const [localRes, webRes] = await Promise.all([
       scanLocalVersions({ silent: true }),
+      checkWebVersions({ runAutoResolve: true }),
     ]);
+    // 4. Einmaliges UI-Reload mit aktualisierten Tab-Zaehlern und Tray-Tooltip
     await reloadUI();
     return { mode, archiveRes, pcRes, webRes, localRes };
   }
 
   throw new Error(`Unbekannter Scan-Modus: "${String(mode)}"`);
+}
+
+interface ReconcileArchiveProgramInput {
+  id?: string | null;
+  archiveItemId?: string | null;
+  name?: string | null;
+  installedVersion?: string | null;
+  packageManager?: string | null;
+  packageId?: string | null;
+  providerBindings?: readonly ({ provider?: unknown; packageId?: unknown } | null | undefined)[] | null;
+}
+
+interface ReconcileArchiveCatalogItemInput {
+  id?: string | null;
+  name?: string | null;
+  isInstalled?: boolean | null;
+  packageManager?: string | null;
+  packageId?: string | null;
+  wingetId?: string | null;
+  providerBindings?: readonly ({ provider?: unknown; packageId?: unknown } | null | undefined)[] | null;
+}
+
+export interface ReconcileArchiveInstalledVersionsOptions {
+  existingVersions?: Record<string, string> | null;
+  programs?: readonly ReconcileArchiveProgramInput[] | null;
+  catalogItems?: readonly ReconcileArchiveCatalogItemInput[] | null;
+  verifiedMap?: VerifiedUpdateVersionMap | null;
+  pruneUninstalled?: boolean;
+}
+
+export interface ReconcileArchiveInstalledVersionsResult {
+  nextVersions: Record<string, string>;
+  removedIds: string[];
+  staleVerifiedKeys: string[];
+  changed: boolean;
+}
+
+/**
+ * Gleicht `cfg.installedVersions` mit einem frischen PC-Scan-Ergebnis ab:
+ * - Aktualisiert Versionen aller aktuell gefundenen Archiv-Programme (ohne praezise verifizierte Versionen zu kuerzen).
+ * - Entfernt bei `pruneUninstalled: true` verwaiste Eintraege deinstallierter Programme,
+ *   die weder im frischen PC-Scan noch als vorhandene lokale `.exe` im Katalog existieren.
+ */
+export function reconcileArchiveInstalledVersions({
+  existingVersions = {},
+  programs = [],
+  catalogItems = [],
+  verifiedMap = {},
+  pruneUninstalled = true,
+}: ReconcileArchiveInstalledVersionsOptions = {}): ReconcileArchiveInstalledVersionsResult {
+  const prevMap = existingVersions && typeof existingVersions === 'object' ? existingVersions : {};
+  const nextVersions: Record<string, string> = { ...prevMap };
+  const safeVerified = verifiedMap && typeof verifiedMap === 'object' ? verifiedMap : {};
+  const activePcArchiveIds = new Set<string>();
+  let changed = false;
+
+  for (const prog of Array.isArray(programs) ? programs : []) {
+    const archiveId = prog?.archiveItemId ? String(prog.archiveItemId).trim() : '';
+    if (!archiveId) continue;
+    activePcArchiveIds.add(archiveId);
+
+    const rawVer = String(prog.installedVersion || '').trim();
+    if (!rawVer) continue;
+
+    let normalized = extractVersion(rawVer) || rawVer;
+    const keys = buildVerifiedVersionKeys({
+      id: prog.id,
+      archiveItemId: archiveId,
+      name: prog.name,
+      packageManager: prog.packageManager,
+      packageId: prog.packageId,
+      providerBindings: prog.providerBindings,
+    });
+    const resolved = resolveEffectiveInstalledVersion({
+      reportedVersion: normalized,
+      keys,
+      verifiedMap: safeVerified,
+    });
+    if (resolved.fromVerifiedFallback && resolved.version) {
+      normalized = resolved.version;
+    }
+
+    const prev = nextVersions[archiveId];
+    if (prev && prev !== normalized && isCompatibleReportedVersion(normalized, prev)) {
+      continue;
+    }
+    if (prev !== normalized) {
+      nextVersions[archiveId] = normalized;
+      changed = true;
+    }
+  }
+
+  const removedIds: string[] = [];
+  const staleVerifiedKeySet = new Set<string>();
+
+  if (pruneUninstalled) {
+    const existingOnDiskArchiveIds = new Set<string>();
+    const catalogById = new Map<string, ReconcileArchiveCatalogItemInput>();
+    for (const item of Array.isArray(catalogItems) ? catalogItems : []) {
+      const id = item?.id ? String(item.id).trim() : '';
+      if (!id) continue;
+      catalogById.set(id, item);
+      if (item.isInstalled) {
+        existingOnDiskArchiveIds.add(id);
+      }
+    }
+
+    for (const id of Object.keys(nextVersions)) {
+      if (activePcArchiveIds.has(id) || existingOnDiskArchiveIds.has(id)) {
+        continue;
+      }
+      delete nextVersions[id];
+      removedIds.push(id);
+      changed = true;
+
+      const catItem = catalogById.get(id);
+      const vKeys = buildVerifiedVersionKeys({
+        id,
+        archiveItemId: id,
+        name: catItem?.name,
+        packageManager: catItem?.packageManager,
+        packageId: catItem?.packageId,
+        wingetId: catItem?.wingetId,
+        providerBindings: catItem?.providerBindings,
+      });
+      for (const k of vKeys) {
+        if (Object.hasOwn(safeVerified, k)) {
+          staleVerifiedKeySet.add(k);
+        }
+      }
+    }
+  }
+
+  return {
+    nextVersions,
+    removedIds,
+    staleVerifiedKeys: [...staleVerifiedKeySet],
+    changed,
+  };
 }
