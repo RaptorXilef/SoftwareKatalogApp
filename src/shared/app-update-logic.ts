@@ -1,5 +1,6 @@
 type InstallKind = 'installed' | 'portable-exe' | 'portable-dir';
 export type NormalizedArch = 'x64' | 'ia32' | 'arm64';
+export type AppUpdateHandoverAction = 'open-installer-and-quit' | 'download-and-handover' | 'download-and-reveal';
 type DataDirSource = 'app-folder' | 'program-data' | 'app-data';
 type TranslateFn = (key: string, params?: Record<string, unknown>) => string;
 
@@ -36,11 +37,13 @@ export interface ResolveDataDirResult {
 export interface GitHubReleaseAssetInput {
   name?: string;
   browser_download_url?: string;
+  digest?: string | null;
 }
 
 export interface ValidGitHubReleaseAsset {
   name: string;
   browser_download_url: string;
+  digest?: string | null;
 }
 
 export interface SelectReleaseAssetOptions {
@@ -65,18 +68,63 @@ export interface FormattedInstallModeInfo {
   label: string;
   detail: string;
   shortBadge: string;
+  updateActionHint: string;
   installKind: InstallKind;
   arch: NormalizedArch;
 }
 
-export interface BuildUpdatePowerShellScriptOptions {
+export interface ExtractExpectedSha256Options {
+  assetName?: string | null;
+  assetDigest?: string | null;
+  checksumText?: string | null;
+  checksumFileName?: string | null;
+}
+
+export interface VerifySha256Result {
+  valid: boolean;
+  expected: string | null;
+  actual: string;
+  reason?: 'missing-expected' | 'invalid-format' | 'mismatch';
+}
+
+export interface BuildUpdateDownloadFileNameOptions {
+  installKind: InstallKind;
+  assetName?: string | null;
+  version?: string | null;
+  url?: string | null;
+  currentPortableFileName?: string | null;
+}
+
+export interface ResolveUpdateDownloadDirOptions {
+  installKind: InstallKind;
+  downloadsDir?: string | null;
+  tempDir: string;
+  portableDir?: string | null;
+  isWritableDir?: (dirPath: string) => boolean;
+}
+
+export interface ResolveUpdateDownloadDirResult {
+  dir: string;
+  source: 'portable-dir' | 'downloads' | 'temp';
+}
+
+export interface PlanAppUpdateHandoverOptions {
   installKind: InstallKind;
   isAllUsersInstall?: boolean;
-  tempFilePath: string;
-  execPath: string;
-  portableExecutableFile?: string;
+  filePath: string;
+  appFolder?: string;
+}
+
+export interface AppUpdateHandoverPlan {
+  action: AppUpdateHandoverAction;
+  installKind: InstallKind;
+  isAllUsersInstall: boolean;
+  filePath: string;
   appFolder: string;
-  pid?: number;
+  usesPowerShell: false;
+  shouldLaunchInstaller: boolean;
+  shouldRevealInExplorer: boolean;
+  shouldAutoQuit: boolean;
 }
 
 interface ArchPreferenceOptions {
@@ -88,6 +136,10 @@ const NON_WINDOWS_ASSET_RE = /(?:^|[-_.])(mac|darwin|osx|linux)(?:[-_.]|$)|\.(?:
 const ARCH_X64_RE = /(?:^|[-_.])(x64|amd64|win64)(?:[-_.]|$)/i;
 const ARCH_IA32_RE = /(?:^|[-_.])(ia32|x86|32bit|win32-ia32)(?:[-_.]|$)/i;
 const ARCH_ARM64_RE = /(?:^|[-_.])(arm64|aarch64)(?:[-_.]|$)/i;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const SHA256_DIGEST_RE = /^(?:sha256:)?([0-9a-f]{64})$/i;
+const CHECKSUM_ASSET_RE =
+  /^(?:sha256sums(?:\.txt)?|checksums(?:\.txt)?|latest\.yml)$|\.(?:sha256|sha256sum|sha256\.txt)$/i;
 
 function normalizeWinSlashes(rawPath: unknown): string {
   const trimmed = String(rawPath || '').trim();
@@ -384,6 +436,317 @@ export function selectReleaseAsset<T extends GitHubReleaseAssetInput>(
   };
 }
 
+/**
+ * Waehlt eine Checksummen-Datei (SHA256SUMS.txt, *.sha256, latest.yml) aus Release-Assets aus.
+ */
+export function selectChecksumAsset<T extends GitHubReleaseAssetInput>(
+  assets: ReadonlyArray<T | null | undefined> | null | undefined,
+  targetAssetName?: string | null
+): SelectedReleaseAsset<T & ValidGitHubReleaseAsset> | null {
+  if (!Array.isArray(assets) || assets.length === 0) return null;
+
+  const valid = assets.filter((asset): asset is T & ValidGitHubReleaseAsset => {
+    const name = String(asset?.name || '').trim();
+    const url = String(asset?.browser_download_url || '').trim();
+    return Boolean(name && url && CHECKSUM_ASSET_RE.test(name));
+  });
+  if (valid.length === 0) return null;
+
+  const cleanTarget = String(targetAssetName || '')
+    .trim()
+    .toLowerCase();
+  if (cleanTarget) {
+    const exactPerFile = valid.find((asset) => {
+      const lower = asset.name.toLowerCase();
+      return (
+        lower === `${cleanTarget}.sha256` ||
+        lower === `${cleanTarget}.sha256sum` ||
+        lower === `${cleanTarget}.sha256.txt`
+      );
+    });
+    if (exactPerFile) {
+      return { name: exactPerFile.name, url: exactPerFile.browser_download_url, asset: exactPerFile };
+    }
+  }
+
+  const shaSums = valid.find((asset) => /^(?:sha256sums(?:\.txt)?|checksums(?:\.txt)?)$/i.test(asset.name));
+  if (shaSums) {
+    return { name: shaSums.name, url: shaSums.browser_download_url, asset: shaSums };
+  }
+
+  const anyShaFile = valid.find((asset) => /\.(?:sha256|sha256sum|sha256\.txt)$/i.test(asset.name));
+  if (anyShaFile) {
+    return { name: anyShaFile.name, url: anyShaFile.browser_download_url, asset: anyShaFile };
+  }
+
+  const latestYml = valid.find((asset) => asset.name.toLowerCase() === 'latest.yml');
+  if (latestYml) {
+    return { name: latestYml.name, url: latestYml.browser_download_url, asset: latestYml };
+  }
+
+  return null;
+}
+
+function normalizeSha256Hex(raw: unknown): string | null {
+  const clean = String(raw || '').trim();
+  if (!clean) return null;
+  const match = SHA256_DIGEST_RE.exec(clean);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function getBaseFileNameLower(rawPath: string): string {
+  const norm = rawPath.trim().replace(/^[*./\\]+/, '');
+  const idx = Math.max(norm.lastIndexOf('/'), norm.lastIndexOf('\\'));
+  return (idx >= 0 ? norm.slice(idx + 1) : norm).trim().toLowerCase();
+}
+
+/**
+ * Extrahiert einen erwarteten SHA-256-Hash aus GitHub-Asset-Digest oder Checksummen-Datei.
+ */
+export function extractExpectedSha256({
+  assetName = '',
+  assetDigest = null,
+  checksumText = null,
+  checksumFileName = null,
+}: ExtractExpectedSha256Options = {}): string | null {
+  const fromDigest = normalizeSha256Hex(assetDigest);
+  if (fromDigest) return fromDigest;
+
+  const text = String(checksumText || '').trim();
+  if (!text) return null;
+
+  const targetBase = getBaseFileNameLower(String(assetName || ''));
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => Boolean(line) && !line.startsWith('#'));
+
+  // Fall 1: Einzeldatei (<asset>.sha256) enthaelt direkt nur den 64-Zeichen-Hash
+  if (lines.length === 1) {
+    const bare = normalizeSha256Hex(lines[0]);
+    if (bare) {
+      const checkName = String(checksumFileName || '')
+        .trim()
+        .toLowerCase();
+      if (!targetBase || !checkName || checkName.startsWith(targetBase)) {
+        return bare;
+      }
+    }
+  }
+
+  // Fall 2: Standard-Checksummenlisten ("<hash>  <filename>", "<hash> *<filename>", "SHA256 (<filename>) = <hash>", "<filename>: <hash>")
+  for (const line of lines) {
+    const gnuMatch = /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line);
+    if (gnuMatch) {
+      const hash = gnuMatch[1].toLowerCase();
+      const listedBase = getBaseFileNameLower(gnuMatch[2]);
+      if (!targetBase || listedBase === targetBase) {
+        return hash;
+      }
+      continue;
+    }
+
+    const bsdMatch = /^SHA256\s*\(([^)]+)\)\s*=\s*([0-9a-f]{64})$/i.exec(line);
+    if (bsdMatch) {
+      const listedBase = getBaseFileNameLower(bsdMatch[1]);
+      if (!targetBase || listedBase === targetBase) {
+        return bsdMatch[2].toLowerCase();
+      }
+      continue;
+    }
+
+    const colonMatch = /^([^:\s]+)\s*:\s*(?:sha256:)?([0-9a-f]{64})$/i.exec(line);
+    if (colonMatch) {
+      const key = colonMatch[1].trim().toLowerCase();
+      if (key === 'sha256') {
+        return colonMatch[2].toLowerCase();
+      }
+      const listedBase = getBaseFileNameLower(colonMatch[1]);
+      if (!targetBase || listedBase === targetBase) {
+        return colonMatch[2].toLowerCase();
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Vergleicht den berechneten SHA-256-Hash mit dem erwarteten Hash.
+ */
+export function verifySha256Match(expectedSha256: string | null | undefined, actualSha256: string): VerifySha256Result {
+  const cleanActual = String(actualSha256 || '')
+    .trim()
+    .toLowerCase();
+  const cleanExpected = normalizeSha256Hex(expectedSha256);
+
+  if (!cleanExpected) {
+    return { valid: false, expected: null, actual: cleanActual, reason: 'missing-expected' };
+  }
+  if (!SHA256_HEX_RE.test(cleanActual)) {
+    return { valid: false, expected: cleanExpected, actual: cleanActual, reason: 'invalid-format' };
+  }
+  if (cleanActual !== cleanExpected) {
+    return { valid: false, expected: cleanExpected, actual: cleanActual, reason: 'mismatch' };
+  }
+  return { valid: true, expected: cleanExpected, actual: cleanActual };
+}
+
+function sanitizeUpdateFileName(rawName: unknown, fallback: string): string {
+  const base = String(rawName || '')
+    .trim()
+    .replace(/^.*[\\/]/, '')
+    .replace(/[<>:"/\\|?*]/g, '-')
+    .replace(/\.+$/, '')
+    .trim();
+  if (!base || base === '.' || base === '..') {
+    return fallback;
+  }
+  return base;
+}
+
+/**
+ * Ermittelt einen sauberen, nachvollziehbaren Dateinamen fuer heruntergeladene App-Updates.
+ * Stellt bei Portable-EXE sicher, dass der Versionsname enthalten ist und nie die laufende EXE ueberschrieben wird.
+ */
+export function buildUpdateDownloadFileName({
+  installKind,
+  assetName = '',
+  version = '',
+  url = '',
+  currentPortableFileName = '',
+}: BuildUpdateDownloadFileNameOptions): string {
+  const cleanVersion = String(version || '')
+    .replace(/^v/i, '')
+    .trim()
+    .replace(/[^0-9A-Za-z._-]/g, '');
+
+  let urlBase = '';
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      urlBase = decodeURIComponent(parsed.pathname.split('/').pop() || '');
+    } catch {
+      urlBase = '';
+    }
+  }
+
+  const defaultName =
+    installKind === 'installed'
+      ? cleanVersion
+        ? `SoftwareKatalog-Setup-${cleanVersion}.exe`
+        : 'SoftwareKatalog-Setup.exe'
+      : installKind === 'portable-exe'
+        ? cleanVersion
+          ? `Software-Katalog-${cleanVersion}-portable.exe`
+          : 'Software-Katalog-portable.exe'
+        : cleanVersion
+          ? `Software-Katalog-${cleanVersion}-win.zip`
+          : 'Software-Katalog-win.zip';
+
+  let candidate = sanitizeUpdateFileName(assetName || urlBase, defaultName);
+
+  if (installKind === 'portable-exe') {
+    const extMatch = /(\.[^.]+)$/.exec(candidate);
+    const ext = extMatch ? extMatch[1] : '.exe';
+    const stem = extMatch ? candidate.slice(0, -ext.length) : candidate;
+    if (cleanVersion && !stem.toLowerCase().includes(cleanVersion.toLowerCase())) {
+      candidate = `Software-Katalog-${cleanVersion}-portable${ext}`;
+    }
+    const cleanCurrent = sanitizeUpdateFileName(currentPortableFileName, '').toLowerCase();
+    if (cleanCurrent && candidate.toLowerCase() === cleanCurrent) {
+      const suffix = cleanVersion ? `-${cleanVersion}-new` : '-new';
+      candidate = `${stem}${suffix}${ext}`;
+    }
+  } else if (
+    installKind === 'installed' &&
+    cleanVersion &&
+    !candidate.toLowerCase().includes(cleanVersion.toLowerCase())
+  ) {
+    const extMatch = /(\.[^.]+)$/.exec(candidate);
+    const ext = extMatch ? extMatch[1] : '.exe';
+    const stem = extMatch ? candidate.slice(0, -ext.length) : candidate;
+    candidate = `${stem}-${cleanVersion}${ext}`;
+  }
+
+  return candidate;
+}
+
+/**
+ * Waehlt einen regulaeren, nachvollziehbaren Download-Ordner ohne versteckte PowerShell-Temp-Konstrukte.
+ * - installed / portable-dir: bevorzugt Downloads, Fallback auf Temp.
+ * - portable-exe: bevorzugt Ordner neben bestehender Portable-EXE (falls beschreibbar), sonst Downloads, Fallback Temp.
+ */
+export function resolveUpdateDownloadDir({
+  installKind,
+  downloadsDir = '',
+  tempDir,
+  portableDir = '',
+  isWritableDir = () => true,
+}: ResolveUpdateDownloadDirOptions): ResolveUpdateDownloadDirResult {
+  const cleanPortable = String(portableDir || '').trim();
+  const cleanDownloads = String(downloadsDir || '').trim();
+  const cleanTemp = String(tempDir || '').trim();
+
+  if (installKind === 'portable-exe' && cleanPortable && isWritableDir(cleanPortable)) {
+    return { dir: cleanPortable, source: 'portable-dir' };
+  }
+  if (cleanDownloads && isWritableDir(cleanDownloads)) {
+    return { dir: cleanDownloads, source: 'downloads' };
+  }
+  return { dir: cleanTemp, source: 'temp' };
+}
+
+/**
+ * Bestimmt den PowerShell-freien Handover-Plan fuer das heruntergeladene App-Update.
+ */
+export function planAppUpdateHandover({
+  installKind,
+  isAllUsersInstall = false,
+  filePath,
+  appFolder = '',
+}: PlanAppUpdateHandoverOptions): AppUpdateHandoverPlan {
+  if (installKind === 'installed') {
+    return {
+      action: 'open-installer-and-quit',
+      installKind,
+      isAllUsersInstall: Boolean(isAllUsersInstall),
+      filePath,
+      appFolder,
+      usesPowerShell: false,
+      shouldLaunchInstaller: true,
+      shouldRevealInExplorer: false,
+      shouldAutoQuit: true,
+    };
+  }
+
+  if (installKind === 'portable-exe') {
+    return {
+      action: 'download-and-handover',
+      installKind,
+      isAllUsersInstall: false,
+      filePath,
+      appFolder,
+      usesPowerShell: false,
+      shouldLaunchInstaller: false,
+      shouldRevealInExplorer: false,
+      shouldAutoQuit: false,
+    };
+  }
+
+  return {
+    action: 'download-and-reveal',
+    installKind: 'portable-dir',
+    isAllUsersInstall: false,
+    filePath,
+    appFolder,
+    usesPowerShell: false,
+    shouldLaunchInstaller: false,
+    shouldRevealInExplorer: true,
+    shouldAutoQuit: false,
+  };
+}
+
 function tr(
   translateFn: TranslateFn | undefined,
   key: string,
@@ -426,6 +789,12 @@ export function formatInstallModeInfo(
         ? tr(t, 'appUpdate.mode.installedAllUsersDetail', {}, 'Systemweite Installation (Alle Benutzer)')
         : tr(t, 'appUpdate.mode.installedUserDetail', {}, 'Benutzer-Installation'),
       shortBadge: tr(t, 'appUpdate.mode.installedShort', { arch: bitLabel }, `Installiert - ${bitLabel}`),
+      updateActionHint: tr(
+        t,
+        'appUpdate.mode.updateHintInstalled',
+        {},
+        'Laedt den Setup-Assistenten herunter, prueft ihn und startet die Aktualisierung.'
+      ),
       installKind: normalizedKind,
       arch: normalizedArch,
     };
@@ -436,6 +805,12 @@ export function formatInstallModeInfo(
       label: tr(t, 'appUpdate.mode.portableExeLabel', { arch: bitLabel }, `Portabel (${bitLabel})`),
       detail: tr(t, 'appUpdate.mode.portableExeDetail', {}, 'Portable Einzel-EXE'),
       shortBadge: tr(t, 'appUpdate.mode.portableExeShort', { arch: bitLabel }, `Portabel - ${bitLabel}`),
+      updateActionHint: tr(
+        t,
+        'appUpdate.mode.updateHintPortableExe',
+        {},
+        'Laedt die neue Portable-EXE mit Versionsname herunter und bietet direkten Start oder Explorer-Anzeige.'
+      ),
       installKind: normalizedKind,
       arch: normalizedArch,
     };
@@ -449,172 +824,13 @@ export function formatInstallModeInfo(
     shortBadge: isPackaged
       ? tr(t, 'appUpdate.mode.portableDirPackagedShort', { arch: bitLabel }, `Portabel (ZIP) - ${bitLabel}`)
       : tr(t, 'appUpdate.mode.portableDirDevShort', { arch: bitLabel }, `Entwicklung - ${bitLabel}`),
+    updateActionHint: tr(
+      t,
+      'appUpdate.mode.updateHintPortableDir',
+      {},
+      'Laedt das Update-ZIP herunter und zeigt die Datei im Explorer zum sicheren Entpacken an.'
+    ),
     installKind: normalizedKind,
     arch: normalizedArch,
   };
-}
-
-/**
- * Escaped einen String sicher fuer einfach zitierte PowerShell-Literale ('...').
- */
-export function escapePsSingleQuoted(value: unknown): string {
-  return String(value || '').replace(/'/g, "''");
-}
-
-/**
- * Erzeugt das PowerShell-Update-Skript fuer NSIS-Installer, Portable-EXE oder ZIP-Ordner.
- */
-export function buildUpdatePowerShellScript({
-  installKind,
-  isAllUsersInstall = false,
-  tempFilePath,
-  execPath,
-  portableExecutableFile = '',
-  appFolder,
-  pid = 0,
-}: BuildUpdatePowerShellScriptOptions): string {
-  const safeTempFile = escapePsSingleQuoted(tempFilePath);
-  const safeExecPath = escapePsSingleQuoted(execPath);
-  const safePortableTarget = escapePsSingleQuoted(portableExecutableFile || execPath);
-  const safeAppFolder = escapePsSingleQuoted(appFolder);
-  const tempDir = dirnameWin(tempFilePath);
-  const safeLogPath = escapePsSingleQuoted(joinSegments('win32', tempDir, 'sk_update.log'));
-  const cleanPid = Number.isFinite(pid) && pid > 0 ? Math.trunc(pid) : 0;
-
-  const waitBlock = [
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    '$OutputEncoding = [System.Text.Encoding]::UTF8',
-    `$logPath = '${safeLogPath}'`,
-    'function Write-UpdLog($msg) { try { Add-Content -LiteralPath $logPath -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] " + $msg) -Encoding UTF8 } catch {} }',
-    'Write-UpdLog "Updater gestartet."',
-    cleanPid > 0 ? `Wait-Process -Id ${cleanPid} -Timeout 30 -ErrorAction SilentlyContinue` : '',
-    `$waitExecPath = '${safeExecPath}'`,
-    'if ($waitExecPath) {',
-    '  $exeBase = [System.IO.Path]::GetFileNameWithoutExtension($waitExecPath)',
-    '  for ($i = 0; $i -lt 20; $i++) {',
-    '    $procs = @(Get-Process -Name $exeBase -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -eq $waitExecPath } catch { $false } })',
-    '    if ($procs.Count -eq 0) { break }',
-    '    if ($i -ge 10) {',
-    '      foreach ($p in $procs) { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {} }',
-    '    }',
-    '    Start-Sleep -Milliseconds 500',
-    '  }',
-    '}',
-    'Start-Sleep -Seconds 1',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  if (installKind === 'installed') {
-    const scopeFlag = isAllUsersInstall ? '/allusers' : '/currentuser';
-    const elevPart = isAllUsersInstall ? ' -Verb RunAs' : '';
-    return [
-      waitBlock,
-      `$installerPath = '${safeTempFile}'`,
-      `$execPath = '${safeExecPath}'`,
-      '$installDir = if ($execPath) { Split-Path -Path $execPath -Parent } else { "" }',
-      `$argLine = if ($installDir) { "${scopeFlag} /S /D=$installDir" } else { "${scopeFlag} /S" }`,
-      '$keepInstaller = $false',
-      'try {',
-      '  Write-UpdLog "Starte Silent-Setup: $installerPath $argLine"',
-      `  $proc = Start-Process -FilePath $installerPath -ArgumentList $argLine${elevPart} -Wait -PassThru`,
-      '  $exitCode = if ($proc) { $proc.ExitCode } else { -1 }',
-      '  Write-UpdLog "Setup beendet mit ExitCode $exitCode"',
-      '  if ($exitCode -eq 0 -and $execPath -and (Test-Path -LiteralPath $execPath)) {',
-      '    Start-Sleep -Seconds 1',
-      '    Start-Process -FilePath $execPath',
-      '  } elseif ($exitCode -ne 0 -and (Test-Path -LiteralPath $installerPath)) {',
-      '    Write-UpdLog "Silent-Setup fehlgeschlagen - starte interaktiven Fallback."',
-      '    $keepInstaller = $true',
-      '    Start-Process -FilePath $installerPath',
-      '  }',
-      '} catch {',
-      '  Write-UpdLog ("Fehler beim Update: " + $_.Exception.Message)',
-      '  if (Test-Path -LiteralPath $installerPath) {',
-      '    $keepInstaller = $true',
-      '    Start-Process -FilePath $installerPath',
-      '  }',
-      '} finally {',
-      '  if (-not $keepInstaller) {',
-      '    Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue',
-      '  }',
-      '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
-      '}',
-      '',
-    ].join('\n');
-  }
-
-  if (installKind === 'portable-exe') {
-    return [
-      waitBlock,
-      `$tempExe = '${safeTempFile}'`,
-      `$targetExe = '${safePortableTarget}'`,
-      '$oldExe = "$targetExe.old"',
-      'try {',
-      '  if (Test-Path -LiteralPath $oldExe) {',
-      '    Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue',
-      '  }',
-      '  if (Test-Path -LiteralPath $targetExe) {',
-      '    Move-Item -LiteralPath $targetExe -Destination $oldExe -Force',
-      '  }',
-      '  Move-Item -LiteralPath $tempExe -Destination $targetExe -Force',
-      '  if (Test-Path -LiteralPath $targetExe) {',
-      '    Start-Process -FilePath $targetExe',
-      '  }',
-      '} catch {',
-      '  Write-UpdLog ("Fehler beim Portable-Update: " + $_.Exception.Message)',
-      '} finally {',
-      '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
-      '}',
-      '',
-    ].join('\n');
-  }
-
-  const safeExtractPath = escapePsSingleQuoted(joinSegments('win32', tempDir, 'sk_update_extract'));
-  const safeBackupDir = escapePsSingleQuoted(joinSegments('win32', tempDir, 'sk_update_backup'));
-
-  return [
-    waitBlock,
-    `$zipPath = '${safeTempFile}'`,
-    `$appPath = '${safeAppFolder}'`,
-    `$extractPath = '${safeExtractPath}'`,
-    `$backupDir = '${safeBackupDir}'`,
-    `$execPath = '${safeExecPath}'`,
-    'try {',
-    '  if (Test-Path -LiteralPath $extractPath) { Remove-Item -LiteralPath $extractPath -Recurse -Force -ErrorAction SilentlyContinue }',
-    '  if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue }',
-    '  Expand-Archive -LiteralPath $zipPath -DestinationPath $extractPath -Force',
-    '  $sourceDir = $extractPath',
-    '  $subDirs = @(Get-ChildItem -LiteralPath $extractPath -Directory)',
-    '  $filesInRoot = @(Get-ChildItem -LiteralPath $extractPath -File)',
-    '  if ($subDirs.Count -eq 1 -and $filesInRoot.Count -eq 0) {',
-    '    $sourceDir = $subDirs[0].FullName',
-    '  }',
-    '  New-Item -ItemType Directory -Force -Path $backupDir | Out-Null',
-    "  foreach ($item in @('data', 'config.json', 'catalog.json')) {",
-    '    $fullPath = Join-Path $appPath $item',
-    '    if (Test-Path -LiteralPath $fullPath) {',
-    '      Copy-Item -LiteralPath $fullPath -Destination $backupDir -Recurse -Force',
-    '    }',
-    '  }',
-    '  Copy-Item -Path (Join-Path $sourceDir "*") -Destination $appPath -Recurse -Force',
-    '  if (Test-Path -LiteralPath (Join-Path $backupDir "*")) {',
-    '    Copy-Item -Path (Join-Path $backupDir "*") -Destination $appPath -Recurse -Force',
-    '  }',
-    '  if ($execPath -and (Test-Path -LiteralPath $execPath)) {',
-    '    Start-Process -FilePath $execPath',
-    '  } else {',
-    '    $exe = Get-ChildItem -LiteralPath $appPath -Filter "*.exe" | Where-Object { $_.Name -notlike "Uninstall*" } | Select-Object -First 1',
-    '    if ($exe) { Start-Process -FilePath $exe.FullName }',
-    '  }',
-    '} catch {',
-    '  Write-UpdLog ("Fehler beim ZIP-Update: " + $_.Exception.Message)',
-    '} finally {',
-    '  Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue',
-    '  Remove-Item -LiteralPath $extractPath -Recurse -Force -ErrorAction SilentlyContinue',
-    '  Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue',
-    '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
-    '}',
-    '',
-  ].join('\n');
 }

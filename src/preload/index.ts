@@ -195,7 +195,11 @@ const electronAPI: ElectronAPI = {
 
   // App Self-Update & Admin-Sitzung
   checkAppUpdate: () => invoke('check-app-update'),
-  installAppUpdate: (url, installKindOrIsPortable) => invoke('install-app-update', url, installKindOrIsPortable),
+  installAppUpdate: (url, installKindOrIsPortable, opts) =>
+    invoke('install-app-update', url, installKindOrIsPortable, opts),
+  revealAppUpdateFile: (filePath) => invoke('reveal-app-update-file', filePath),
+  launchAppUpdateFile: (filePath, quitAfterLaunch) => invoke('launch-app-update-file', filePath, quitAfterLaunch),
+  quitAppForUpdate: (opts) => invoke('quit-app-for-update', opts),
   getAdminSessionStatus: () => invoke('admin-session-status'),
   startAdminSession: () => invoke('admin-session-start'),
   stopAdminSession: () => invoke('admin-session-stop'),

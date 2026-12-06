@@ -1,14 +1,23 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
-  buildUpdatePowerShellScript,
+  buildUpdateDownloadFileName,
   detectInstallKind,
-  escapePsSingleQuoted,
+  extractExpectedSha256,
   formatInstallModeInfo,
   normalizeArch,
+  planAppUpdateHandover,
   resolveDataDir,
+  resolveUpdateDownloadDir,
+  selectChecksumAsset,
   selectReleaseAsset,
+  verifySha256Match,
 } from '../src/shared/app-update-logic.ts';
+import { hasQuitArg } from '../src/shared/background-update-logic.ts';
+
+const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 
 const SAMPLE_RELEASE_ASSETS = [
   {
@@ -268,66 +277,208 @@ describe('app-update-logic: selectReleaseAsset nach installKind und arch', () =>
   });
 });
 
-describe('app-update-logic: formatInstallModeInfo, normalizeArch & PowerShell-Skript', () => {
-  it('normalisiert Architekturen und formatiert Modus-Anzeige fuer die Einstellungen', () => {
+describe('app-update-logic: formatInstallModeInfo, normalizeArch, Handover, SHA-256 & NSIS', () => {
+  it('normalisiert Architekturen und formatiert Modus-Anzeige inkl. Update-Hinweis', () => {
     assert.equal(normalizeArch('x64'), 'x64');
     assert.equal(normalizeArch('x86'), 'ia32');
     assert.equal(normalizeArch('ia32'), 'ia32');
     assert.equal(normalizeArch('arm64'), 'arm64');
 
-    assert.equal(formatInstallModeInfo('installed', 'x64').label, 'Installiert (64-Bit)');
+    const installed = formatInstallModeInfo('installed', 'x64');
+    assert.equal(installed.label, 'Installiert (64-Bit)');
+    assert.match(installed.updateActionHint, /Setup-Assistenten/i);
+
     assert.equal(formatInstallModeInfo('installed', 'ia32').label, 'Installiert (32-Bit)');
-    assert.equal(formatInstallModeInfo('portable-exe', 'x64').label, 'Portabel (64-Bit)');
-    assert.equal(formatInstallModeInfo('portable-dir', 'x64').label, 'Portabel (Ordner, 64-Bit)');
+
+    const portableExe = formatInstallModeInfo('portable-exe', 'x64');
+    assert.equal(portableExe.label, 'Portabel (64-Bit)');
+    assert.match(portableExe.updateActionHint, /Portable-EXE/i);
+
+    const portableDir = formatInstallModeInfo('portable-dir', 'x64');
+    assert.equal(portableDir.label, 'Portabel (Ordner, 64-Bit)');
+    assert.match(portableDir.updateActionHint, /Update-ZIP/i);
   });
 
-  it('erzeugt sichere PowerShell-Skripte fuer All-Users, Per-User, Portable-EXE und ZIP', () => {
-    assert.equal(escapePsSingleQuoted("C:\\User's\\App"), "C:\\User''s\\App");
-
-    const allUsersPs = buildUpdatePowerShellScript({
+  it('erzeugt PowerShell-freie Handover-Plaene fuer installed, portable-exe und portable-dir', () => {
+    const installedPlan = planAppUpdateHandover({
       installKind: 'installed',
       isAllUsersInstall: true,
-      tempFilePath: 'C:\\Temp\\sk_update_setup.exe',
-      execPath: 'C:\\Program Files\\Software Katalog\\Software Katalog.exe',
+      filePath: 'C:\\Users\\Max\\Downloads\\SoftwareKatalog-Setup-x64-1.41.0.exe',
       appFolder: 'C:\\Program Files\\Software Katalog',
-      pid: 4321,
     });
-    assert.match(allUsersPs, /OutputEncoding = \[System\.Text\.Encoding\]::UTF8/);
-    assert.match(allUsersPs, /Wait-Process -Id 4321/);
-    assert.match(allUsersPs, /\/allusers \/S/);
-    assert.match(allUsersPs, /\/D=\$installDir/);
-    assert.match(allUsersPs, /-Verb RunAs/);
+    assert.equal(installedPlan.action, 'open-installer-and-quit');
+    assert.equal(installedPlan.usesPowerShell, false);
+    assert.equal(installedPlan.shouldLaunchInstaller, true);
+    assert.equal(installedPlan.shouldRevealInExplorer, false);
+    assert.equal(installedPlan.shouldAutoQuit, true);
 
-    const perUserPs = buildUpdatePowerShellScript({
-      installKind: 'installed',
-      isAllUsersInstall: false,
-      tempFilePath: 'C:\\Temp\\sk_update_setup.exe',
-      execPath: 'C:\\Users\\Max\\AppData\\Local\\Programs\\Software Katalog\\Software Katalog.exe',
-      appFolder: 'C:\\Users\\Max\\AppData\\Local\\Programs\\Software Katalog',
-      pid: 1234,
-    });
-    assert.match(perUserPs, /\/currentuser \/S/);
-    assert.match(perUserPs, /\/D=\$installDir/);
-    assert.doesNotMatch(perUserPs, /-Verb RunAs/);
-
-    const portablePs = buildUpdatePowerShellScript({
+    const portableExePlan = planAppUpdateHandover({
       installKind: 'portable-exe',
-      tempFilePath: 'C:\\Temp\\sk_update_portable.exe',
-      execPath: 'C:\\Temp\\mount\\Software Katalog.exe',
-      portableExecutableFile: 'D:\\USB\\SoftwareKatalog-Portable.exe',
-      appFolder: 'D:\\USB',
-      pid: 99,
+      filePath: 'D:\\Tools\\Software-Katalog-1.41.0-portable.exe',
+      appFolder: 'D:\\Tools',
     });
-    assert.match(portablePs, /D:\\USB\\SoftwareKatalog-Portable\.exe/);
+    assert.equal(portableExePlan.action, 'download-and-handover');
+    assert.equal(portableExePlan.usesPowerShell, false);
+    assert.equal(portableExePlan.shouldLaunchInstaller, false);
+    assert.equal(portableExePlan.shouldAutoQuit, false);
 
-    const zipPs = buildUpdatePowerShellScript({
+    const portableDirPlan = planAppUpdateHandover({
       installKind: 'portable-dir',
-      tempFilePath: 'C:\\Temp\\sk_update.zip',
-      execPath: 'D:\\Apps\\SK\\Software Katalog.exe',
+      filePath: 'C:\\Users\\Max\\Downloads\\Software.Katalog-1.41.0-win.zip',
       appFolder: 'D:\\Apps\\SK',
-      pid: 77,
     });
-    assert.match(zipPs, /Expand-Archive/);
-    assert.match(zipPs, /foreach \(\$item in @\('data', 'config\.json', 'catalog\.json'\)\)/);
+    assert.equal(portableDirPlan.action, 'download-and-reveal');
+    assert.equal(portableDirPlan.usesPowerShell, false);
+    assert.equal(portableDirPlan.shouldRevealInExplorer, true);
+    assert.equal(portableDirPlan.shouldAutoQuit, false);
+  });
+
+  it('waehlt sichere Download-Ordner und Dateinamen ohne Selbstueberschreibung', () => {
+    assert.deepEqual(
+      resolveUpdateDownloadDir({
+        installKind: 'installed',
+        downloadsDir: 'C:\\Users\\Max\\Downloads',
+        tempDir: 'C:\\Temp',
+        isWritableDir: (d) => d === 'C:\\Users\\Max\\Downloads',
+      }),
+      { dir: 'C:\\Users\\Max\\Downloads', source: 'downloads' }
+    );
+
+    assert.deepEqual(
+      resolveUpdateDownloadDir({
+        installKind: 'installed',
+        downloadsDir: 'C:\\Users\\Max\\Downloads',
+        tempDir: 'C:\\Temp',
+        isWritableDir: () => false,
+      }),
+      { dir: 'C:\\Temp', source: 'temp' }
+    );
+
+    assert.deepEqual(
+      resolveUpdateDownloadDir({
+        installKind: 'portable-exe',
+        portableDir: 'D:\\USB\\Tools',
+        downloadsDir: 'C:\\Users\\Max\\Downloads',
+        tempDir: 'C:\\Temp',
+        isWritableDir: (d) => d === 'D:\\USB\\Tools',
+      }),
+      { dir: 'D:\\USB\\Tools', source: 'portable-dir' }
+    );
+
+    assert.equal(
+      buildUpdateDownloadFileName({
+        installKind: 'portable-exe',
+        assetName: 'SoftwareKatalog-Portable.exe',
+        version: '1.41.0',
+        currentPortableFileName: 'SoftwareKatalog-Portable.exe',
+      }),
+      'Software-Katalog-1.41.0-portable.exe'
+    );
+
+    assert.equal(
+      buildUpdateDownloadFileName({
+        installKind: 'installed',
+        assetName: 'SoftwareKatalog-Setup-x64.exe',
+        version: '1.41.0',
+      }),
+      'SoftwareKatalog-Setup-x64-1.41.0.exe'
+    );
+  });
+
+  it('waehlt Checksummen-Assets aus, extrahiert SHA-256 und prueft Match vs. Mismatch', () => {
+    const expectedHash = 'a'.repeat(64);
+    const otherHash = 'b'.repeat(64);
+
+    const assetsWithSums = [
+      ...SAMPLE_RELEASE_ASSETS,
+      { name: 'SHA256SUMS.txt', browser_download_url: 'https://example.invalid/SHA256SUMS.txt' },
+    ];
+    assert.equal(selectChecksumAsset(assetsWithSums, 'SoftwareKatalog-Setup-x64.exe')?.name, 'SHA256SUMS.txt');
+
+    assert.equal(
+      extractExpectedSha256({
+        assetName: 'SoftwareKatalog-Setup-x64.exe',
+        assetDigest: `sha256:${expectedHash.toUpperCase()}`,
+      }),
+      expectedHash
+    );
+
+    const sumsText = [
+      `${otherHash}  SoftwareKatalog-Portable.exe`,
+      `${expectedHash} *SoftwareKatalog-Setup-x64.exe`,
+    ].join('\n');
+    assert.equal(
+      extractExpectedSha256({
+        assetName: 'SoftwareKatalog-Setup-x64.exe',
+        checksumText: sumsText,
+        checksumFileName: 'SHA256SUMS.txt',
+      }),
+      expectedHash
+    );
+
+    assert.equal(
+      extractExpectedSha256({
+        assetName: 'SoftwareKatalog-Setup-x64.exe',
+        checksumText: expectedHash,
+        checksumFileName: 'SoftwareKatalog-Setup-x64.exe.sha256',
+      }),
+      expectedHash
+    );
+
+    assert.deepEqual(verifySha256Match(expectedHash, expectedHash.toUpperCase()), {
+      valid: true,
+      expected: expectedHash,
+      actual: expectedHash,
+    });
+
+    assert.deepEqual(verifySha256Match(expectedHash, otherHash), {
+      valid: false,
+      expected: expectedHash,
+      actual: otherHash,
+      reason: 'mismatch',
+    });
+
+    assert.equal(verifySha256Match(null, expectedHash).reason, 'missing-expected');
+    assert.equal(verifySha256Match(expectedHash, 'not-a-hash').reason, 'invalid-format');
+  });
+
+  it('erkennt das --quit-Argument in argv case-insensitiv und sicher gegen Teilstrings', () => {
+    assert.equal(hasQuitArg(['Software Katalog.exe', '--quit']), true);
+    assert.equal(hasQuitArg(['Software Katalog.exe', '--QUIT']), true);
+    assert.equal(hasQuitArg(['Software Katalog.exe', '  --Quit  ']), true);
+    assert.equal(hasQuitArg(['Software Katalog.exe', '--quit-now']), false);
+    assert.equal(hasQuitArg(['Software Katalog.exe', 'foo--quit']), false);
+    assert.equal(hasQuitArg(['Software Katalog.exe', '--tray']), false);
+    assert.equal(hasQuitArg([]), false);
+    assert.equal(hasQuitArg(null), false);
+  });
+
+  it('stellt sicher, dass der App-Updater komplett ohne PowerShell-Skripte auskommt', () => {
+    const logicSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/shared/app-update-logic.ts'), 'utf-8');
+    const updaterSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/main/app-updater.ts'), 'utf-8');
+
+    assert.doesNotMatch(logicSrc, /powershell\.exe|\.ps1|buildUpdatePowerShellScript|Start-Process|Expand-Archive/i);
+    assert.doesNotMatch(updaterSrc, /powershell\.exe|\.ps1|child_process|\bspawn\b|cmd\.exe|execFile/i);
+    assert.match(updaterSrc, /shell\.openPath\(/);
+    assert.match(updaterSrc, /shell\.showItemInFolder\(/);
+  });
+
+  it('verifiziert Running-App-Check, --quit-Shutdown und Lock-Warteschleife in build/installer.nsh & package.json', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
+    assert.equal(pkg.build?.nsis?.include, 'build/installer.nsh');
+    assert.equal(pkg.build?.nsis?.runAfterFinish, true);
+
+    const nsh = fs.readFileSync(path.join(ROOT_DIR, 'build/installer.nsh'), 'utf-8');
+    assert.match(nsh, /!macro customCheckAppRunning/);
+    assert.match(nsh, /\$\{nsProcess::FindProcess\}\s+"\$\{APP_EXECUTABLE_FILENAME\}"/);
+    assert.match(nsh, /IfSilent\s+sk_close_app_/);
+    assert.match(nsh, /MessageBox\s+MB_OKCANCEL\|MB_ICONEXCLAMATION\s+"\$\(SK_APP_RUNNING_PROMPT\)"/);
+    assert.match(nsh, /nsExec::Exec\s+'"\$R2"\s+--quit'/);
+    assert.match(nsh, /taskkill\.exe"\s+\/F\s+\/IM\s+"\$\{APP_EXECUTABLE_FILENAME\}"\s+\/T/);
+    assert.match(nsh, /SK_APP_CANNOT_CLOSE/);
+    assert.match(nsh, /Sleep\s+250/);
+    assert.match(nsh, /Sleep\s+500/);
+    assert.match(nsh, /UAC_IsInnerInstance/);
+    assert.doesNotMatch(nsh, /powershell\.exe|\.ps1/i);
   });
 });

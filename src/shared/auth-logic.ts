@@ -169,6 +169,7 @@ export const PROTECTED_ADMIN_IPC_CHANNELS: ReadonlySet<string> = new Set<string>
   'create-backup',
   'restore-backup',
   'install-app-update',
+  'launch-app-update-file',
   'auto-detect-all',
   'auth-update-config',
   'auth-set-policy-path',

@@ -96,6 +96,9 @@ interface AvailableAppUpdate {
   currentVersion: string;
   releaseUrl: string;
   updateAssetUrl: string | null;
+  updateAssetName?: string | null;
+  expectedSha256?: string | null;
+  checksumAssetUrl?: string | null;
   installKind: string;
   isPortable: boolean;
 }

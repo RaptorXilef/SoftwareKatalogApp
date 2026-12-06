@@ -4,6 +4,7 @@
  * voll kompatibel mit Browser/Renderer-Bundle und nativem Node-Type-Stripping).
  */
 
+import type { AppUpdateHandoverAction } from './app-update-logic.ts';
 import type { Bundle } from './bundles-logic.ts';
 import type { DevBundle } from './dev-bundles-logic.ts';
 import type { DevProjectRecord } from './dev-projects-logic.ts';
@@ -147,6 +148,9 @@ export interface LastKnownAppUpdateInfo {
   latestVersion: string;
   releaseUrl: string;
   updateAssetUrl: string | null;
+  updateAssetName?: string | null;
+  expectedSha256?: string | null;
+  checksumAssetUrl?: string | null;
   installKind: string;
   isPortable: boolean;
   checkedAt?: number;
@@ -384,8 +388,31 @@ export interface AppUpdateCheckResult extends DynamicResponse {
   currentVersion?: string;
   releaseUrl?: string;
   updateAssetUrl?: string | null;
+  updateAssetName?: string | null;
+  expectedSha256?: string | null;
+  checksumAssetUrl?: string | null;
   installKind?: string;
   isPortable?: boolean;
+}
+
+export interface AppUpdateInstallOptions {
+  version?: string | null;
+  assetName?: string | null;
+  expectedSha256?: string | null;
+  checksumAssetUrl?: string | null;
+}
+
+export interface AppUpdateInstallResult extends IpcResultBase {
+  action?: AppUpdateHandoverAction;
+  filePath?: string;
+  appFolder?: string;
+  sha256?: string;
+  sha256Verified?: boolean;
+}
+
+export interface QuitAppForUpdateOptions {
+  revealFilePath?: string;
+  openFolderPath?: string;
 }
 
 export type EnqueueUpdatesItem = UpdateQueueItemInput;
@@ -677,7 +704,7 @@ export interface ApplyFolderOnboardingResult extends IpcResultBase {
 }
 
 /**
- * Vollstaendige, lueckenlose Zuordnung aller 150 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
+ * Vollstaendige, lueckenlose Zuordnung aller 153 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
  */
 export interface IpcInvokeMap {
   // Multi-Job-Manager (3)
@@ -936,9 +963,15 @@ export interface IpcInvokeMap {
   'export-diagnostic-bundle': { args: []; return: DiagnosticExportResult };
   'open-logs-folder': { args: []; return: IpcResultBase & { dir?: string } };
 
-  // App Self-Update & Admin-Sitzung (5)
+  // App Self-Update & Admin-Sitzung (8)
   'check-app-update': { args: []; return: AppUpdateCheckResult };
-  'install-app-update': { args: [url: string, installKindOrIsPortable?: unknown]; return: IpcResultBase };
+  'install-app-update': {
+    args: [url: string, installKindOrIsPortable?: unknown, opts?: AppUpdateInstallOptions];
+    return: AppUpdateInstallResult;
+  };
+  'reveal-app-update-file': { args: [filePath: string]; return: IpcResultBase };
+  'launch-app-update-file': { args: [filePath: string, quitAfterLaunch?: boolean]; return: IpcResultBase };
+  'quit-app-for-update': { args: [opts?: QuitAppForUpdateOptions]; return: IpcResultBase };
   'admin-session-status': { args: []; return: AdminSessionStatus };
   'admin-session-start': { args: []; return: DynamicResponse & { status?: AdminSessionStatus } };
   'admin-session-stop': { args: []; return: DynamicResponse & { status?: AdminSessionStatus } };
@@ -1146,6 +1179,9 @@ const ALL_IPC_INVOKE_CHANNEL_MAP: Record<IpcInvokeChannel, true> = {
   'open-logs-folder': true,
   'check-app-update': true,
   'install-app-update': true,
+  'reveal-app-update-file': true,
+  'launch-app-update-file': true,
+  'quit-app-for-update': true,
   'admin-session-status': true,
   'admin-session-start': true,
   'admin-session-stop': true,
@@ -1432,6 +1468,9 @@ export interface ElectronAPI {
   // App Self-Update & Admin-Sitzung
   checkAppUpdate: IpcInvokeFn<'check-app-update'>;
   installAppUpdate: IpcInvokeFn<'install-app-update'>;
+  revealAppUpdateFile: IpcInvokeFn<'reveal-app-update-file'>;
+  launchAppUpdateFile: IpcInvokeFn<'launch-app-update-file'>;
+  quitAppForUpdate: IpcInvokeFn<'quit-app-for-update'>;
   getAdminSessionStatus: IpcInvokeFn<'admin-session-status'>;
   startAdminSession: IpcInvokeFn<'admin-session-start'>;
   stopAdminSession: IpcInvokeFn<'admin-session-stop'>;

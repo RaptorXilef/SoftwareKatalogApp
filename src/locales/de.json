@@ -11,7 +11,10 @@
     "updatePill": "App-Update v{version}",
     "loadFailed": "Katalog konnte nicht geladen werden: {error}",
     "updateBannerTitle": "Neues App-Update verfügbar: v{version}",
-    "updateBannerDesc": "Installiert: v{current} - klicke auf Jetzt updaten für die automatische Installation.",
+    "updateBannerDesc": "Installiert: v{current} - klicke auf Jetzt updaten, um das Update herunterzuladen.",
+    "updateBannerDescInstalled": "Installiert: v{current} - klicke auf Jetzt updaten, um den Setup-Assistenten herunterzuladen und zu starten.",
+    "updateBannerDescPortableExe": "Installiert: v{current} - klicke auf Jetzt updaten, um die neue Portable-EXE herunterzuladen und zu prüfen.",
+    "updateBannerDescPortableDir": "Installiert: v{current} - klicke auf Jetzt updaten, um das Update-ZIP herunterzuladen und im Explorer anzuzeigen.",
     "updateBannerNowBtn": "Jetzt updaten",
     "updateBannerGithubBtn": "Auf GitHub ansehen",
     "updateBannerDismissTitle": "Update-Hinweis ausblenden"
@@ -643,7 +646,44 @@
       "portableDirPackagedDetail": "Entpacktes ZIP-Archiv",
       "portableDirDevDetail": "Entwicklungsmodus",
       "portableDirPackagedShort": "Portabel (ZIP) - {arch}",
-      "portableDirDevShort": "Entwicklung - {arch}"
+      "portableDirDevShort": "Entwicklung - {arch}",
+      "updateHintInstalled": "Lädt den Setup-Assistenten herunter, prüft ihn und startet die Aktualisierung.",
+      "updateHintPortableExe": "Lädt die neue Portable-EXE mit Versionsname herunter und bietet direkten Start oder Explorer-Anzeige.",
+      "updateHintPortableDir": "Lädt das Update-ZIP herunter und zeigt die Datei im Explorer zum sicheren Entpacken an."
+    },
+    "jobs": {
+      "downloadingTitle": "App-Update wird heruntergeladen",
+      "downloadingDetail": "Lade neue App-Version...",
+      "verifyingChecksum": "Prüfe SHA-256-Prüfsumme...",
+      "launchingInstaller": "Starte Setup-Assistent...",
+      "installerStarted": "Setup-Assistent gestartet - App wird beendet...",
+      "zipDownloaded": "Update-ZIP heruntergeladen und im Explorer angezeigt.",
+      "portableDownloaded": "Neue Portable-EXE heruntergeladen."
+    },
+    "errors": {
+      "invalidUrl": "Ungültige Update-URL.",
+      "emptyStream": "Leerer Download-Stream.",
+      "sha256Mismatch": "SHA-256-Prüfung fehlgeschlagen: Die heruntergeladene Datei stimmt nicht mit der Release-Prüfsumme überein und wurde verworfen.",
+      "openInstallerFailed": "Setup konnte nicht gestartet werden: {error}",
+      "fileNotFound": "Die heruntergeladene Update-Datei wurde nicht gefunden.",
+      "invalidExecutable": "Die Update-Datei ist keine ausführbare .exe-Datei."
+    },
+    "handover": {
+      "installerStartedToast": "Setup-Assistent gestartet. Die App wird nun sauber beendet...",
+      "sha256VerifiedBadge": "SHA-256 geprüft",
+      "downloadedFileLabel": "Heruntergeladene Datei",
+      "targetFolderLabel": "Programmordner",
+      "laterBtn": "Später",
+      "zipTitle": "Update-ZIP bereit",
+      "zipDescVerified": "Update-ZIP heruntergeladen und geprüft. Beende die App und entpacke das Archiv in deinen Programmordner.",
+      "zipDesc": "Update-ZIP heruntergeladen. Beende die App und entpacke das Archiv in deinen Programmordner.",
+      "zipOpenAndQuitBtn": "Ordner öffnen & App beenden",
+      "zipRevealBtn": "Im Explorer anzeigen",
+      "portableTitle": "Neue Portable-Version bereit",
+      "portableDescVerified": "Neue Portable-EXE heruntergeladen und per SHA-256 geprüft. Du kannst sie direkt starten oder im Explorer öffnen, während diese Instanz sauber beendet wird.",
+      "portableDesc": "Neue Portable-EXE heruntergeladen. Du kannst sie direkt starten oder im Explorer öffnen, während diese Instanz sauber beendet wird.",
+      "portableLaunchAndQuitBtn": "Neue Version starten & App beenden",
+      "portableRevealAndQuitBtn": "Im Explorer anzeigen & App beenden"
     }
   },
   "modals": {

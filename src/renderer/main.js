@@ -1,3 +1,4 @@
+import { formatInstallModeInfo } from '../shared/app-update-logic.ts';
 import { buildBundleDraftFromInstalled } from '../shared/bundles-logic.ts';
 import { buildIgnoreEntryFromPackage } from '../shared/ignore-logic.ts';
 import { executeScanMode, SCAN_MODES } from '../shared/scan-orchestrator-logic.ts';
@@ -66,6 +67,7 @@ import {
   state,
   toggleFavorite,
 } from './state.ts';
+import { getAppUpdateBannerDescription, startAppUpdateFlow } from './utils/app-update-ui.ts';
 import { applyTranslationsToDom, getI18nLocale, initRendererI18n, onI18nChange, t } from './utils/i18n.ts';
 import { escapeHTML } from './utils/sanitize.ts';
 
@@ -97,6 +99,9 @@ function setAvailableAppUpdate(updateInfo) {
     currentVersion: updateInfo.currentVersion || state.appVersion || '',
     releaseUrl: updateInfo.releaseUrl || '',
     updateAssetUrl: updateInfo.updateAssetUrl || null,
+    updateAssetName: updateInfo.updateAssetName || null,
+    expectedSha256: updateInfo.expectedSha256 || null,
+    checksumAssetUrl: updateInfo.checksumAssetUrl || null,
     installKind: updateInfo.installKind || 'portable-dir',
     isPortable: Boolean(updateInfo.isPortable),
   };
@@ -127,8 +132,11 @@ function renderHeaderUpdateNotice() {
   }
 
   const currentVer = upd.currentVersion || state.appVersion || '';
+  const targetKind = upd.installKind || (upd.isPortable ? 'portable-exe' : 'portable-dir');
+  const modeInfo = formatInstallModeInfo(targetKind, 'x64', { t });
+  const bannerDesc = getAppUpdateBannerDescription(targetKind, currentVer);
   const primaryActionHtml = upd.updateAssetUrl
-    ? `<button type="button" class="btn btn-primary btn-xs" id="btnBannerInstallAppUpdate">⬆️ ${escapeHTML(t('app.updateBannerNowBtn'))}</button>`
+    ? `<button type="button" class="btn btn-primary btn-xs" id="btnBannerInstallAppUpdate" title="${escapeHTML(modeInfo.updateActionHint)}">⬆️ ${escapeHTML(t('app.updateBannerNowBtn'))}</button>`
     : upd.releaseUrl
       ? `<button type="button" class="btn btn-primary btn-xs" id="btnBannerOpenAppRelease">🎁 ${escapeHTML(t('app.updateBannerGithubBtn'))}</button>`
       : '';
@@ -138,7 +146,7 @@ function renderHeaderUpdateNotice() {
     <div class="app-update-banner" role="status" aria-live="polite">
       <div class="app-update-banner-text">
         <strong>🎁 ${escapeHTML(t('app.updateBannerTitle', { version: upd.latestVersion }))}</strong>
-        <span>${escapeHTML(t('app.updateBannerDesc', { current: currentVer }))}</span>
+        <span>${escapeHTML(bannerDesc)}</span>
       </div>
       <div class="app-update-banner-actions">
         ${primaryActionHtml}
@@ -150,15 +158,9 @@ function renderHeaderUpdateNotice() {
   bannerHost.querySelector('#btnBannerInstallAppUpdate')?.addEventListener('click', async (ev) => {
     const btn = ev.currentTarget;
     if (btn instanceof HTMLButtonElement) btn.disabled = true;
-    showToast(t('settings.updates.downloadingBgToast'), { type: 'info' });
-    const targetKind = upd.installKind || (upd.isPortable ? 'portable-exe' : 'portable-dir');
-    const res = await window.electronAPI.installAppUpdate(upd.updateAssetUrl, targetKind);
-    if (!res?.success && !res?.canceled) {
+    const res = await startAppUpdateFlow(upd);
+    if (!res?.success || res.action !== 'open-installer-and-quit') {
       if (btn instanceof HTMLButtonElement) btn.disabled = false;
-      showToast(t('settings.updates.updateFailedToast', { error: res?.error || t('common.unknownError') }), {
-        type: 'error',
-        duration: 6000,
-      });
     }
   });
 

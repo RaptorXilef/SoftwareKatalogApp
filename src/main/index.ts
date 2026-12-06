@@ -1,13 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { hasTrayStartupArg } from '../shared/background-update-logic.ts';
+import { hasQuitArg, hasTrayStartupArg } from '../shared/background-update-logic.ts';
 import { t } from '../shared/i18n.ts';
 import type { InstalledApp, MainTabId } from '../shared/ipc-contract.ts';
 import { buildExportPolicyPayload, validateImportPolicyPayload } from '../shared/policy-logic.ts';
 import { normalizeCatalogViewMode } from '../shared/unified-packages.ts';
 import { createWindowHibernateController, DEFAULT_TRAY_HIBERNATE_GRACE_MS } from '../shared/window-hibernate-logic.ts';
-import { checkAppUpdate, downloadAndInstallAppUpdate } from './app-updater.ts';
+import {
+  checkAppUpdate,
+  configureAppUpdater,
+  downloadAndInstallAppUpdate,
+  launchAppUpdateFile,
+  quitAppForUpdate,
+  revealAppUpdateFile,
+} from './app-updater.ts';
 import { executeArchiveCleanup, previewArchiveCleanup, setKeepAllVersions } from './archive-cleaner.ts';
 import { checkArchiveTargetCollision, findExistingArchiveLink, linkPackageToArchive } from './archive-linker.ts';
 import { applyWingetMatches, runWingetMatcherScan } from './archive-matcher.ts';
@@ -239,6 +246,7 @@ const APP_USER_MODEL_ID = app.isPackaged
   : 'io.github.raptorxilef.softwarekatalogapp.dev';
 
 const startedInTray = hasTrayStartupArg(process.argv);
+const startedWithQuitArg = hasQuitArg(process.argv);
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let isHibernatingDestroy = false;
@@ -574,6 +582,7 @@ function quitApp(): void {
   windowHibernate.dispose();
   stopBackgroundUpdater();
   destroyTrayService();
+  flushAppLogsSync();
   app.quit();
 }
 
@@ -992,9 +1001,14 @@ function registerIpcHandlers(): void {
 
   // App Self-Update
   handleIpc('check-app-update', () => checkAppUpdate());
-  handleIpc('install-app-update', (_e, url, installKindOrIsPortable) =>
-    downloadAndInstallAppUpdate(url, installKindOrIsPortable)
+  handleIpc('install-app-update', (_e, url, installKindOrIsPortable, opts) =>
+    downloadAndInstallAppUpdate(url, installKindOrIsPortable, opts || {})
   );
+  handleIpc('reveal-app-update-file', (_e, filePath) => revealAppUpdateFile(filePath));
+  handleIpc('launch-app-update-file', (_e, filePath, quitAfterLaunch) =>
+    launchAppUpdateFile(filePath, Boolean(quitAfterLaunch))
+  );
+  handleIpc('quit-app-for-update', (_e, opts) => quitAppForUpdate(opts || {}));
 
   // Sitzungsbasierter Admin-Ausfuehrungsmodus (Elevated Helper)
   handleIpc('admin-session-status', async () => {
@@ -1062,9 +1076,16 @@ function registerIpcHandlers(): void {
   });
 }
 
-if (app.isPackaged && !app.requestSingleInstanceLock()) {
+if (startedWithQuitArg) {
+  // Sendet --quit ueber den Single-Instance-Lock an eine eventuell laufende Hauptinstanz (auch im Tray-Hibernate)
+  if (app.isPackaged) {
+    app.requestSingleInstanceLock();
+  }
+  app.exit(0);
+} else if (app.isPackaged && !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  configureAppUpdater({ onRequestQuit: quitApp });
   configureElevatedHelper({
     resolveWorkerPath: () =>
       resolveDefaultWorkerPath({
@@ -1152,7 +1173,12 @@ if (app.isPackaged && !app.requestSingleInstanceLock()) {
 
   registerIpcHandlers();
 
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine) => {
+    if (hasQuitArg(commandLine)) {
+      appLog.info('lifecycle:quit-arg', 'Beenden ueber --quit-Signal angefordert (inkl. Tray-Hibernate)');
+      quitApp();
+      return;
+    }
     showMainWindow();
   });
 

@@ -6,6 +6,132 @@
   !define APP_ID "io.github.raptorxilef.softwarekatalogapp"
 !endif
 
+!macro customHeader
+  LangString SK_APP_RUNNING_PROMPT ${LANG_ENGLISH} "${PRODUCT_NAME} is currently running (possibly in the system tray).$\r$\n$\r$\nClick OK to close the application automatically and continue the update, or Cancel."
+  LangString SK_APP_RUNNING_PROMPT ${LANG_GERMAN} "${PRODUCT_NAME} läuft derzeit noch (ggf. im Infobereich/Tray).$\r$\n$\r$\nKlicken Sie auf OK, um die Anwendung automatisch zu beenden und die Aktualisierung fortzusetzen, oder auf Abbrechen."
+
+  LangString SK_APP_CLOSING_DETAIL ${LANG_ENGLISH} "Closing running ${PRODUCT_NAME}..."
+  LangString SK_APP_CLOSING_DETAIL ${LANG_GERMAN} "Laufende Anwendung ${PRODUCT_NAME} wird beendet..."
+
+  LangString SK_APP_CANNOT_CLOSE ${LANG_ENGLISH} "${PRODUCT_NAME} could not be closed automatically (for example if it is running as administrator).$\r$\n$\r$\nPlease close ${PRODUCT_NAME} manually via the system tray icon (Right-click -> Quit completely) and run Setup again."
+  LangString SK_APP_CANNOT_CLOSE ${LANG_GERMAN} "${PRODUCT_NAME} konnte nicht automatisch beendet werden (z. B. wenn die App mit Administratorrechten läuft).$\r$\n$\r$\nBitte beenden Sie ${PRODUCT_NAME} manuell über das Tray-Icon (Rechtsklick -> Beenden) und starten Sie das Setup erneut."
+!macroend
+
+; Zuverlaessige Erkennung & zweistufiges Beenden laufender Instanzen (auch im Tray-Hibernate, ohne PowerShell)
+!macro customCheckAppRunning
+  !define SK_CHK_ID ${__LINE__}
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+
+  ${If} ${isUpdated}
+    ; Kurze Pause fuer sauberes Beenden nach Start aus der laufenden App
+    Sleep 500
+  ${EndIf}
+
+  ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
+  ${If} $R0 == 0
+    IfSilent sk_close_app_${SK_CHK_ID} 0
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(SK_APP_RUNNING_PROMPT)" /SD IDOK IDOK sk_close_app_${SK_CHK_ID}
+    ${nsProcess::Unload}
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Pop $R0
+    Quit
+
+    sk_close_app_${SK_CHK_ID}:
+    DetailPrint "$(SK_APP_CLOSING_DETAIL)"
+
+    ; Stufe 1 (Graceful): Installierte App mit --quit sauber beenden (funktioniert auch im Tray-Hibernate)
+    StrCpy $R2 ""
+    ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      StrCpy $R2 "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ${ElseIf} $perUserInstallationFolder != ""
+      ${If} ${FileExists} "$perUserInstallationFolder\${APP_EXECUTABLE_FILENAME}"
+        StrCpy $R2 "$perUserInstallationFolder\${APP_EXECUTABLE_FILENAME}"
+      ${EndIf}
+    ${EndIf}
+    ${If} $R2 == ""
+      ${If} $perMachineInstallationFolder != ""
+        ${If} ${FileExists} "$perMachineInstallationFolder\${APP_EXECUTABLE_FILENAME}"
+          StrCpy $R2 "$perMachineInstallationFolder\${APP_EXECUTABLE_FILENAME}"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+
+    ${If} $R2 != ""
+      nsExec::Exec '"$R2" --quit'
+      Pop $R3
+    ${EndIf}
+
+    ; Zusaetzliches sanftes Beenden per taskkill ohne /F, falls Prozess noch laeuft
+    ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
+    ${If} $R0 == 0
+      nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "${APP_EXECUTABLE_FILENAME}"'
+      Pop $R3
+    ${EndIf}
+
+    ; Warteschleife Stufe 1 (~5 Sekunden in 250ms-Schritten)
+    StrCpy $R1 0
+    sk_wait_graceful_${SK_CHK_ID}:
+      ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
+      ${If} $R0 != 0
+        Goto sk_wait_locks_${SK_CHK_ID}
+      ${EndIf}
+      ${If} $R1 >= 20
+        Goto sk_force_kill_${SK_CHK_ID}
+      ${EndIf}
+      Sleep 250
+      IntOp $R1 $R1 + 1
+      Goto sk_wait_graceful_${SK_CHK_ID}
+
+    ; Stufe 2 (Fallback): Erzwingendes Beenden inklusive Kindprozessen (/F /T)
+    sk_force_kill_${SK_CHK_ID}:
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXECUTABLE_FILENAME}" /T'
+    Pop $R3
+
+    ; Warteschleife Stufe 2 (~3 Sekunden in 250ms-Schritten)
+    StrCpy $R1 0
+    sk_wait_force_${SK_CHK_ID}:
+      ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
+      ${If} $R0 != 0
+        Goto sk_wait_locks_${SK_CHK_ID}
+      ${EndIf}
+      ${If} $R1 >= 12
+        Goto sk_cannot_close_${SK_CHK_ID}
+      ${EndIf}
+      Sleep 250
+      IntOp $R1 $R1 + 1
+      Goto sk_wait_force_${SK_CHK_ID}
+
+    ; Admin-Sonderfall: Prozess laeuft weiterhin (z. B. App als Admin, Setup als Standardnutzer)
+    sk_cannot_close_${SK_CHK_ID}:
+    IfSilent sk_abort_running_${SK_CHK_ID} 0
+    MessageBox MB_OK|MB_ICONSTOP "$(SK_APP_CANNOT_CLOSE)"
+    sk_abort_running_${SK_CHK_ID}:
+    ${nsProcess::Unload}
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Pop $R0
+    SetErrorLevel 1
+    Quit
+
+    ; Kurze Nachlaufpause, damit Windows alle Datei-Locks (EXE/DLL/ASAR) sicher freigibt
+    sk_wait_locks_${SK_CHK_ID}:
+    Sleep 500
+  ${EndIf}
+
+  ${nsProcess::Unload}
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  !undef SK_CHK_ID
+!macroend
+
 !ifndef BUILD_UNINSTALLER
   !include "LogicLib.nsh"
   !include "nsDialogs.nsh"
@@ -17,6 +143,14 @@
   Var CreateStartMenuShortcut
 
   !macro customInit
+    ; Pruefe laufende App direkt beim Start (fuer Per-User / Admin) sowie in der erhoehten UAC-Inner-Instanz,
+    ; da electron-builders installSection.nsh CHECK_APP_RUNNING bei UAC_IsInnerInstance ueberspringt.
+    ${If} ${UAC_IsInnerInstance}
+    ${OrIf} ${UAC_IsAdmin}
+    ${OrIf} $hasPerMachineInstallation != "1"
+      !insertmacro customCheckAppRunning
+    ${EndIf}
+
     ReadRegStr $CreateDesktopShortcut HKCU "Software\SoftwareKatalog" "CreateDesktopShortcut"
 
     ${If} $CreateDesktopShortcut == ""

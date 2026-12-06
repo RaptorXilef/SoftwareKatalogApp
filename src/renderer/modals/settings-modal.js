@@ -32,6 +32,7 @@ import { buildArchiveFilename } from '../../shared/version.ts';
 import { showToast } from '../components/toast.ts';
 import { renderAdminSessionButton, renderAuthHeaderControls } from '../components/toolbar.js';
 import { applyAuthStatus, state } from '../state.ts';
+import { startAppUpdateFlow } from '../utils/app-update-ui.ts';
 import {
   applyI18nState,
   getAvailableLocales,
@@ -1592,6 +1593,7 @@ export async function renderSettingsModal(initialTab = 'general') {
                 <span id="appUpdateStatus" class="muted">${escapeHTML(t('common.checking'))}</span>
                 <button type="button" class="btn btn-ghost btn-xs" id="btnCheckAppUpdate" data-settings-action="check-app-update">🔄 ${escapeHTML(t('settings.updates.checkNowBtn'))}</button>
               </div>
+              <span class="muted">${escapeHTML(installModeInfo.updateActionHint)}</span>
               ${
                 info.installKind === 'installed' && info.dataDir
                   ? `<span class="muted">${escapeHTML(t('settings.updates.dataDirLabel'))} <code>${escapeHTML(info.dataDir)}</code></span>`
@@ -2243,13 +2245,16 @@ export async function renderSettingsModal(initialTab = 'general') {
           currentVersion: res.currentVersion || info.version || '',
           releaseUrl: res.releaseUrl || '',
           updateAssetUrl: res.updateAssetUrl,
+          updateAssetName: res.updateAssetName || null,
+          expectedSha256: res.expectedSha256 || null,
+          checksumAssetUrl: res.checksumAssetUrl || null,
           installKind: res.installKind || info.installKind || 'portable-dir',
           isPortable: Boolean(res.isPortable),
         };
         state.availableAppUpdateVersion = res.latestVersion;
         state.dismissedAppUpdateVersion = null;
         window.dispatchEvent(new CustomEvent('sk-app-update-changed'));
-        liveBox.innerHTML = `<button type="button" class="btn btn-local btn-xs" data-install-app-url="${escapeHTML(res.updateAssetUrl)}" data-install-kind="${escapeHTML(res.installKind || info.installKind || 'portable-dir')}" data-portable="${res.isPortable}">⬆️ ${escapeHTML(t('settings.updates.updateBtn', { version: res.latestVersion }))}</button>`;
+        liveBox.innerHTML = `<button type="button" class="btn btn-local btn-xs" data-install-app-url="${escapeHTML(res.updateAssetUrl)}" data-install-kind="${escapeHTML(res.installKind || info.installKind || 'portable-dir')}" data-portable="${res.isPortable}" title="${escapeHTML(installModeInfo.updateActionHint)}">⬆️ ${escapeHTML(t('settings.updates.updateBtn', { version: res.latestVersion }))}</button>`;
         if (manual) showToast(t('settings.updates.updateToast', { version: res.latestVersion }), { type: 'info' });
       } else if (res?.updateAvailable) {
         state.availableAppUpdate = {
@@ -2785,14 +2790,18 @@ export async function renderSettingsModal(initialTab = 'general') {
     if (installAppBtn instanceof HTMLButtonElement) {
       installAppBtn.disabled = true;
       closeModal();
-      showToast(t('settings.updates.downloadingBgToast'), { type: 'info' });
       const targetInstallKind =
         installAppBtn.dataset.installKind ||
         (installAppBtn.dataset.portable === 'true' ? 'portable-exe' : 'portable-dir');
-      const res = await window.electronAPI.installAppUpdate(installAppBtn.dataset.installAppUrl, targetInstallKind);
-      if (!res.success && !res.canceled) {
-        showToast(t('settings.updates.updateFailedToast', { error: res.error }), { type: 'error', duration: 6000 });
-      }
+      await startAppUpdateFlow({
+        updateAssetUrl: installAppBtn.dataset.installAppUrl,
+        updateAssetName: state.availableAppUpdate?.updateAssetName || null,
+        latestVersion: state.availableAppUpdate?.latestVersion || null,
+        expectedSha256: state.availableAppUpdate?.expectedSha256 || null,
+        checksumAssetUrl: state.availableAppUpdate?.checksumAssetUrl || null,
+        installKind: targetInstallKind,
+        isPortable: installAppBtn.dataset.portable === 'true',
+      });
       return;
     }
 

@@ -1,11 +1,23 @@
-import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { app } from 'electron';
-import { buildUpdatePowerShellScript, selectReleaseAsset } from '../shared/app-update-logic.ts';
+import { app, shell } from 'electron';
+import {
+  type AppUpdateHandoverAction,
+  buildUpdateDownloadFileName,
+  extractExpectedSha256,
+  planAppUpdateHandover,
+  resolveUpdateDownloadDir,
+  selectChecksumAsset,
+  selectReleaseAsset,
+  verifySha256Match,
+} from '../shared/app-update-logic.ts';
+import { t } from '../shared/i18n.ts';
+import type { AppUpdateInstallOptions, AppUpdateInstallResult, IpcResultBase } from '../shared/ipc-contract.ts';
 import { compareVersions } from '../shared/version.ts';
-import { type AppArch, getAppFolder, getInstallInfo, type InstallKind, saveConfig } from './config.ts';
+import { type AppArch, getAppFolder, getConfig, getInstallInfo, type InstallKind, saveConfig } from './config.ts';
 import { createJob } from './jobs.ts';
+import { appLog, flushAppLogsSync } from './logger.ts';
 
 export type CheckAppUpdateResult =
   | {
@@ -15,6 +27,8 @@ export type CheckAppUpdateResult =
       releaseUrl: string;
       updateAssetUrl: string | null;
       updateAssetName: string | null;
+      expectedSha256: string | null;
+      checksumAssetUrl: string | null;
       installKind: InstallKind;
       arch: AppArch;
       isAllUsersInstall: boolean;
@@ -24,12 +38,21 @@ export type CheckAppUpdateResult =
       error: string;
     };
 
-export type DownloadAndInstallAppUpdateResult = {
-  success: boolean;
-  alreadyRunning?: boolean;
-  canceled?: boolean;
-  error?: string;
-};
+let onRequestQuitHandler: (() => void) | null = null;
+let lastDownloadedUpdatePath = '';
+
+export function configureAppUpdater({ onRequestQuit }: { onRequestQuit?: (() => void) | null } = {}): void {
+  onRequestQuitHandler = typeof onRequestQuit === 'function' ? onRequestQuit : null;
+}
+
+function triggerCleanAppQuit(): void {
+  flushAppLogsSync();
+  if (onRequestQuitHandler) {
+    onRequestQuitHandler();
+  } else {
+    app.quit();
+  }
+}
 
 function getErrorMessage(err: unknown, fallback = 'Unbekannter Fehler'): string {
   if (err instanceof Error && err.message) return err.message;
@@ -57,6 +80,71 @@ function resolveUpdateInstallKind(installKindOrIsPortable: unknown): InstallKind
   return getInstallInfo().installKind;
 }
 
+function isWritableDirectory(dirPath: string): boolean {
+  if (!dirPath) return false;
+  const probePath = path.join(dirPath, `.sk-upd-probe-${process.pid}-${Date.now()}`);
+  try {
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+    fs.writeFileSync(probePath, '', 'utf-8');
+    fs.unlinkSync(probePath);
+    return true;
+  } catch {
+    try {
+      if (fs.existsSync(probePath)) fs.unlinkSync(probePath);
+    } catch {
+      // Ignorieren
+    }
+    return false;
+  }
+}
+
+function safeGetElectronPath(name: 'downloads' | 'temp'): string {
+  try {
+    return app.getPath(name) || '';
+  } catch {
+    return '';
+  }
+}
+
+function isAllowedUpdateFilePath(filePath: string): boolean {
+  const clean = String(filePath || '').trim();
+  if (!clean) return false;
+  const resolved = path.resolve(clean);
+  if (lastDownloadedUpdatePath && resolved.toLowerCase() === path.resolve(lastDownloadedUpdatePath).toLowerCase()) {
+    return true;
+  }
+  const allowedRoots = [
+    safeGetElectronPath('downloads'),
+    safeGetElectronPath('temp'),
+    process.env.PORTABLE_EXECUTABLE_DIR || '',
+    getAppFolder(),
+  ]
+    .map((dir) => String(dir || '').trim())
+    .filter(Boolean)
+    .map((dir) => path.resolve(dir).toLowerCase());
+
+  const resolvedLower = resolved.toLowerCase();
+  return allowedRoots.some((root) => resolvedLower === root || resolvedLower.startsWith(`${root}${path.sep}`));
+}
+
+async function fetchChecksumText(checksumUrl: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    const parsed = new URL(checksumUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+    const response = await fetch(parsed.toString(), {
+      headers: { 'User-Agent': 'SoftwareKatalogApp' },
+      redirect: 'follow',
+      signal: signal ?? AbortSignal.timeout(6000),
+    });
+    if (!response.ok) return null;
+    return await response.text();
+  } catch {
+    return null;
+  }
+}
+
 export async function checkAppUpdate(): Promise<CheckAppUpdateResult> {
   try {
     const currentVersion = app.getVersion();
@@ -76,6 +164,25 @@ export async function checkAppUpdate(): Promise<CheckAppUpdateResult> {
     const updateAvailable = Boolean(latestVersion && compareVersions(latestVersion, currentVersion, 0) > 0);
     const assets = Array.isArray(data.assets) ? data.assets : [];
     const selected = selectReleaseAsset(assets, { installKind, arch, platform });
+    const checksumAsset = selected ? selectChecksumAsset(assets, selected.name) : null;
+
+    let expectedSha256 = selected
+      ? extractExpectedSha256({
+          assetName: selected.name,
+          assetDigest: selected.asset.digest ?? null,
+        })
+      : null;
+
+    if (!expectedSha256 && selected && checksumAsset) {
+      const checksumText = await fetchChecksumText(checksumAsset.url);
+      if (checksumText) {
+        expectedSha256 = extractExpectedSha256({
+          assetName: selected.name,
+          checksumText,
+          checksumFileName: checksumAsset.name,
+        });
+      }
+    }
 
     const payload = {
       updateAvailable,
@@ -84,6 +191,8 @@ export async function checkAppUpdate(): Promise<CheckAppUpdateResult> {
       releaseUrl: typeof data.html_url === 'string' ? data.html_url : '',
       updateAssetUrl: selected?.url || null,
       updateAssetName: selected?.name || null,
+      expectedSha256,
+      checksumAssetUrl: checksumAsset?.url || null,
       installKind,
       arch,
       isAllUsersInstall,
@@ -97,6 +206,9 @@ export async function checkAppUpdate(): Promise<CheckAppUpdateResult> {
             latestVersion,
             releaseUrl: payload.releaseUrl,
             updateAssetUrl: payload.updateAssetUrl,
+            updateAssetName: payload.updateAssetName,
+            expectedSha256: payload.expectedSha256,
+            checksumAssetUrl: payload.checksumAssetUrl,
             installKind,
             isPortable: payload.isPortable,
             checkedAt: Date.now(),
@@ -110,156 +222,295 @@ export async function checkAppUpdate(): Promise<CheckAppUpdateResult> {
   }
 }
 
-function launchDetachedPowerShellUpdater(updateScriptPath: string): Promise<void> {
-  if (process.platform === 'win32') {
-    // Ueber cmd start /min vollstaendig aus dem Electron-Prozessbaum loesen, damit app.quit() den Updater nie beendet
-    return new Promise((resolve) => {
-      const launcher = spawn(
-        'cmd.exe',
-        [
-          '/d',
-          '/c',
-          'start',
-          '""',
-          '/min',
-          'powershell.exe',
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-WindowStyle',
-          'Hidden',
-          '-File',
-          updateScriptPath,
-        ],
-        {
-          detached: true,
-          stdio: 'ignore',
-          shell: false,
-          windowsHide: true,
-        }
-      );
-
-      let finished = false;
-      const done = (): void => {
-        if (finished) return;
-        finished = true;
-        resolve();
-      };
-      launcher.once('exit', done);
-      launcher.once('error', done);
-      launcher.unref();
-      setTimeout(done, 1000);
-    });
-  }
-
-  const child = spawn(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-WindowStyle',
-      'Hidden',
-      '-File',
-      updateScriptPath,
-    ],
-    {
-      detached: true,
-      stdio: 'ignore',
-      shell: false,
-      windowsHide: true,
-    }
-  );
-  child.unref();
-  return Promise.resolve();
-}
-
 export async function downloadAndInstallAppUpdate(
   url: string,
-  installKindOrIsPortable?: unknown
-): Promise<DownloadAndInstallAppUpdateResult> {
+  installKindOrIsPortable?: unknown,
+  options: AppUpdateInstallOptions = {}
+): Promise<AppUpdateInstallResult> {
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(String(url || ''));
     if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-      return { success: false, error: 'Ungueltige Update-URL.' };
+      return { success: false, error: t('appUpdate.errors.invalidUrl') };
     }
   } catch {
-    return { success: false, error: 'Ungueltige Update-URL.' };
+    return { success: false, error: t('appUpdate.errors.invalidUrl') };
   }
 
   const installInfo = getInstallInfo();
   const installKind = resolveUpdateInstallKind(installKindOrIsPortable);
-  const tempDir = app.getPath('temp');
-  const fileName =
-    installKind === 'installed'
-      ? 'sk_update_setup.exe'
-      : installKind === 'portable-exe'
-        ? 'sk_update_portable.exe'
-        : 'sk_update.zip';
-  const tempFilePath = path.join(tempDir, fileName);
+  const cachedUpdate = getConfig().lastKnownAppUpdate;
+  const matchesCached = Boolean(cachedUpdate?.updateAssetUrl && cachedUpdate.updateAssetUrl === parsedUrl.toString());
+
+  const version = String(options.version || (matchesCached ? cachedUpdate?.latestVersion : '') || '').trim();
+  const assetName = String(options.assetName || (matchesCached ? cachedUpdate?.updateAssetName : '') || '').trim();
+  let expectedSha256 =
+    typeof options.expectedSha256 === 'string' && options.expectedSha256.trim()
+      ? options.expectedSha256.trim()
+      : matchesCached && typeof cachedUpdate?.expectedSha256 === 'string'
+        ? cachedUpdate.expectedSha256
+        : null;
+  const checksumAssetUrl =
+    typeof options.checksumAssetUrl === 'string' && options.checksumAssetUrl.trim()
+      ? options.checksumAssetUrl.trim()
+      : matchesCached && typeof cachedUpdate?.checksumAssetUrl === 'string'
+        ? cachedUpdate.checksumAssetUrl
+        : null;
+
+  const downloadsDir = safeGetElectronPath('downloads');
+  const tempDir = safeGetElectronPath('temp');
+  const portableDir = String(process.env.PORTABLE_EXECUTABLE_DIR || '').trim();
+  const currentPortableFileName = process.env.PORTABLE_EXECUTABLE_FILE
+    ? path.basename(process.env.PORTABLE_EXECUTABLE_FILE)
+    : '';
+
+  const downloadDirResult = resolveUpdateDownloadDir({
+    installKind,
+    downloadsDir,
+    tempDir,
+    portableDir,
+    isWritableDir: isWritableDirectory,
+  });
+
+  const fileName = buildUpdateDownloadFileName({
+    installKind,
+    assetName,
+    version,
+    url: parsedUrl.toString(),
+    currentPortableFileName,
+  });
+
+  const targetFilePath = path.join(downloadDirResult.dir, fileName);
+  const partFilePath = `${targetFilePath}.part`;
 
   const job = createJob({
     type: 'app-update',
-    title: 'App-Update wird heruntergeladen',
+    title: t('appUpdate.jobs.downloadingTitle'),
     dedupeKey: 'app-update',
     cancelable: true,
   });
   if (!job) return { success: false, alreadyRunning: true };
 
+  let fileStream: fs.WriteStream | null = null;
+
   try {
-    const res = await fetch(parsedUrl.toString(), { redirect: 'follow', signal: job.signal });
+    const res = await fetch(parsedUrl.toString(), {
+      headers: { 'User-Agent': 'SoftwareKatalogApp' },
+      redirect: 'follow',
+      signal: job.signal,
+    });
     if (!res.ok) throw new Error(`HTTP Error ${res.status}`);
-    if (!res.body) throw new Error('Leerer Download-Stream.');
+    if (!res.body) throw new Error(t('appUpdate.errors.emptyStream'));
 
     const total = Number.parseInt(res.headers.get('content-length') || '0', 10);
     let downloaded = 0;
-    const fileStream = fs.createWriteStream(tempFilePath);
+    const sha256Hash = crypto.createHash('sha256');
+    fileStream = fs.createWriteStream(partFilePath);
 
     for await (const chunk of res.body) {
       if (job.signal.aborted) {
         fileStream.destroy();
-        if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+        fileStream = null;
+        if (fs.existsSync(partFilePath)) fs.unlinkSync(partFilePath);
         return { success: false, canceled: true };
       }
-      fileStream.write(chunk);
-      downloaded += chunk.length;
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      sha256Hash.update(buffer);
+      if (!fileStream.write(buffer)) {
+        await new Promise<void>((resolve) => {
+          fileStream?.once('drain', resolve);
+        });
+      }
+      downloaded += buffer.length;
       if (total > 0) {
-        job.update(Math.round((downloaded / total) * 100), 'Lade neue App-Version...');
+        job.update(Math.round((downloaded / total) * 100), t('appUpdate.jobs.downloadingDetail'));
       }
     }
-    await new Promise<void>((r) => fileStream.end(r));
 
-    job.update(100, 'Starte Update & Neustart...');
+    await new Promise<void>((resolve, reject) => {
+      if (!fileStream) {
+        resolve();
+        return;
+      }
+      fileStream.once('error', reject);
+      fileStream.end(() => resolve());
+    });
+    fileStream = null;
 
-    const updateScriptPath = path.join(tempDir, 'sk_update.ps1');
-    const psScript = buildUpdatePowerShellScript({
+    const actualSha256 = sha256Hash.digest('hex').toLowerCase();
+
+    if (!expectedSha256 && checksumAssetUrl) {
+      job.update(100, t('appUpdate.jobs.verifyingChecksum'));
+      const checksumText = await fetchChecksumText(checksumAssetUrl, job.signal);
+      if (checksumText) {
+        const checksumName = path.basename(new URL(checksumAssetUrl).pathname);
+        expectedSha256 = extractExpectedSha256({
+          assetName: assetName || fileName,
+          checksumText,
+          checksumFileName: checksumName,
+        });
+      }
+    }
+
+    let sha256Verified = false;
+    if (expectedSha256) {
+      job.update(100, t('appUpdate.jobs.verifyingChecksum'));
+      const check = verifySha256Match(expectedSha256, actualSha256);
+      if (!check.valid) {
+        if (fs.existsSync(partFilePath)) fs.unlinkSync(partFilePath);
+        const mismatchError = t('appUpdate.errors.sha256Mismatch');
+        appLog.error('app-update:sha256-mismatch', mismatchError, {
+          meta: { expected: check.expected, actual: check.actual, fileName },
+        });
+        job.finish('error', mismatchError, { autoRemoveMs: 8000 });
+        return { success: false, error: mismatchError };
+      }
+      sha256Verified = true;
+    }
+
+    if (fs.existsSync(targetFilePath)) {
+      fs.unlinkSync(targetFilePath);
+    }
+    fs.renameSync(partFilePath, targetFilePath);
+    lastDownloadedUpdatePath = targetFilePath;
+
+    const plan = planAppUpdateHandover({
       installKind,
       isAllUsersInstall: installInfo.isAllUsersInstall,
-      tempFilePath,
-      execPath: process.execPath,
-      portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE || '',
+      filePath: targetFilePath,
       appFolder: getAppFolder(),
-      pid: process.pid,
     });
 
-    // UTF-8 BOM stellt sicher, dass PowerShell 5.1 Sonderzeichen/Umlaute in Pfaden korrekt liest
-    fs.writeFileSync(updateScriptPath, `\uFEFF${psScript}`, 'utf-8');
+    appLog.info('app-update:downloaded', `App-Update bereit (${plan.action}): ${targetFilePath}`, {
+      meta: {
+        action: plan.action,
+        installKind: plan.installKind,
+        downloadSource: downloadDirResult.source,
+        sha256Verified,
+      },
+    });
 
-    await launchDetachedPowerShellUpdater(updateScriptPath);
+    if (plan.action === 'open-installer-and-quit') {
+      job.update(100, t('appUpdate.jobs.launchingInstaller'));
+      // Startet den NSIS-Installer komplett entkoppelt ueber Windows ShellExecute (ohne PowerShell)
+      const openErr = await shell.openPath(targetFilePath);
+      if (openErr) {
+        const errorMsg = t('appUpdate.errors.openInstallerFailed', { error: openErr });
+        appLog.error('app-update:open-installer-failed', errorMsg, { meta: { targetFilePath, openErr } });
+        job.finish('error', errorMsg, { autoRemoveMs: 8000 });
+        return { success: false, error: errorMsg };
+      }
 
-    setTimeout(() => {
-      app.quit();
-      // Sicherheits-Fallback, damit das Setup nie durch haengende Fenster/Handles blockiert wird
-      setTimeout(() => app.exit(0), 2500).unref();
-    }, 300);
-    return { success: true };
+      job.finish('done', t('appUpdate.jobs.installerStarted'), { autoRemoveMs: 4000 });
+      flushAppLogsSync();
+
+      // App sauber beenden (umgeht minimizeToTrayOnClose via quitApp()), damit NSIS keine Dateisperren vorfindet
+      setTimeout(() => {
+        triggerCleanAppQuit();
+      }, 400);
+
+      return {
+        success: true,
+        action: plan.action satisfies AppUpdateHandoverAction,
+        filePath: targetFilePath,
+        appFolder: plan.appFolder,
+        sha256: actualSha256,
+        sha256Verified,
+      };
+    }
+
+    if (plan.action === 'download-and-reveal') {
+      shell.showItemInFolder(targetFilePath);
+      job.finish('done', t('appUpdate.jobs.zipDownloaded'), { autoRemoveMs: 6000 });
+      return {
+        success: true,
+        action: plan.action satisfies AppUpdateHandoverAction,
+        filePath: targetFilePath,
+        appFolder: plan.appFolder,
+        sha256: actualSha256,
+        sha256Verified,
+      };
+    }
+
+    job.finish('done', t('appUpdate.jobs.portableDownloaded'), { autoRemoveMs: 6000 });
+    return {
+      success: true,
+      action: plan.action satisfies AppUpdateHandoverAction,
+      filePath: targetFilePath,
+      appFolder: plan.appFolder,
+      sha256: actualSha256,
+      sha256Verified,
+    };
   } catch (err: unknown) {
+    if (fileStream) {
+      fileStream.destroy();
+      fileStream = null;
+    }
+    try {
+      if (fs.existsSync(partFilePath)) fs.unlinkSync(partFilePath);
+    } catch {
+      // Ignorieren
+    }
     if (isAbortError(err)) return { success: false, canceled: true };
     const message = getErrorMessage(err);
     job.finish('error', message, { autoRemoveMs: 6000 });
     return { success: false, error: message };
   }
+}
+
+export function revealAppUpdateFile(filePath: string): IpcResultBase {
+  const clean = String(filePath || '').trim();
+  if (!clean || !isAllowedUpdateFilePath(clean) || !fs.existsSync(clean)) {
+    return { success: false, error: t('appUpdate.errors.fileNotFound') };
+  }
+  shell.showItemInFolder(clean);
+  return { success: true };
+}
+
+export async function launchAppUpdateFile(filePath: string, quitAfterLaunch = false): Promise<IpcResultBase> {
+  const clean = String(filePath || '').trim();
+  if (!clean || !isAllowedUpdateFilePath(clean) || !fs.existsSync(clean)) {
+    return { success: false, error: t('appUpdate.errors.fileNotFound') };
+  }
+  if (!clean.toLowerCase().endsWith('.exe')) {
+    return { success: false, error: t('appUpdate.errors.invalidExecutable') };
+  }
+
+  const openErr = await shell.openPath(clean);
+  if (openErr) {
+    return { success: false, error: t('appUpdate.errors.openInstallerFailed', { error: openErr }) };
+  }
+
+  if (quitAfterLaunch) {
+    flushAppLogsSync();
+    setTimeout(() => {
+      triggerCleanAppQuit();
+    }, 400);
+  }
+  return { success: true };
+}
+
+export async function quitAppForUpdate(
+  opts: { revealFilePath?: string; openFolderPath?: string } = {}
+): Promise<IpcResultBase> {
+  if (opts.revealFilePath) {
+    const clean = String(opts.revealFilePath).trim();
+    if (clean && isAllowedUpdateFilePath(clean) && fs.existsSync(clean)) {
+      shell.showItemInFolder(clean);
+    }
+  } else if (opts.openFolderPath) {
+    const cleanDir = String(opts.openFolderPath).trim();
+    if (cleanDir && isAllowedUpdateFilePath(cleanDir) && fs.existsSync(cleanDir)) {
+      const openErr = await shell.openPath(cleanDir);
+      if (openErr) {
+        return { success: false, error: openErr };
+      }
+    }
+  }
+
+  flushAppLogsSync();
+  setTimeout(() => {
+    triggerCleanAppQuit();
+  }, 300);
+  return { success: true };
 }

@@ -11,7 +11,10 @@
     "updatePill": "App Update v{version}",
     "loadFailed": "Could not load catalog: {error}",
     "updateBannerTitle": "New App Update available: v{version}",
-    "updateBannerDesc": "Installed: v{current} - click Update now to install automatically.",
+    "updateBannerDesc": "Installed: v{current} - click Update now to download the update.",
+    "updateBannerDescInstalled": "Installed: v{current} - click Update now to download and launch the setup wizard.",
+    "updateBannerDescPortableExe": "Installed: v{current} - click Update now to download and verify the new portable EXE.",
+    "updateBannerDescPortableDir": "Installed: v{current} - click Update now to download the update ZIP and show it in Explorer.",
     "updateBannerNowBtn": "Update now",
     "updateBannerGithubBtn": "View on GitHub",
     "updateBannerDismissTitle": "Dismiss update notice"
@@ -643,7 +646,44 @@
       "portableDirPackagedDetail": "Extracted ZIP archive",
       "portableDirDevDetail": "Development mode",
       "portableDirPackagedShort": "Portable (ZIP) - {arch}",
-      "portableDirDevShort": "Dev - {arch}"
+      "portableDirDevShort": "Dev - {arch}",
+      "updateHintInstalled": "Downloads and verifies the setup wizard, then launches the update.",
+      "updateHintPortableExe": "Downloads the new versioned portable EXE and lets you launch it or open it in Explorer.",
+      "updateHintPortableDir": "Downloads the update ZIP and reveals it in Explorer for safe extraction."
+    },
+    "jobs": {
+      "downloadingTitle": "Downloading app update",
+      "downloadingDetail": "Downloading new app version...",
+      "verifyingChecksum": "Verifying SHA-256 checksum...",
+      "launchingInstaller": "Launching setup wizard...",
+      "installerStarted": "Setup wizard started - closing app...",
+      "zipDownloaded": "Update ZIP downloaded and revealed in Explorer.",
+      "portableDownloaded": "New portable EXE downloaded."
+    },
+    "errors": {
+      "invalidUrl": "Invalid update URL.",
+      "emptyStream": "Empty download stream.",
+      "sha256Mismatch": "SHA-256 verification failed: the downloaded file does not match the release checksum and was discarded.",
+      "openInstallerFailed": "Could not launch setup: {error}",
+      "fileNotFound": "The downloaded update file could not be found.",
+      "invalidExecutable": "The update file is not a valid .exe executable."
+    },
+    "handover": {
+      "installerStartedToast": "Setup wizard started. Closing the app cleanly...",
+      "sha256VerifiedBadge": "SHA-256 verified",
+      "downloadedFileLabel": "Downloaded file",
+      "targetFolderLabel": "Program folder",
+      "laterBtn": "Later",
+      "zipTitle": "Update ZIP Ready",
+      "zipDescVerified": "Update ZIP downloaded and verified. Quit the app and extract the archive into your program folder.",
+      "zipDesc": "Update ZIP downloaded. Quit the app and extract the archive into your program folder.",
+      "zipOpenAndQuitBtn": "Open Folder & Quit App",
+      "zipRevealBtn": "Show in Explorer",
+      "portableTitle": "New Portable Version Ready",
+      "portableDescVerified": "New portable EXE downloaded and verified via SHA-256. You can launch it directly or show it in Explorer while this instance closes cleanly.",
+      "portableDesc": "New portable EXE downloaded. You can launch it directly or show it in Explorer while this instance closes cleanly.",
+      "portableLaunchAndQuitBtn": "Launch New Version & Quit App",
+      "portableRevealAndQuitBtn": "Show in Explorer & Quit App"
     }
   },
   "modals": {

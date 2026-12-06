@@ -342,6 +342,19 @@ export function hasTrayStartupArg(argv: unknown = []): boolean {
   });
 }
 
+/**
+ * Prueft, ob die App mit dem Argument --quit aufgerufen wurde (z. B. durch den NSIS-Installer).
+ */
+export function hasQuitArg(argv: unknown = []): boolean {
+  if (!Array.isArray(argv)) return false;
+  return argv.some((arg) => {
+    const clean = String(arg || '')
+      .trim()
+      .toLowerCase();
+    return clean === '--quit';
+  });
+}
+
 function tr(
   translateFn: TranslateFn | undefined,
   key: string,
