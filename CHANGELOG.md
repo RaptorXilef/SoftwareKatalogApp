@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.40.1](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.40.0...v1.40.1) (2026-12-06)
+
+### 🐛 Bug Fixes
+
+* **nsis:** resolve warning 6040, add 2s pre-wait loop, and shorten updater quit delay ([bea4738](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/bea473897f3676f4fab321a18186b10cf6ee7b44))
+
+### ⚙️ Refactoring
+
+* **updater:** replace PowerShell app updater with shell handover and harden NSIS running-app check ([6a80d9c](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/6a80d9c8e2081da1e12a5a59fda1f28fbc8a5823))
+
 ## [1.40.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.39.0...v1.40.0) (2026-12-05)
 
 ### 🚀 Features
