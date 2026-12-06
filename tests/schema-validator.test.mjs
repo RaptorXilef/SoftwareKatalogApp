@@ -47,6 +47,42 @@ describe('schema-validator', () => {
     assert.ok(res.warnings.length >= 5);
   });
 
+  it('akzeptiert eine leere Archiv-Konfiguration (archivePaths: [], targetPath: "") ohne Warnungen', () => {
+    const defaults = {
+      targetPath: '../software',
+      archivePaths: ['../software'],
+      nestedDepth: 1,
+      versionCompareDepth: 3,
+      silentInstall: false,
+      enabledProviders: ['winget'],
+    };
+
+    const explicitEmpty = validateConfigJson(
+      {
+        schemaVersion: SCHEMA_VERSIONS.config,
+        archivePaths: [],
+        targetPath: '',
+      },
+      defaults
+    );
+    assert.equal(explicitEmpty.valid, true);
+    assert.deepEqual(explicitEmpty.warnings, []);
+    assert.deepEqual(explicitEmpty.data.archivePaths, []);
+    assert.equal(explicitEmpty.data.targetPath, '');
+
+    const archivePathsEmptyOnly = validateConfigJson(
+      {
+        schemaVersion: SCHEMA_VERSIONS.config,
+        archivePaths: [],
+      },
+      defaults
+    );
+    assert.equal(archivePathsEmptyOnly.valid, true);
+    assert.deepEqual(archivePathsEmptyOnly.warnings, []);
+    assert.deepEqual(archivePathsEmptyOnly.data.archivePaths, []);
+    assert.equal(archivePathsEmptyOnly.data.targetPath, '');
+  });
+
   it('validiert state.json und bereinigt kaputte Maps/Arrays', () => {
     const res = validateStateJson(
       {

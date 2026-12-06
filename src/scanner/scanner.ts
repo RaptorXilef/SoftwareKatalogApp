@@ -234,8 +234,8 @@ function isDirReachable(absPath: string): boolean {
 async function loadConfig(): Promise<ScannerResolvedConfig> {
   const configPath = path.join(DATA_DIR, 'config.json');
   const config: ScannerBaseConfig = {
-    archivePaths: ['../software'],
-    targetPath: '../software',
+    archivePaths: [],
+    targetPath: '',
     jsonPath: 'catalog.json',
     scanNested: false,
     nestedDepth: 1,
@@ -254,7 +254,7 @@ async function loadConfig(): Promise<ScannerResolvedConfig> {
       if (Array.isArray(readRes.data.archivePaths)) {
         config.archivePaths = readRes.data.archivePaths.filter((p): p is string => typeof p === 'string');
       }
-      if (typeof readRes.data.targetPath === 'string' && readRes.data.targetPath) {
+      if (typeof readRes.data.targetPath === 'string') {
         config.targetPath = readRes.data.targetPath;
       }
       if (typeof readRes.data.jsonPath === 'string' && readRes.data.jsonPath) {
@@ -287,7 +287,7 @@ async function loadConfig(): Promise<ScannerResolvedConfig> {
   return {
     ...config,
     ROOTS: roots,
-    ROOT_DIR: roots[0].absPath,
+    ROOT_DIR: roots[0]?.absPath || '',
     OUTPUT_FILE: resolvedJson,
   };
 }
@@ -595,9 +595,9 @@ async function parseSoftwareMetadata(
   const relLastFiles = lastFiles.map(toRel);
   const effectiveRoot: ScannerArchiveRoot = rootInfo || {
     index: 0,
-    rawPath: config.targetPath || '../software',
+    rawPath: config.targetPath || '',
     absPath: config.ROOT_DIR,
-    label: getArchiveRootLabel(config.targetPath || '../software', 0),
+    label: getArchiveRootLabel(config.targetPath || '', 0),
   };
   const lastFileSources: Record<string, ScannerFileSourceEntry> = {};
   for (const relF of relLastFiles) {
@@ -971,6 +971,14 @@ async function runSingleScan(config: ScannerResolvedConfig, singleTarget: string
 async function run(): Promise<void> {
   await fs.mkdir(DATA_DIR, { recursive: true });
   const config = await loadConfig();
+
+  if (config.ROOTS.length === 0) {
+    if (!SINGLE_TARGET) {
+      await writeCatalogAtomic(config.OUTPUT_FILE, []);
+    }
+    console.log('Kein Archiv-Pfad konfiguriert - Archiv-Scan uebersprungen.');
+    return;
+  }
 
   // Blitzschneller Einzelordner-Rescan (z. B. direkt nach Web-Download)
   if (SINGLE_TARGET) {

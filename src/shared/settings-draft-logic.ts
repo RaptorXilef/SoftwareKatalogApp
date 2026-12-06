@@ -498,7 +498,7 @@ export function buildSettingsSavePlan(
     archiveSaveMode: current.archiveSaveMode,
     autoEnrichArchiveMeta: current.autoEnrichArchiveMeta,
     archivePaths: current.archivePaths,
-    targetPath: current.archivePaths[0] || '../software',
+    targetPath: current.archivePaths[0] || '',
     scanNested: current.scanNested,
     nestedDepth: current.nestedDepth,
     visibleHiddenCats: current.visibleHiddenCats,
@@ -528,8 +528,9 @@ export function buildSettingsSavePlan(
   };
 
   const needsRescan =
-    initial.archivePaths.join('|') !== current.archivePaths.join('|') ||
-    initial.autoExtensions.join(',') !== current.autoExtensions.join(',');
+    current.archivePaths.length > 0 &&
+    (initial.archivePaths.join('|') !== current.archivePaths.join('|') ||
+      initial.autoExtensions.join(',') !== current.autoExtensions.join(','));
 
   const initialEnabledSet = new Set(initial.enabledProviders);
   const currentEnabledSet = new Set(current.enabledProviders);

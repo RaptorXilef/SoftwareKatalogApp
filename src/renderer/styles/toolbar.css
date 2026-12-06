@@ -231,7 +231,12 @@
     color 0.15s ease,
     border-color 0.15s ease;
 
-  &:hover {
+  &:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  &:hover:not(:disabled) {
     color: var(--text);
   }
 
@@ -277,22 +282,41 @@
   }
 }
 
-.toolbar {
+.sticky-top-stack {
   position: sticky;
   top: 0;
   z-index: 80;
   background: color-mix(in srgb, var(--bg) 94%, transparent);
   backdrop-filter: blur(10px);
-  margin: 0 -24px 20px;
-  padding: 12px 24px;
+  margin: 0 -24px;
+  padding: 0 24px;
+  display: flex;
+  flex-direction: column;
   border-bottom: 1px solid transparent;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+
+  &:has(> :not([hidden])) {
+    margin-bottom: 16px;
+  }
+
+  &:has(> #mainToolbar[hidden]):has(> :not([hidden])) {
+    padding-top: 8px;
+  }
+
+  &.shrink:has(> :not([hidden])) {
+    border-bottom-color: var(--border);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  }
+}
+
+.toolbar {
+  padding: 12px 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  transition:
-    padding 0.2s ease,
-    border-color 0.2s ease,
-    box-shadow 0.2s ease;
+  transition: padding 0.2s ease;
 }
 
 .toolbar-primary {
@@ -434,7 +458,12 @@
   padding: 8px 10px;
   cursor: pointer;
 
-  &:hover {
+  &:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  &:hover:not(:disabled) {
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: var(--accent);
   }
@@ -514,9 +543,7 @@
 }
 
 .toolbar.shrink {
-  padding: 8px 24px;
-  border-bottom-color: var(--border);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  padding: 8px 0;
 
   & .tags-drawer {
     display: none;

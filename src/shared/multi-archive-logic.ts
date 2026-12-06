@@ -283,6 +283,7 @@ export function normalizePathKey(
 /**
  * Migriert und normalisiert `archivePaths` aus beliebigen Config-Objekten.
  * Behaelt Prioritaetsreihenfolge bei, entfernt Leer- und Duplikat-Eintraege.
+ * Eine leere Liste (`[]`) ist explizit gueltig (Betrieb ohne Software-Archiv).
  * Abwaertskompatibilitaet: `{ targetPath: '...' }` -> `['...']`.
  */
 export function normalizeArchivePaths(
@@ -291,20 +292,18 @@ export function normalizeArchivePaths(
 ): string[] {
   const candidates: string[] = [];
 
-  if (isReadonlyArray(rawConfig?.archivePaths) && rawConfig.archivePaths.length > 0) {
+  if (isReadonlyArray(rawConfig?.archivePaths)) {
     for (const entry of rawConfig.archivePaths) {
       if (typeof entry === 'string' && entry.trim()) {
         candidates.push(entry.trim());
       }
     }
-  }
-
-  if (candidates.length === 0 && typeof rawConfig?.targetPath === 'string' && rawConfig.targetPath.trim()) {
+  } else if (typeof rawConfig?.targetPath === 'string' && rawConfig.targetPath.trim()) {
     candidates.push(rawConfig.targetPath.trim());
   }
 
   if (candidates.length === 0) {
-    return ['../software'];
+    return [];
   }
 
   const seen = new Set<string>();
@@ -316,7 +315,17 @@ export function normalizeArchivePaths(
     result.push(p);
   }
 
-  return result.length > 0 ? result : ['../software'];
+  return result;
+}
+
+/**
+ * Prueft, ob mindestens ein Archiv-Pfad in der Konfiguration hinterlegt ist.
+ */
+export function hasConfiguredArchive(
+  rawConfig: ArchivePathsConfigInput | null | undefined,
+  opts: PathNormalizationOptions = {}
+): boolean {
+  return normalizeArchivePaths(rawConfig, opts).length > 0;
 }
 
 /**

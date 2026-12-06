@@ -165,8 +165,8 @@ const DATA_BACKUP_DIRNAME = 'data-backup';
 const DATA_BACKUP_FILES = ['config.json', 'bundles.json', 'ignored-updates.json', 'admin-policy.json', 'catalog.json'];
 
 const DEFAULT_CONFIG = {
-  archivePaths: ['../software'],
-  targetPath: '../software',
+  archivePaths: [] as string[],
+  targetPath: '',
   jsonPath: 'catalog.json',
   customScriptPath: '', // Leer = eingebauter Scanner unter src/scanner/scanner.ts bzw. resources/scanner.mjs
   scanNested: false,
@@ -685,9 +685,10 @@ export function getConfig(): ResolvedAppConfig {
     }
   }
 
-  // Multi-Root Migration & Prioritaetsnormalisierung (targetPath bleibt Alias auf archivePaths[0])
-  const archivePaths = normalizeArchivePaths(rawConfig.archivePaths || rawConfig.targetPath ? rawConfig : config);
-  const targetPath = archivePaths[0];
+  // Multi-Root Migration & Prioritaetsnormalisierung (targetPath bleibt Alias auf archivePaths[0]; leer = Betrieb ohne Archiv)
+  const hasExplicitArchiveConfig = Object.hasOwn(rawConfig, 'archivePaths') || Object.hasOwn(rawConfig, 'targetPath');
+  const archivePaths = normalizeArchivePaths(hasExplicitArchiveConfig ? rawConfig : config);
+  const targetPath = archivePaths[0] || '';
   const archiveRootsStatus = archivePaths.map((rawP, idx) => inspectArchiveRootPath(rawP, idx, { useCache: true }));
   const absArchivePaths = archiveRootsStatus.map((r) => r.absPath);
   const primaryAbsTargetPath = absArchivePaths[0] || '';
@@ -832,20 +833,26 @@ function prepareConfigWritePayload(newSettings: Record<string, unknown> = {}): P
     merged.providerSettings = normalizeProviderSettings(merged.providerSettings);
   }
 
-  // Synchronisiere archivePaths und legacy Alias targetPath
+  // Synchronisiere archivePaths und legacy Alias targetPath (leer erlaubt = Betrieb ohne Archiv)
   if (Array.isArray(newSettings?.archivePaths)) {
     const normalized = normalizeArchivePaths({ archivePaths: newSettings.archivePaths });
     merged.archivePaths = normalized;
-    merged.targetPath = normalized[0];
-  } else if (typeof newSettings?.targetPath === 'string' && newSettings.targetPath.trim()) {
-    const rest = Array.isArray(current.archivePaths) ? current.archivePaths.slice(1) : [];
-    const normalized = normalizeArchivePaths({ archivePaths: [newSettings.targetPath, ...rest] });
-    merged.archivePaths = normalized;
-    merged.targetPath = normalized[0];
+    merged.targetPath = normalized[0] || '';
+  } else if (typeof newSettings?.targetPath === 'string') {
+    const cleanTarget = newSettings.targetPath.trim();
+    if (cleanTarget) {
+      const rest = Array.isArray(current.archivePaths) ? current.archivePaths.slice(1) : [];
+      const normalized = normalizeArchivePaths({ archivePaths: [cleanTarget, ...rest] });
+      merged.archivePaths = normalized;
+      merged.targetPath = normalized[0] || '';
+    } else {
+      merged.archivePaths = [];
+      merged.targetPath = '';
+    }
   } else {
     const normalized = normalizeArchivePaths(merged);
     merged.archivePaths = normalized;
-    merged.targetPath = normalized[0];
+    merged.targetPath = normalized[0] || '';
   }
 
   const ignoreKeys = new Set([

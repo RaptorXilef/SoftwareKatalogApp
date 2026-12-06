@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { hasQuitArg, hasTrayStartupArg } from '../shared/background-update-logic.ts';
 import { t } from '../shared/i18n.ts';
 import type { InstalledApp, MainTabId } from '../shared/ipc-contract.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import { buildExportPolicyPayload, validateImportPolicyPayload } from '../shared/policy-logic.ts';
 import { normalizeCatalogViewMode } from '../shared/unified-packages.ts';
 import { createWindowHibernateController, DEFAULT_TRAY_HIBERNATE_GRACE_MS } from '../shared/window-hibernate-logic.ts';
@@ -727,6 +728,9 @@ function registerIpcHandlers(): void {
   handleIpc('save-meta-json', (_e, targetPath, data) => saveMetaJson(targetPath, data));
 
   handleIpc('add-software', async () => {
+    if (!hasConfiguredArchive(getConfig())) {
+      return { success: false, error: t('toasts.noArchiveConfigured') };
+    }
     const defaultPath = resolvePreferredArchiveDialogPath();
     const { canceled, filePaths } = await showOpenDialogAnchored({
       title: t('dialogs.addSoftwareTitle'),

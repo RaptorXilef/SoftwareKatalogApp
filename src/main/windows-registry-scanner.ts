@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserWindow } from 'electron';
+import { t } from '../shared/i18n.ts';
 import {
   isCrypticStoreId,
   isUnknownVersionString,
@@ -9,6 +10,7 @@ import {
   pickBestDisplayName,
 } from '../shared/installed-merger.ts';
 import type { CatalogItem, InstalledApp, InstalledScanResult, ProviderBinding } from '../shared/ipc-contract.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import {
   clusterInstalledPackages,
   mergeProviderBindings,
@@ -123,9 +125,13 @@ export async function scanLocalVersions({
   itemIds?: string[] | null;
   silent?: boolean;
 } = {}): Promise<ScanLocalVersionsResult> {
-  const { installedVersions, verifiedUpdateVersions } = getConfig();
+  const cfg = getConfig();
+  const { installedVersions, verifiedUpdateVersions } = cfg;
+  if (!hasConfiguredArchive(cfg)) {
+    return { success: true, count: 0, versions: installedVersions || {} };
+  }
   const data = await readCatalogItemsAsync();
-  if (data.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
+  if (data.length === 0) return { success: true, count: 0, versions: installedVersions || {} };
 
   let job: JobHandle | null = null;
   if (!silent) {
@@ -464,6 +470,9 @@ export async function autoDetectPath(
 export async function autoDetectAllMissingPaths(
   catalogItems: readonly CatalogItem[]
 ): Promise<AutoDetectAllMissingPathsResult> {
+  if (!hasConfiguredArchive(getConfig())) {
+    return { success: false, error: t('toasts.noArchiveConfigured') };
+  }
   const targets = catalogItems.filter(
     (i) => (!i.softwareType || i.softwareType === 'default') && (!i.autoPaths || i.autoPaths.length === 0)
   );

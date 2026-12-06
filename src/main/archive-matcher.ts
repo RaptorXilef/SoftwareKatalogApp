@@ -9,12 +9,13 @@ import {
   matchArchiveWithInstalledWinget,
   type WingetSearchResultLike,
 } from '../shared/archive-matcher-logic.ts';
-import { getI18nLocale } from '../shared/i18n.ts';
+import { getI18nLocale, t } from '../shared/i18n.ts';
 import { mergeInstalledSoftware } from '../shared/installed-merger.ts';
 import type { CatalogItem } from '../shared/ipc-contract.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.ts';
 import { loadCatalogWithLiveStatus } from './catalog-service.ts';
-import { isInsideTargetDir } from './config.ts';
+import { getConfig, isInsideTargetDir } from './config.ts';
 import { createJob } from './jobs.ts';
 import { wingetProvider } from './providers/winget-provider.ts';
 import { readJsonWithBackupSync, writeJsonAtomicSync } from './safe-json-store.ts';
@@ -138,6 +139,9 @@ export async function runWingetMatcherScan({
 }: {
   includeStage2?: boolean;
 } = {}): Promise<WingetMatcherScanResult> {
+  if (!hasConfiguredArchive(getConfig())) {
+    return { success: false, error: t('toasts.noArchiveConfigured') };
+  }
   const job = createJob({
     type: 'winget-matcher',
     title: 'Winget-IDs zuordnen',

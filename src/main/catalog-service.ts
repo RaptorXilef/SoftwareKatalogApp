@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { dialog } from 'electron';
+import { t } from '../shared/i18n.ts';
 import { buildPersistentIconIndexKeys, createIconCacheIndex, type IconCacheIndex } from '../shared/icon-cache-store.ts';
 import type { CatalogItem, InstalledApp, ProviderBinding, RejectedProviderBinding } from '../shared/ipc-contract.ts';
 import {
@@ -13,6 +14,7 @@ import {
   normalizeMatchAliases,
   reconcileEditedMetaJson,
 } from '../shared/meta-enrichment-logic.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import {
   deriveManualBindingsFromItem,
   isBindingRejected,
@@ -280,7 +282,9 @@ function enrichCatalogItemBase(
  * fuer IPC-Handler (`load-catalog`) und Scans (`scanInstalledSoftware`).
  */
 export async function loadCatalogWithLiveStatusAsync(): Promise<CatalogItem[]> {
-  const { appFolder, installedVersions, verifiedUpdateVersions } = getConfig();
+  const cfg = getConfig();
+  if (!hasConfiguredArchive(cfg)) return [];
+  const { appFolder, installedVersions, verifiedUpdateVersions } = cfg;
   const userDataFolder = getUserDataFolder();
 
   try {
@@ -312,7 +316,9 @@ export async function loadCatalogWithLiveStatusAsync(): Promise<CatalogItem[]> {
 }
 
 export function loadCatalogWithLiveStatus(): CatalogItem[] {
-  const { appFolder, installedVersions, verifiedUpdateVersions } = getConfig();
+  const cfg = getConfig();
+  if (!hasConfiguredArchive(cfg)) return [];
+  const { appFolder, installedVersions, verifiedUpdateVersions } = cfg;
   const userDataFolder = getUserDataFolder();
 
   try {
@@ -935,6 +941,12 @@ export async function saveMetaJson(targetPath: string, data: unknown): Promise<S
 }
 
 export async function createSoftwareEntry(targetDir: string): Promise<SimpleServiceResult> {
+  if (!hasConfiguredArchive(getConfig())) {
+    return {
+      success: false,
+      error: t('toasts.noArchiveConfigured'),
+    };
+  }
   if (!isInsideTargetDir(targetDir)) {
     return {
       success: false,
@@ -1041,7 +1053,11 @@ export async function deleteMediaFile(targetPath: string, mediaFilePath: string)
 
 export async function resetAllPaths(type: 'auto' | 'manual' | string): Promise<SimpleServiceResult> {
   try {
-    const { appFolder } = getConfig();
+    const cfg = getConfig();
+    if (!hasConfiguredArchive(cfg)) {
+      return { success: false, error: t('toasts.noArchiveConfigured') };
+    }
+    const { appFolder } = cfg;
     const catData = readCatalogItemsSync();
     if (catData.length === 0) return { success: false, error: 'Katalog nicht gefunden.' };
     let modified = 0;

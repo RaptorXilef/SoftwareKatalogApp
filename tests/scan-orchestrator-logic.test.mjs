@@ -203,4 +203,50 @@ describe('scan-orchestrator-logic: Strikte Isolation der 4 Scan-Modi', () => {
     assert.equal(newPkg.isInstalled, true);
     assert.equal(getPackageStatus(newPkg).hasInstalledUpdate, true);
   });
+
+  it('ueberspringt Archiv-Schritte sauber, wenn kein Archiv-Pfad konfiguriert ist (hasArchive: false)', async () => {
+    // 1. ALL: kein Archiv-Scan, kein scanLocalVersions, kein checkWebVersions - aber PC-Scan & reloadUI
+    const allRun = createTrackedDeps();
+    const allRes = await executeScanMode(SCAN_MODES.ALL, { ...allRun.deps, hasArchive: false });
+    assert.equal(allRes.mode, 'all');
+    assert.deepEqual(allRes.archiveRes, { success: true, skipped: true });
+    assert.deepEqual(allRes.localRes, { success: true, count: 0, skipped: true });
+    assert.deepEqual(allRes.webRes, { success: true, count: 0, skipped: true });
+    assert.equal(allRes.pcRes.success, true);
+    assert.deepEqual(
+      allRun.calls.map((c) => c.fn),
+      ['ensureProvidersChecked', 'scanInstalled', 'reloadUI']
+    );
+
+    // 2. PC_ONLY: kein scanLocalVersions
+    const pcRun = createTrackedDeps();
+    const pcRes = await executeScanMode(SCAN_MODES.PC_ONLY, { ...pcRun.deps, hasArchive: false });
+    assert.equal(pcRes.mode, 'pc-only');
+    assert.equal(pcRes.pcRes.success, true);
+    assert.deepEqual(pcRes.localRes, { success: true, count: 0, skipped: true });
+    assert.deepEqual(
+      pcRun.calls.map((c) => c.fn),
+      ['ensureProvidersChecked', 'scanInstalled', 'reloadUI']
+    );
+
+    // 3. ONLINE_ONLY: kein checkWebVersions, aber checkOnlineProviderUpgrades & reloadUI
+    const onlineRun = createTrackedDeps();
+    const onlineRes = await executeScanMode(SCAN_MODES.ONLINE_ONLY, { ...onlineRun.deps, hasArchive: false });
+    assert.equal(onlineRes.mode, 'online-only');
+    assert.deepEqual(onlineRes.webRes, { success: true, count: 0, skipped: true });
+    assert.equal(onlineRes.onlineProviderRes.stats.updatesAvailable, 2);
+    assert.deepEqual(
+      onlineRun.calls.map((c) => c.fn),
+      ['ensureProvidersChecked', 'checkOnlineProviderUpgrades', 'reloadUI']
+    );
+
+    // 4. ARCHIVE_ONLY: kein Scan, saubere noArchive-Rueckmeldung
+    const archiveRun = createTrackedDeps();
+    const archiveRes = await executeScanMode(SCAN_MODES.ARCHIVE_ONLY, { ...archiveRun.deps, hasArchive: false });
+    assert.equal(archiveRes.mode, 'archive-only');
+    assert.equal(archiveRes.archiveRes.success, false);
+    assert.equal(archiveRes.archiveRes.skipped, true);
+    assert.equal(archiveRes.archiveRes.noArchive, true);
+    assert.deepEqual(archiveRun.calls, []);
+  });
 });

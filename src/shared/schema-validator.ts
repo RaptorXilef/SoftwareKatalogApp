@@ -218,7 +218,11 @@ export function validateConfigJson(
       warnings.push('config.json: field "archivePaths" must be an array, reset to default');
       out.archivePaths = Array.isArray(defaults.archivePaths) ? [...defaults.archivePaths] : [];
     } else {
-      out.archivePaths = asStringArray(raw.archivePaths);
+      const cleanedArchivePaths = asStringArray(raw.archivePaths);
+      out.archivePaths = cleanedArchivePaths;
+      if (cleanedArchivePaths.length === 0 && raw.targetPath === undefined) {
+        out.targetPath = '';
+      }
     }
   }
 

@@ -2,8 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserWindow, type DownloadItem, dialog, session } from 'electron';
+import { t } from '../shared/i18n.ts';
 import type { CatalogItem, ProviderBinding } from '../shared/ipc-contract.ts';
-import { resolveBestArchivePath } from '../shared/multi-archive-logic.ts';
+import { hasConfiguredArchive, resolveBestArchivePath } from '../shared/multi-archive-logic.ts';
 import {
   deriveManualBindingsFromItem,
   mergeProviderBindings,
@@ -530,8 +531,11 @@ export async function checkAllWebVersions({
   runAutoResolve?: boolean;
 } = {}): Promise<CheckAllWebVersionsResult> {
   const cfg = getConfig();
+  if (!hasConfiguredArchive(cfg)) {
+    return { success: true, count: 0 };
+  }
   const { absJsonPath, appFolder } = cfg;
-  if (!fs.existsSync(absJsonPath)) return { success: false, error: 'Katalog nicht gefunden.' };
+  if (!fs.existsSync(absJsonPath)) return { success: true, count: 0 };
 
   let job: JobHandle | null = null;
   if (!silent) {
@@ -1087,6 +1091,12 @@ export async function downloadWebUpdate(
   }: DownloadWebUpdateOptions = {}
 ): Promise<DownloadWebUpdateResult> {
   const cfg = getConfig();
+  if (!hasConfiguredArchive(cfg)) {
+    return {
+      success: false,
+      error: t('toasts.noArchiveConfigured'),
+    };
+  }
   const targetSoftwareDir = resolveBestArchivePath(item, {
     archiveRoots: cfg.absArchivePaths,
     pathExists: (p) => fs.existsSync(p),

@@ -11,6 +11,7 @@ import {
   getTotalDevPendingUpdates,
   getUpdateScope,
   getUsableProviders,
+  hasConfiguredArchivePath,
   isDevTabEnabled,
   isItemVisibleForTab,
   isProviderUsable,
@@ -25,6 +26,58 @@ import {
 import { closestEl, qsa, qsInput, qsSelect } from '../utils/dom.ts';
 import { getI18nLocale, t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
+
+const MORE_MENU_TOOLTIP_KEYS = Object.freeze({
+  'add-software': 'toolbar.menuAddSoftwareTitle',
+  'auto-detect-all': 'toolbar.menuAutoDetectAllTitle',
+  'winget-matcher': 'toolbar.menuWingetMatcherTitle',
+  'auto-resolve-archive': 'toolbar.menuAutoResolveArchiveTitle',
+  'archive-cleaner': 'toolbar.menuArchiveCleanerTitle',
+  'scan-update': 'toolbar.menuScanUpdateTitle',
+  'scan-full': 'toolbar.menuScanFullTitle',
+});
+
+function formatActionTooltip(baseTitle, disabledReason = '') {
+  const cleanReason = String(disabledReason || '').trim();
+  const cleanBase = String(baseTitle || '').trim();
+  if (!cleanReason) return cleanBase;
+  if (!cleanBase) return cleanReason;
+  return `${cleanReason} - ${cleanBase}`;
+}
+
+function syncArchiveActionStates() {
+  const hasArchive = hasConfiguredArchivePath();
+  const noArchiveReason = hasArchive ? '' : t('toolbar.archiveNotConfiguredReason');
+
+  const checkAllBtn = document.getElementById('btnCheckAllUpdates');
+  if (checkAllBtn instanceof HTMLButtonElement) {
+    const title = hasArchive ? t('toolbar.checkAllUpdatesTitle') : t('toolbar.checkAllUpdatesNoArchiveTitle');
+    checkAllBtn.title = title;
+    checkAllBtn.setAttribute('aria-description', title);
+  }
+
+  const checkArchiveBtn = document.getElementById('btnCheckArchive');
+  if (checkArchiveBtn instanceof HTMLButtonElement) {
+    checkArchiveBtn.disabled = !hasArchive;
+    const title = formatActionTooltip(t('toolbar.checkArchiveTitle'), noArchiveReason);
+    checkArchiveBtn.title = title;
+    checkArchiveBtn.setAttribute('aria-description', title);
+  }
+
+  const moreMenu = document.getElementById('moreActionsMenu');
+  if (moreMenu) {
+    qsa(moreMenu, '[data-toolbar-action]').forEach((item) => {
+      if (!(item instanceof HTMLButtonElement)) return;
+      const action = item.dataset.toolbarAction || '';
+      const key = MORE_MENU_TOOLTIP_KEYS[action];
+      const baseTitle = key ? t(key) : item.title || '';
+      item.disabled = !hasArchive;
+      const title = formatActionTooltip(baseTitle, noArchiveReason);
+      item.title = title;
+      item.setAttribute('aria-description', title);
+    });
+  }
+}
 
 function getOriginFilterOptionsForTab(tab) {
   if (tab === 'updates') {
@@ -188,18 +241,29 @@ function renderOriginFilterBar() {
 
   let scopeHtml = '';
   if (state.activeTab === 'updates') {
-    const activeScope = getUpdateScope();
+    const hasArchive = hasConfiguredArchivePath();
+    let activeScope = getUpdateScope();
+    if (!hasArchive && activeScope === 'archive') {
+      activeScope = 'installed';
+      setUpdateScope('installed');
+    }
+    const noArchiveTitle = t('toolbar.archiveNotConfiguredReason');
     const scopes = [
-      { id: 'installed', label: `💻 ${t('toolbar.updateScopeInstalled')}` },
-      { id: 'archive', label: `🗄️ ${t('toolbar.updateScopeArchive')}` },
-      { id: 'both', label: `📦 ${t('toolbar.updateScopeBoth')}` },
+      { id: 'installed', label: `💻 ${t('toolbar.updateScopeInstalled')}`, disabled: false, title: '' },
+      {
+        id: 'archive',
+        label: `🗄️ ${t('toolbar.updateScopeArchive')}`,
+        disabled: !hasArchive,
+        title: hasArchive ? '' : noArchiveTitle,
+      },
+      { id: 'both', label: `📦 ${t('toolbar.updateScopeBoth')}`, disabled: false, title: '' },
     ];
     scopeHtml = `
       <div class="update-scope-group" role="group" aria-label="${escapeHTML(t('toolbar.updateScopeAria'))}">
         ${scopes
           .map(
             (s) =>
-              `<button type="button" class="update-scope-chip ${activeScope === s.id ? 'active' : ''}" data-update-scope="${escapeHTML(s.id)}" aria-pressed="${activeScope === s.id ? 'true' : 'false'}">${escapeHTML(s.label)}</button>`
+              `<button type="button" class="update-scope-chip ${activeScope === s.id ? 'active' : ''}" data-update-scope="${escapeHTML(s.id)}" aria-pressed="${activeScope === s.id ? 'true' : 'false'}" ${s.disabled ? 'disabled' : ''}${s.title ? ` title="${escapeHTML(s.title)}"` : ''}>${escapeHTML(s.label)}</button>`
           )
           .join('')}
       </div>
@@ -281,6 +345,7 @@ export function syncToolbarForTab() {
   }
 
   renderViewModeToggle();
+  syncArchiveActionStates();
   renderOriginFilterBar();
   renderTagChips();
 
@@ -426,6 +491,7 @@ export function initToolbar(handlers) {
   originFilterBar?.addEventListener('click', (e) => {
     const scopeBtn = closestEl(e.target, '[data-update-scope]');
     if (scopeBtn) {
+      if (scopeBtn instanceof HTMLButtonElement && scopeBtn.disabled) return;
       setUpdateScope(scopeBtn.dataset.updateScope);
       renderOriginFilterBar();
       renderTagChips();
@@ -465,7 +531,7 @@ export function initToolbar(handlers) {
 
   moreMenu?.addEventListener('click', (e) => {
     const item = closestEl(e.target, '[data-toolbar-action]');
-    if (!item) return;
+    if (!item || (item instanceof HTMLButtonElement && item.disabled)) return;
     closePopovers();
     const act = item.dataset.toolbarAction;
     if (act === 'add-software') handlers.onAddSoftware();
@@ -514,11 +580,16 @@ export function initToolbar(handlers) {
     }
   });
 
-  // Sticky Shrink beim Scrollen
-  window.addEventListener('scroll', () => {
+  // Sticky Shrink beim Scrollen (Toolbar + Fortschritts-Stack gemeinsam)
+  const syncStickyScrollState = () => {
+    const isShrunk = window.scrollY > 40;
     const tb = document.getElementById('mainToolbar');
-    tb?.classList.toggle('shrink', window.scrollY > 40);
-  });
+    const stack = document.getElementById('stickyTopStack');
+    tb?.classList.toggle('shrink', isShrunk);
+    stack?.classList.toggle('shrink', isShrunk);
+  };
+  window.addEventListener('scroll', syncStickyScrollState);
+  syncStickyScrollState();
 
   renderAuthHeaderControls();
   renderAdminSessionButton();

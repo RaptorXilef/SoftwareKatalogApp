@@ -1,3 +1,5 @@
+import { t } from '../shared/i18n.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import {
   createArchiveAutoResolver,
   type ResolveArchiveProvidersOptions,
@@ -22,8 +24,14 @@ const defaultResolver = createArchiveAutoResolver({
 /**
  * Stufe B: Gedrosselter Hintergrund-Auto-Resolver fuer Archiv-Eintraege ohne manuelles Mapping.
  */
-export function resolveArchiveProviders(
+export async function resolveArchiveProviders(
   options: ResolveArchiveProvidersOptions = {}
 ): Promise<ResolveArchiveProvidersResult> {
+  if (!hasConfiguredArchive(getConfig())) {
+    if (options.silent) {
+      return { success: true, checked: 0, autoMatched: 0, suggested: 0, skippedCached: 0 };
+    }
+    return { success: false, error: t('toasts.noArchiveConfigured') };
+  }
   return defaultResolver.resolveArchiveProviders(options);
 }

@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { t } from '../../shared/i18n.ts';
 import type { CatalogItem } from '../../shared/ipc-contract.ts';
+import { hasConfiguredArchive } from '../../shared/multi-archive-logic.ts';
 import { scoreCatalogItem } from '../../shared/search.ts';
 import { compareVersions, extractVersion } from '../../shared/version.ts';
 import { loadCatalogWithLiveStatus } from '../catalog-service.ts';
@@ -113,6 +115,15 @@ export const archiveProvider = {
 
   async checkAvailability(): Promise<ProviderAvailability & { count: number }> {
     const cfg = getConfig();
+    if (!hasConfiguredArchive(cfg)) {
+      return {
+        available: false,
+        version: null,
+        binaryPath: null,
+        count: 0,
+        error: t('toasts.noArchiveConfigured'),
+      };
+    }
     const items = loadCatalogWithLiveStatus();
     const anyOnline = Array.isArray(cfg.archiveRootsStatus) && cfg.archiveRootsStatus.some((r) => r.online);
     const available = Boolean(anyOnline || items.length > 0);

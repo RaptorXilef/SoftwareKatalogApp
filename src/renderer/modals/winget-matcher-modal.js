@@ -32,7 +32,7 @@ export async function renderWingetMatcherModal() {
   modal.innerHTML = `
     <div class="modal-header">
       <div>
-        <h2>🪄 ${escapeHTML(t('wingetMatcher.title'))}</h2>
+        <h2>🔗 ${escapeHTML(t('wingetMatcher.title'))}</h2>
         <span class="muted">${escapeHTML(t('wingetMatcher.loadingSubtitle'))}</span>
       </div>
       <button type="button" class="icon-btn" data-matcher-action="close" title="${escapeHTML(t('common.close'))}" aria-label="${escapeHTML(t('common.close'))}">✕</button>
@@ -69,7 +69,7 @@ export async function renderWingetMatcherModal() {
   if (!scanRes?.success) {
     modal.innerHTML = `
       <div class="modal-header">
-        <h2>🪄 ${escapeHTML(t('wingetMatcher.title'))}</h2>
+        <h2>🔗 ${escapeHTML(t('wingetMatcher.title'))}</h2>
         <button type="button" class="icon-btn" data-matcher-action="close" title="${escapeHTML(t('common.close'))}" aria-label="${escapeHTML(t('common.close'))}">✕</button>
       </div>
       <div class="modal-body">
@@ -170,7 +170,7 @@ export async function renderWingetMatcherModal() {
     modal.innerHTML = `
       <div class="modal-header">
         <div>
-          <h2>🪄 ${escapeHTML(t('wingetMatcher.title'))}</h2>
+          <h2>🔗 ${escapeHTML(t('wingetMatcher.title'))}</h2>
           <span class="muted">${escapeHTML(t('wingetMatcher.subtitleStats', { linked: scanRes.alreadyLinked || 0, unmatched: rows.length }))}</span>
         </div>
         <button type="button" class="icon-btn" data-matcher-action="close" title="${escapeHTML(t('common.close'))}" aria-label="${escapeHTML(t('common.close'))}">✕</button>

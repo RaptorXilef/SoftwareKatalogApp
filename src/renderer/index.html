@@ -99,130 +99,132 @@
     </button>
   </div>
 
-  <section class="toolbar" id="mainToolbar">
-    <div class="toolbar-primary">
-      <div class="search-box">
-        <input type="text" id="searchInput" placeholder="Search software (Ctrl+F)..." data-i18n-placeholder="toolbar.searchPlaceholder" autocomplete="off">
-        <button type="button" id="clearSearchBtn" class="clear-btn" title="Clear search" data-i18n-title="toolbar.clearSearch" hidden>✕</button>
-      </div>
+  <div id="stickyTopStack" class="sticky-top-stack">
+    <section class="toolbar" id="mainToolbar">
+      <div class="toolbar-primary">
+        <div class="search-box">
+          <input type="text" id="searchInput" placeholder="Search software (Ctrl+F)..." data-i18n-placeholder="toolbar.searchPlaceholder" autocomplete="off">
+          <button type="button" id="clearSearchBtn" class="clear-btn" title="Clear search" data-i18n-title="toolbar.clearSearch" hidden>✕</button>
+        </div>
 
-      <select id="sortSelect" class="toolbar-select" title="Sort order" data-i18n-title="toolbar.sortTitle">
-        <option value="az" data-i18n="toolbar.sortAz">Sort: A - Z</option>
-        <option value="updates" data-i18n="toolbar.sortUpdates">Sort: Updates first</option>
-        <option value="webarchive" data-i18n="toolbar.sortWebArchive">Sort: Web newer than Archive</option>
-        <option value="update" data-i18n="toolbar.sortUpdate">Sort: Archive newer than PC</option>
-        <option value="installed" data-archive-only="true" data-i18n="toolbar.sortInstalled">Sort: Installed on PC</option>
-        <option value="newest" data-archive-only="true" data-i18n="toolbar.sortNewest">Sort: Recently added</option>
-        <option value="updated" data-archive-only="true" data-i18n="toolbar.sortUpdated">Sort: Recently updated</option>
-      </select>
+        <select id="sortSelect" class="toolbar-select" title="Sort order" data-i18n-title="toolbar.sortTitle">
+          <option value="az" data-i18n="toolbar.sortAz">Sort: A - Z</option>
+          <option value="updates" data-i18n="toolbar.sortUpdates">Sort: Updates first</option>
+          <option value="webarchive" data-i18n="toolbar.sortWebArchive">Sort: Web newer than Archive</option>
+          <option value="update" data-i18n="toolbar.sortUpdate">Sort: Archive newer than PC</option>
+          <option value="installed" data-archive-only="true" data-i18n="toolbar.sortInstalled">Sort: Installed on PC</option>
+          <option value="newest" data-archive-only="true" data-i18n="toolbar.sortNewest">Sort: Recently added</option>
+          <option value="updated" data-archive-only="true" data-i18n="toolbar.sortUpdated">Sort: Recently updated</option>
+        </select>
 
-      <select id="filterSelect" class="toolbar-select" title="Status &amp; maintenance filter" data-i18n-title="toolbar.filterTitle">
-        <option value="all" data-i18n="toolbar.filterAll">Filter: All programs</option>
-        <option value="any-update" data-i18n="toolbar.filterAnyUpdate">Updates only (Online &amp; Archive)</option>
-        <option value="webupdate" data-i18n="toolbar.filterWebUpdate">Online updates only</option>
-        <option value="archiveupdate" data-i18n="toolbar.filterArchiveUpdate">Archive updates only</option>
-        <option value="installed" data-i18n="toolbar.filterInstalled">Installed programs only</option>
-        <optgroup label="Maintenance &amp; Setup" data-i18n-label="toolbar.filterMaintenanceGroup">
-          <option value="missing-path" data-i18n="toolbar.filterMissingPath">Missing PC path</option>
-          <option value="missing-web" data-i18n="toolbar.filterMissingWeb">No online check</option>
-        </optgroup>
-      </select>
+        <select id="filterSelect" class="toolbar-select" title="Status &amp; maintenance filter" data-i18n-title="toolbar.filterTitle">
+          <option value="all" data-i18n="toolbar.filterAll">Filter: All programs</option>
+          <option value="any-update" data-i18n="toolbar.filterAnyUpdate">Updates only (Online &amp; Archive)</option>
+          <option value="webupdate" data-i18n="toolbar.filterWebUpdate">Online updates only</option>
+          <option value="archiveupdate" data-i18n="toolbar.filterArchiveUpdate">Archive updates only</option>
+          <option value="installed" data-i18n="toolbar.filterInstalled">Installed programs only</option>
+          <optgroup label="Maintenance &amp; Setup" data-i18n-label="toolbar.filterMaintenanceGroup">
+            <option value="missing-path" data-i18n="toolbar.filterMissingPath">Missing PC path</option>
+            <option value="missing-web" data-i18n="toolbar.filterMissingWeb">No online check</option>
+          </optgroup>
+        </select>
 
-      <fieldset id="viewModeToggle" class="view-mode-toggle" aria-label="View mode" data-i18n-aria-label="toolbar.viewModeAria">
-        <button
-          type="button"
-          class="view-mode-btn active"
-          data-view-mode="cards"
-          aria-pressed="true"
-          title="Card view"
-          aria-label="Card view"
-          data-i18n-title="toolbar.viewModeCardsTitle"
-          data-i18n-aria-label="toolbar.viewModeCardsTitle"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"></rect>
-            <rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"></rect>
-            <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"></rect>
-            <rect x="9" y="9" width="5.5" height="5.5" rx="1.2"></rect>
-          </svg>
-        </button>
-        <button
-          type="button"
-          class="view-mode-btn"
-          data-view-mode="table"
-          aria-pressed="false"
-          title="Table view"
-          aria-label="Table view"
-          data-i18n-title="toolbar.viewModeTableTitle"
-          data-i18n-aria-label="toolbar.viewModeTableTitle"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="2" width="13" height="2.4" rx="0.9"></rect>
-            <rect x="1.5" y="6.8" width="13" height="2.4" rx="0.9"></rect>
-            <rect x="1.5" y="11.6" width="13" height="2.4" rx="0.9"></rect>
-          </svg>
-        </button>
-      </fieldset>
+        <fieldset id="viewModeToggle" class="view-mode-toggle" aria-label="View mode" data-i18n-aria-label="toolbar.viewModeAria">
+          <button
+            type="button"
+            class="view-mode-btn active"
+            data-view-mode="cards"
+            aria-pressed="true"
+            title="Card view"
+            aria-label="Card view"
+            data-i18n-title="toolbar.viewModeCardsTitle"
+            data-i18n-aria-label="toolbar.viewModeCardsTitle"
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"></rect>
+              <rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"></rect>
+              <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"></rect>
+              <rect x="9" y="9" width="5.5" height="5.5" rx="1.2"></rect>
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="view-mode-btn"
+            data-view-mode="table"
+            aria-pressed="false"
+            title="Table view"
+            aria-label="Table view"
+            data-i18n-title="toolbar.viewModeTableTitle"
+            data-i18n-aria-label="toolbar.viewModeTableTitle"
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <rect x="1.5" y="2" width="13" height="2.4" rx="0.9"></rect>
+              <rect x="1.5" y="6.8" width="13" height="2.4" rx="0.9"></rect>
+              <rect x="1.5" y="11.6" width="13" height="2.4" rx="0.9"></rect>
+            </svg>
+          </button>
+        </fieldset>
 
-      <!-- Hauptprüfungen sortiert nach Nutzerrelevanz (können parallel laufen!) -->
-      <div class="toolbar-checks">
-        <button type="button" id="btnCheckAllUpdates" class="btn btn-primary" title="Checks PC (installed versions), online sources, and the Archive for updates" data-i18n-title="toolbar.checkAllUpdatesTitle">
-          🔄 <span data-i18n="toolbar.checkAllUpdates">Check for updates</span>
-        </button>
-        <button type="button" id="btnCheckOnline" class="btn btn-online" title="Checks online only (package managers, web scrapers, and auto-resolver) without rescanning the Archive or full PC inventory" data-i18n-title="toolbar.checkOnlineTitle">
-          🌐 <span data-i18n="toolbar.checkOnline">Online only</span>
-        </button>
-        <button type="button" id="btnCheckArchive" class="btn btn-archive" title="Scans only the configured Archive folders (including local binary fingerprints) without online or PC checks" data-i18n-title="toolbar.checkArchiveTitle">
-          🗄️ <span data-i18n="toolbar.checkArchive">Archive only</span>
-        </button>
-        <button type="button" id="btnCheckLocal" class="btn btn-local" title="Scans only locally installed PC programs and versions (no online update check)" data-i18n-title="toolbar.checkLocalTitle">
-          💻 <span data-i18n="toolbar.checkLocal">PC only</span>
-        </button>
+        <!-- Hauptprüfungen sortiert nach Nutzerrelevanz (können parallel laufen!) -->
+        <div class="toolbar-checks">
+          <button type="button" id="btnCheckAllUpdates" class="btn btn-primary" title="Checks PC (installed versions), online sources, and the Archive for updates" data-i18n-title="toolbar.checkAllUpdatesTitle">
+            🔄 <span data-i18n="toolbar.checkAllUpdates">Check for updates</span>
+          </button>
+          <button type="button" id="btnCheckOnline" class="btn btn-online" title="Checks online only (package managers, web scrapers, and auto-resolver) without rescanning the Archive or full PC inventory" data-i18n-title="toolbar.checkOnlineTitle">
+            🌐 <span data-i18n="toolbar.checkOnline">Online only</span>
+          </button>
+          <button type="button" id="btnCheckArchive" class="btn btn-archive" title="Scans only the configured Archive folders (including local binary fingerprints) without online or PC checks" data-i18n-title="toolbar.checkArchiveTitle">
+            🗄️ <span data-i18n="toolbar.checkArchive">Archive only</span>
+          </button>
+          <button type="button" id="btnCheckLocal" class="btn btn-local" title="Scans only locally installed PC programs and versions (no online update check)" data-i18n-title="toolbar.checkLocalTitle">
+            💻 <span data-i18n="toolbar.checkLocal">PC only</span>
+          </button>
 
-        <!-- Kompaktes Admin-Menü für seltene Aktionen -->
-        <div class="menu-anchor">
-          <button type="button" id="btnMoreActions" class="btn btn-ghost btn-icon-only" title="More actions" aria-label="More actions" data-i18n-title="toolbar.moreActionsTitle" data-i18n-aria-label="toolbar.moreActionsAria">⋯</button>
-          <div id="moreActionsMenu" class="popover menu-popover" hidden>
-            <button type="button" class="menu-item" data-toolbar-action="add-software">➕ <span data-i18n="toolbar.menuAddSoftware">Add software folder</span></button>
-            <button type="button" class="menu-item" data-toolbar-action="auto-detect-all">🔎 <span data-i18n="toolbar.menuAutoDetectAll">Find missing PC paths</span></button>
-            <hr class="menu-divider">
-            <button type="button" class="menu-item" data-toolbar-action="winget-matcher">🪄 <span data-i18n="toolbar.menuWingetMatcher">Match Winget IDs</span></button>
-            <button type="button" class="menu-item" data-toolbar-action="auto-resolve-archive">🤖 <span data-i18n="toolbar.menuAutoResolveArchive">Auto-detect Archive sources</span></button>
-            <button type="button" class="menu-item" data-toolbar-action="archive-cleaner">🧹 <span data-i18n="toolbar.menuArchiveCleaner">Clean up Archive</span></button>
-            <hr class="menu-divider">
-            <button type="button" class="menu-item" data-toolbar-action="scan-update">📋 <span data-i18n="toolbar.menuScanUpdate">Re-read all metadata</span></button>
-            <button type="button" class="menu-item" data-toolbar-action="scan-full">♻️ <span data-i18n="toolbar.menuScanFull">Full Archive rescan</span></button>
+          <!-- Kompaktes Admin-Menü für seltene Aktionen -->
+          <div class="menu-anchor">
+            <button type="button" id="btnMoreActions" class="btn btn-ghost btn-icon-only" title="More actions" aria-label="More actions" data-i18n-title="toolbar.moreActionsTitle" data-i18n-aria-label="toolbar.moreActionsAria">⋯</button>
+            <div id="moreActionsMenu" class="popover menu-popover" hidden>
+              <button type="button" class="menu-item" data-toolbar-action="add-software" title="Adds a new software folder to the Archive and optionally links metadata automatically via active package managers and PC detection." data-i18n-title="toolbar.menuAddSoftwareTitle">➕ <span data-i18n="toolbar.menuAddSoftware">Add software folder</span></button>
+              <button type="button" class="menu-item" data-toolbar-action="auto-detect-all" title="Automatically searches for locally installed program paths on this PC for Archive programs that are not yet linked." data-i18n-title="toolbar.menuAutoDetectAllTitle">🔎 <span data-i18n="toolbar.menuAutoDetectAll">Find missing PC paths</span></button>
+              <hr class="menu-divider">
+              <button type="button" class="menu-item" data-toolbar-action="winget-matcher" title="Opens the wizard to match Winget package IDs for Archive folders that are not yet linked." data-i18n-title="toolbar.menuWingetMatcherTitle">🔗 <span data-i18n="toolbar.menuWingetMatcher">Match Winget IDs</span></button>
+              <button type="button" class="menu-item" data-toolbar-action="auto-resolve-archive" title="Searches all active package managers in the background (using folder names, aliases, and binary fingerprints) for matching online sources - confident matches are linked automatically, uncertain ones are marked as suggestions." data-i18n-title="toolbar.menuAutoResolveArchiveTitle">🤖 <span data-i18n="toolbar.menuAutoResolveArchive">Auto-detect Archive sources</span></button>
+              <button type="button" class="menu-item" data-toolbar-action="archive-cleaner" title="Safely moves older setup versions in the Archive to _archive according to your retention rule (_last folders and protected programs remain untouched)." data-i18n-title="toolbar.menuArchiveCleanerTitle">🧹 <span data-i18n="toolbar.menuArchiveCleaner">Clean up Archive</span></button>
+              <hr class="menu-divider">
+              <button type="button" class="menu-item" data-toolbar-action="scan-update" title="Re-reads all _metadata/meta.json files in the Archive without running a full file rescan." data-i18n-title="toolbar.menuScanUpdateTitle">📋 <span data-i18n="toolbar.menuScanUpdate">Re-read all metadata</span></button>
+              <button type="button" class="menu-item" data-toolbar-action="scan-full" title="Completely rescans all configured Archive folders including setup files, versions, and binary fingerprints." data-i18n-title="toolbar.menuScanFullTitle">♻️ <span data-i18n="toolbar.menuScanFull">Full Archive rescan</span></button>
+            </div>
           </div>
+        </div>
+
+        <div class="catalog-counter">
+          <strong id="catalogCountDisplay">0</strong>
+          <span id="catalogCountSub" data-i18n="toolbar.programs">Programs</span>
         </div>
       </div>
 
-      <div class="catalog-counter">
-        <strong id="catalogCountDisplay">0</strong>
-        <span id="catalogCountSub" data-i18n="toolbar.programs">Programs</span>
-      </div>
-    </div>
+      <!-- Herkunfts-Filter für Updates & Installiert -->
+      <div id="originFilterBar" class="origin-filter-bar" hidden></div>
 
-    <!-- Herkunfts-Filter für Updates & Installiert -->
-    <div id="originFilterBar" class="origin-filter-bar" hidden></div>
+      <!-- Massenaktionen im Updates-Tab -->
+      <div id="updatesBatchBar" class="updates-batch-bar" hidden></div>
 
-    <!-- Massenaktionen im Updates-Tab -->
-    <div id="updatesBatchBar" class="updates-batch-bar" hidden></div>
+      <!-- Einklappbare Kategorien (nur im Archiv-Tab) -->
+      <details id="tagsDetails" class="tags-drawer">
+        <summary data-i18n="toolbar.categoriesAndTags">Categories &amp; Tags</summary>
+        <div class="tags-list" id="tagContainer"></div>
+      </details>
+    </section>
 
-    <!-- Einklappbare Kategorien (nur im Archiv-Tab) -->
-    <details id="tagsDetails" class="tags-drawer">
-      <summary data-i18n="toolbar.categoriesAndTags">Categories &amp; Tags</summary>
-      <div class="tags-list" id="tagContainer"></div>
-    </details>
-  </section>
+    <!-- Parallele Fortschrittsbalken (erscheinen tab-übergreifend, sobald 1+ Jobs laufen) -->
+    <div id="jobsContainer" class="jobs-container" hidden></div>
 
-  <!-- Parallele Fortschrittsbalken (erscheinen tab-übergreifend, sobald 1+ Jobs laufen) -->
-  <div id="jobsContainer" class="jobs-container" hidden></div>
+    <!-- Sequentielle Update-Warteschlange (sichtbar im Updates-Tab, sobald 1+ Elemente eingereiht sind) -->
+    <section id="updateQueuePanel" class="update-queue-panel" hidden></section>
 
-  <!-- Sequentielle Update-Warteschlange (sichtbar im Updates-Tab, sobald 1+ Elemente eingereiht sind) -->
-  <section id="updateQueuePanel" class="update-queue-panel" hidden></section>
-
-  <!-- Live-Status fuer Hintergrund-Update-Checks (Winget, MS Store, Paketmanager) -->
-  <div id="scanProgressBanner" class="pc-scan-banner-host" hidden></div>
+    <!-- Live-Status fuer Hintergrund-Update-Checks (Winget, MS Store, Paketmanager) -->
+    <div id="scanProgressBanner" class="pc-scan-banner-host" hidden></div>
+  </div>
 
   <main class="catalog-grid" id="grid"></main>
 

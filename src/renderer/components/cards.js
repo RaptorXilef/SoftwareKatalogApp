@@ -20,6 +20,7 @@ import {
   getCatalogViewMode,
   getItemStatus,
   getSelectedIdsForTab,
+  hasConfiguredArchivePath,
   isItemNew,
   isItemVisibleForTab,
   isProviderUsable,
@@ -28,6 +29,14 @@ import {
 import { getI18nLocale, getLocalizedProviderBadge, t } from '../utils/i18n.ts';
 import { escapeHTML, toMediaUrl } from '../utils/sanitize.ts';
 import { updateNavCounts } from './toolbar.js';
+
+function formatActionTooltip(baseTitle, disabledReason = '') {
+  const cleanReason = String(disabledReason || '').trim();
+  const cleanBase = String(baseTitle || '').trim();
+  if (!cleanReason) return cleanBase;
+  if (!cleanBase) return cleanReason;
+  return `${cleanReason} - ${cleanBase}`;
+}
 
 function getStatusMeta(status) {
   if (status === 'webupdate') {
@@ -490,10 +499,14 @@ function renderCardHtml(item, st) {
     ? `<img class="card-icon" src="${escapeHTML(toMediaUrl(item.icon))}" loading="lazy" decoding="async" alt="">`
     : `<div class="card-icon-fallback">${item.origin === 'pc' ? '💻' : '📦'}</div>`;
 
+  const hasArchive = hasConfiguredArchivePath();
+  const addToArchiveTitle = hasArchive
+    ? t('cards.addToArchiveTitle')
+    : formatActionTooltip(t('cards.addToArchiveTitle'), t('toolbar.archiveNotConfiguredReason'));
   const favBtnHtml = item.inArchive
     ? `<button type="button" class="fav-btn ${isFav ? 'active' : ''}" data-fav-id="${escapeHTML(item.id)}" title="${escapeHTML(t('cards.favToggleTitle'))}" aria-label="${escapeHTML(t('cards.favAria'))}">★</button>`
     : item.origin === 'pc'
-      ? `<button type="button" class="card-archive-btn" data-card-archive-id="${escapeHTML(item.id)}" title="${escapeHTML(t('cards.addToArchiveTitle'))}" aria-label="${escapeHTML(t('cards.addToArchiveAria'))}">📥</button>`
+      ? `<button type="button" class="card-archive-btn" data-card-archive-id="${escapeHTML(item.id)}" ${hasArchive ? '' : 'disabled'} title="${escapeHTML(addToArchiveTitle)}" aria-label="${escapeHTML(t('cards.addToArchiveAria'))}">📥</button>`
       : '';
 
   const selectHtml = isUpdatesTab
@@ -639,10 +652,14 @@ function renderTableRowHtml(item, st, columns, selectedSet) {
     ? `<img class="table-item-icon" src="${escapeHTML(toMediaUrl(item.icon))}" width="24" height="24" loading="lazy" decoding="async" alt="">`
     : `<span class="table-item-icon-fallback" aria-hidden="true">${item.origin === 'pc' ? '💻' : '📦'}</span>`;
 
+  const hasArchive = hasConfiguredArchivePath();
+  const addToArchiveTitle = hasArchive
+    ? t('cards.addToArchiveTitle')
+    : formatActionTooltip(t('cards.addToArchiveTitle'), t('toolbar.archiveNotConfiguredReason'));
   const actionBtnHtml = item.inArchive
     ? `<button type="button" class="fav-btn table-action-btn ${isFav ? 'active' : ''}" data-fav-id="${escapeHTML(item.id)}" title="${escapeHTML(t('cards.favToggleTitle'))}" aria-label="${escapeHTML(t('cards.favAria'))}">★</button>`
     : item.origin === 'pc'
-      ? `<button type="button" class="card-archive-btn table-action-btn" data-card-archive-id="${escapeHTML(item.id)}" title="${escapeHTML(t('cards.addToArchiveTitle'))}" aria-label="${escapeHTML(t('cards.addToArchiveAria'))}">📥</button>`
+      ? `<button type="button" class="card-archive-btn table-action-btn" data-card-archive-id="${escapeHTML(item.id)}" ${hasArchive ? '' : 'disabled'} title="${escapeHTML(addToArchiveTitle)}" aria-label="${escapeHTML(t('cards.addToArchiveAria'))}">📥</button>`
       : '';
 
   const selectTitle = isUpdatesTab ? t('cards.selectForBatchTitle') : t('table.selectRowTitle');
@@ -848,6 +865,20 @@ function renderEmptyState() {
     `;
   }
 
+  if (state.activeTab === 'archive' && !hasConfiguredArchivePath()) {
+    return `
+      <div class="empty-state empty-state-archive-setup">
+        <h3>🗄️ ${escapeHTML(t('empty.archiveNotConfiguredTitle'))}</h3>
+        <p>${escapeHTML(t('empty.archiveNotConfiguredDesc'))}</p>
+        <div class="empty-state-actions">
+          <button type="button" class="btn btn-primary" data-empty-action="configure-archive">
+            ⚙️ ${escapeHTML(t('empty.archiveConfigureBtn'))}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
   if (state.catalog.length === 0) {
     return `
       <div class="empty-state">
@@ -906,17 +937,17 @@ export function renderUpdatesBatchBar(entries = null) {
     if (!visibleIds.has(id)) state.selectedUpdateIds.delete(id);
   }
 
+  const hasArchive = hasConfiguredArchivePath();
   const selectedCount = state.selectedUpdateIds.size;
   const totalCount = activeEntries.length;
   const allSelected = totalCount > 0 && selectedCount === totalCount;
   const someSelected = selectedCount > 0 && selectedCount < totalCount;
-  const pendingArchiveDownloads = getPendingArchiveWebUpdateItems().length;
-  const selectedArchiveDownloads = getSelectedDownloadableArchiveUpdateItems(activeEntries).length;
+  const pendingArchiveDownloads = hasArchive ? getPendingArchiveWebUpdateItems().length : 0;
+  const selectedArchiveDownloads = hasArchive ? getSelectedDownloadableArchiveUpdateItems(activeEntries).length : 0;
   const ignoredCount = state.ignoredUpdates.length;
-  const disabledAttr = state.isBatchActionRunning ? 'disabled' : '';
 
-  const modeSourceEntries =
-    selectedCount > 0 ? activeEntries.filter((e) => state.selectedUpdateIds.has(e.item.id)) : activeEntries;
+  const selectedEntries = activeEntries.filter((e) => state.selectedUpdateIds.has(e.item.id));
+  const modeSourceEntries = selectedCount > 0 ? selectedEntries : activeEntries;
   let silentCount = 0;
   let protectedCount = 0;
   let adwareConflictCount = 0;
@@ -932,6 +963,52 @@ export function renderUpdatesBatchBar(entries = null) {
 
   const anySilentOnly =
     activeEntries.length > 0 && activeEntries.every(({ item }) => evaluateItemPolicy(item, 'update').silentOnly);
+  const allVisibleBlocked =
+    totalCount > 0 && activeEntries.every(({ item }) => !evaluateItemPolicy(item, 'update').allowed);
+  const allSelectedBlocked =
+    selectedCount > 0 && selectedEntries.every(({ item }) => !evaluateItemPolicy(item, 'update').allowed);
+
+  const dlAllDisabled = !hasArchive || pendingArchiveDownloads === 0 || state.isBatchActionRunning;
+  const dlAllReason = !hasArchive
+    ? t('toolbar.archiveNotConfiguredReason')
+    : state.isBatchActionRunning
+      ? t('batch.disabledRunning')
+      : pendingArchiveDownloads === 0
+        ? t('batch.disabledNoArchiveDownloads')
+        : '';
+  const dlAllTitle = formatActionTooltip(t('batch.downloadOnlineToArchiveTitle'), dlAllReason);
+
+  const dlSelDisabled = !hasArchive || selectedArchiveDownloads === 0 || state.isBatchActionRunning;
+  const dlSelReason = !hasArchive
+    ? t('toolbar.archiveNotConfiguredReason')
+    : state.isBatchActionRunning
+      ? t('batch.disabledRunning')
+      : selectedArchiveDownloads === 0
+        ? t('batch.disabledNoSelectedArchiveDownloads')
+        : '';
+  const dlSelTitle = formatActionTooltip(t('batch.downloadSelectedOnlineToArchiveTitle'), dlSelReason);
+
+  const updateAllDisabled = totalCount === 0 || state.isBatchActionRunning || allVisibleBlocked;
+  const updateAllReason = state.isBatchActionRunning
+    ? t('batch.disabledRunning')
+    : totalCount === 0
+      ? t('batch.disabledNoUpdates')
+      : allVisibleBlocked
+        ? t('batch.disabledPolicyBlocked')
+        : '';
+  const updateAllTitle = formatActionTooltip(t('batch.updateAllTitle'), updateAllReason);
+
+  const updateSelDisabled = selectedCount === 0 || state.isBatchActionRunning || allSelectedBlocked;
+  const updateSelReason = state.isBatchActionRunning
+    ? t('batch.disabledRunning')
+    : selectedCount === 0
+      ? t('batch.disabledNoSelectedUpdates')
+      : allSelectedBlocked
+        ? t('batch.disabledPolicyBlocked')
+        : '';
+  const updateSelTitle = formatActionTooltip(t('batch.updateSelectedTitle'), updateSelReason);
+
+  const ignoredTitle = t('batch.ignoredButtonTitle');
 
   const modePills = [];
   if (anySilentOnly) {
@@ -967,19 +1044,19 @@ export function renderUpdatesBatchBar(entries = null) {
       ${modePillsHtml}
     </div>
     <div class="batch-bar-right">
-      <button type="button" class="btn btn-ghost btn-ignored-list" id="btnOpenIgnoreList" title="${escapeHTML(t('batch.ignoredButtonTitle'))}">
+      <button type="button" class="btn btn-ghost btn-ignored-list" id="btnOpenIgnoreList" title="${escapeHTML(ignoredTitle)}" aria-description="${escapeHTML(ignoredTitle)}">
         🙈 ${escapeHTML(t('batch.ignoredButton', { count: ignoredCount }))}
       </button>
-      <button type="button" class="btn btn-online" id="btnBatchDownloadArchive" ${pendingArchiveDownloads === 0 || state.isBatchActionRunning ? 'disabled' : ''}>
+      <button type="button" class="btn btn-online" id="btnBatchDownloadArchive" ${dlAllDisabled ? 'disabled' : ''} title="${escapeHTML(dlAllTitle)}" aria-description="${escapeHTML(dlAllTitle)}">
         ⬇️ ${escapeHTML(t('batch.downloadOnlineToArchive'))} <span class="btn-count-badge">${pendingArchiveDownloads}</span>
       </button>
-      <button type="button" class="btn btn-ghost" id="btnBatchDownloadSelectedArchive" ${selectedArchiveDownloads === 0 || state.isBatchActionRunning ? 'disabled' : ''}>
+      <button type="button" class="btn btn-ghost" id="btnBatchDownloadSelectedArchive" ${dlSelDisabled ? 'disabled' : ''} title="${escapeHTML(dlSelTitle)}" aria-description="${escapeHTML(dlSelTitle)}">
         📥 ${escapeHTML(t('batch.downloadSelectedOnlineToArchive'))} <span class="btn-count-badge">${selectedArchiveDownloads}</span>
       </button>
-      <button type="button" class="btn btn-primary" id="btnUpdateAll" ${totalCount === 0 || state.isBatchActionRunning ? 'disabled' : ''}>
+      <button type="button" class="btn btn-primary" id="btnUpdateAll" ${updateAllDisabled ? 'disabled' : ''} title="${escapeHTML(updateAllTitle)}" aria-description="${escapeHTML(updateAllTitle)}">
         ⬆️ ${escapeHTML(t('batch.updateAll'))} <span class="btn-count-badge">${totalCount}</span>
       </button>
-      <button type="button" class="btn btn-ghost" id="btnBatchUpdateSelected" ${selectedCount === 0 ? 'disabled' : disabledAttr}>
+      <button type="button" class="btn btn-ghost" id="btnBatchUpdateSelected" ${updateSelDisabled ? 'disabled' : ''} title="${escapeHTML(updateSelTitle)}" aria-description="${escapeHTML(updateSelTitle)}">
         ⬆️ ${escapeHTML(t('batch.updateSelected'))} <span class="btn-count-badge">${selectedCount}</span>
       </button>
     </div>

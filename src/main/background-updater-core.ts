@@ -6,6 +6,7 @@ import {
 import type { IgnoreEntry } from '../shared/ignore-logic.ts';
 import type { TranslateFn } from '../shared/installer-logic.ts';
 import type { CatalogItem, InstalledApp } from '../shared/ipc-contract.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import { type AccessPolicy, evaluatePackagePolicy } from '../shared/policy-logic.ts';
 import { isProviderUsableInUi } from '../shared/provider-lifecycle-logic.ts';
 import {
@@ -504,7 +505,8 @@ export function createBackgroundUpdater(deps: CreateBackgroundUpdaterDeps = {}):
             const queueItems = eligible.map(({ item, targetVersion }) => {
               const full = eligibleById.get(item.id);
               const st = full?.status || getPackageStatus(item, { versionCompareDepth: depth, ignoredUpdates });
-              return buildQueuePayload(item, st, targetVersion || '', cfg.archiveSaveMode);
+              const effectiveSaveMode = hasConfiguredArchive(cfg) ? cfg.archiveSaveMode : 'none';
+              return buildQueuePayload(item, st, targetVersion || '', effectiveSaveMode);
             });
 
             const enqRes = await enqueueUpdatesFn(queueItems, {

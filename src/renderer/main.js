@@ -56,6 +56,7 @@ import {
   getItemStatus,
   getSelectedDevProject,
   getSelectedIdsForTab,
+  hasConfiguredArchivePath,
   refreshAuthStatus,
   refreshBundles,
   refreshCatalogData,
@@ -407,6 +408,15 @@ function setupGridEvents() {
       return;
     }
 
+    const emptyActBtn = e.target.closest('[data-empty-action]');
+    if (emptyActBtn instanceof HTMLElement) {
+      e.stopPropagation();
+      if (emptyActBtn.dataset.emptyAction === 'configure-archive') {
+        void openSettingsModal('archive');
+      }
+      return;
+    }
+
     const favBtn = e.target.closest('.fav-btn');
     if (favBtn instanceof HTMLElement) {
       e.stopPropagation();
@@ -418,6 +428,10 @@ function setupGridEvents() {
     const archiveBtn = e.target.closest('.card-archive-btn');
     if (archiveBtn instanceof HTMLElement) {
       e.stopPropagation();
+      if ((archiveBtn instanceof HTMLButtonElement && archiveBtn.disabled) || !hasConfiguredArchivePath()) {
+        showToast(t('toasts.noArchiveConfigured'), { type: 'info' });
+        return;
+      }
       const item = getItemById(archiveBtn.dataset.cardArchiveId);
       if (!item) return;
       const pm = String(item.packageManager || (item.wingetId ? 'winget' : ''))
@@ -712,17 +726,21 @@ async function enqueueUpdateItems(
   if (!Array.isArray(targetItems) || targetItems.length === 0) return { success: false, added: 0 };
   const effectiveUninstallFirst = Boolean(uninstallFirst || uninstallBeforeUpdate);
 
-  const saveMode = state.settings.archiveSaveMode || 'ask';
+  const hasArchive = hasConfiguredArchivePath();
+  const saveMode = hasArchive ? state.settings.archiveSaveMode || 'ask' : 'none';
   const supportsArchiveSave = (pm) => {
     const provider = state.providers.find((p) => p.id === pm);
     return provider ? Boolean(provider.capabilities?.supportsArchiveDownload) : pm === 'winget';
   };
-  const nonArchiveWinget = targetItems.filter(
-    (item) => !item.inArchive && item.packageId && supportsArchiveSave(String(item.packageManager || '').toLowerCase())
-  );
+  const nonArchiveWinget = hasArchive
+    ? targetItems.filter(
+        (item) =>
+          !item.inArchive && item.packageId && supportsArchiveSave(String(item.packageManager || '').toLowerCase())
+      )
+    : [];
   const saveSpecsById = new Map();
 
-  if (saveMode === 'ask' && nonArchiveWinget.length > 0) {
+  if (hasArchive && saveMode === 'ask' && nonArchiveWinget.length > 0) {
     for (let idx = 0; idx < nonArchiveWinget.length; idx++) {
       const item = nonArchiveWinget[idx];
       const choice = await askBatchArchiveSaveChoice({
@@ -752,7 +770,9 @@ async function enqueueUpdateItems(
   const queueItems = targetItems.map((item) => {
     const st = getItemStatus(item);
     const archiveSaveSpec = !item.inArchive
-      ? saveSpecsById.get(item.id) || { saveMode: saveMode === 'auto-id' ? 'auto-id' : 'none' }
+      ? hasArchive
+        ? saveSpecsById.get(item.id) || { saveMode: saveMode === 'auto-id' ? 'auto-id' : 'none' }
+        : { saveMode: 'none' }
       : null;
 
     return {
@@ -950,6 +970,7 @@ function setupGlobalDragAndDrop() {
   document.body.addEventListener('dragenter', (e) => {
     e.preventDefault();
     if (state.activeTab !== 'archive' && state.activeTab !== 'dev') return;
+    if (state.activeTab === 'archive' && !hasConfiguredArchivePath()) return;
     if (!document.getElementById('modalOverlay').hidden) return;
     if (!document.getElementById('dialogOverlay')?.hidden) return;
     if (e.target instanceof Element && e.target.closest('.media-dropzone')) return;
@@ -986,6 +1007,11 @@ function setupGlobalDragAndDrop() {
 
     if (state.activeTab === 'dev') {
       await handleDevFolderDrop(droppedPath);
+      return;
+    }
+
+    if (!hasConfiguredArchivePath()) {
+      showToast(t('toasts.noArchiveConfigured'), { type: 'info' });
       return;
     }
 
@@ -1406,6 +1432,7 @@ async function bootstrap() {
         return;
       }
       checkAllUpdatesInFlight = true;
+      const hasArchive = hasConfiguredArchivePath();
       try {
         const { archiveRes, pcRes, webRes } = await executeScanMode(SCAN_MODES.ALL, {
           ensureProvidersChecked: () => ensureProviderAvailabilityChecked(),
@@ -1415,6 +1442,7 @@ async function bootstrap() {
           checkWebVersions: (opts) => window.electronAPI.checkWebVersions(opts),
           reloadUI: () => reloadUI(),
           archiveMode: 'smart',
+          hasArchive,
         });
 
         if (archiveRes?.error === 'LOCKED') {
@@ -1436,7 +1464,9 @@ async function bootstrap() {
         } else if (providerUpd > 0) {
           showToast(t('toasts.checkAllUpdatesFoundProvider', { count: providerUpd }), { type: 'success' });
         } else {
-          showToast(t('toasts.checkAllUpdatesDone'), { type: 'info' });
+          showToast(t(hasArchive ? 'toasts.checkAllUpdatesDone' : 'toasts.checkAllUpdatesDoneNoArchive'), {
+            type: 'info',
+          });
         }
       } finally {
         checkAllUpdatesInFlight = false;
@@ -1469,11 +1499,17 @@ async function bootstrap() {
       }
     },
     onScanArchive: async (mode) => {
+      const hasArchive = hasConfiguredArchivePath();
       const { archiveRes: res } = await executeScanMode(SCAN_MODES.ARCHIVE_ONLY, {
         runArchiveScan: (m) => window.electronAPI.runScan(m),
         reloadUI: () => reloadUI(),
         archiveMode: mode,
+        hasArchive,
       });
+      if (res?.noArchive) {
+        showToast(t('toasts.noArchiveConfigured'), { type: 'info' });
+        return;
+      }
       if (res?.alreadyRunning) {
         showToast(t('toasts.archiveScanAlreadyRunning'), { type: 'info' });
         return;
@@ -1491,6 +1527,7 @@ async function bootstrap() {
         checkWebVersions: (opts) => window.electronAPI.checkWebVersions(opts),
         checkOnlineProviderUpgrades: (opts) => runOnlineProviderUpgrades(opts),
         reloadUI: () => reloadUI(),
+        hasArchive: hasConfiguredArchivePath(),
       });
       if (res?.alreadyRunning) {
         showToast(t('toasts.onlineCheckRunning'), { type: 'info' });
@@ -1520,6 +1557,7 @@ async function bootstrap() {
         scanInstalled: (opts) => runInstalledScan({ ...opts, skipReload: true }),
         scanLocalVersions: (opts) => window.electronAPI.scanLocalVersions(opts),
         reloadUI: () => reloadUI(),
+        hasArchive: hasConfiguredArchivePath(),
       });
 
       if (pcRes?.alreadyRunning) {

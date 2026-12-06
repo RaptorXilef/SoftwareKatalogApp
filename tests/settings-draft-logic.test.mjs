@@ -311,4 +311,30 @@ describe('settings-draft-logic: buildSettingsSavePlan', () => {
     const planWithVcpkg = buildSettingsSavePlan(initial, withVcpkgEnabled);
     assert.equal(planWithVcpkg.rescanInstalled, true);
   });
+
+  it('erlaubt das Entfernen des letzten Archiv-Pfads ohne Fallback und ohne Archiv-Rescan', () => {
+    const initial = createSettingsDraft({
+      archivePaths: ['D:\\Archiv'],
+      targetPath: 'D:\\Archiv',
+      enabledProviders: ['winget', 'archive'],
+    });
+    const withoutArchive = {
+      ...initial,
+      archivePaths: [],
+    };
+
+    assert.equal(hasSettingsDraftChanges(initial, withoutArchive), true);
+
+    const plan = buildSettingsSavePlan(initial, withoutArchive);
+    assert.deepEqual(plan.payload.archivePaths, []);
+    assert.equal(plan.payload.targetPath, '');
+    assert.equal(plan.needsRescan, false);
+
+    const freshEmpty = createSettingsDraft({});
+    assert.deepEqual(freshEmpty.archivePaths, []);
+    const emptyPlan = buildSettingsSavePlan(freshEmpty, freshEmpty);
+    assert.deepEqual(emptyPlan.payload.archivePaths, []);
+    assert.equal(emptyPlan.payload.targetPath, '');
+    assert.equal(emptyPlan.needsRescan, false);
+  });
 });

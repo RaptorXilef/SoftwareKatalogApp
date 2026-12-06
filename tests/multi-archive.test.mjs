@@ -7,6 +7,7 @@ import { inspectArchiveTargetCollision } from '../src/main/archive-linker-core.t
 import {
   formatMultiRootFileLabel,
   getArchiveRootLabel,
+  hasConfiguredArchive,
   mergeMultiRootCatalogEntries,
   normalizeArchivePaths,
   resolveBestArchivePath,
@@ -29,9 +30,18 @@ describe('multi-archive (Konfiguration, Priorität, Merging & Offline-Resilienz)
     await fs.promises.rm(tmpBase, { recursive: true, force: true });
   });
 
-  it('migriert legacy targetPath zu archivePaths und dedupliziert priorisiert', () => {
+  it('migriert legacy targetPath zu archivePaths, erlaubt leeren Zustand und dedupliziert priorisiert', () => {
     assert.deepEqual(normalizeArchivePaths({ targetPath: '\\\\NAS\\Software' }), ['\\\\NAS\\Software']);
-    assert.deepEqual(normalizeArchivePaths({}), ['../software']);
+    assert.deepEqual(normalizeArchivePaths({}), []);
+    assert.deepEqual(normalizeArchivePaths({ archivePaths: [], targetPath: '' }), []);
+    assert.deepEqual(normalizeArchivePaths({ archivePaths: [], targetPath: 'D:\\Legacy' }), []);
+
+    assert.equal(hasConfiguredArchive({}), false);
+    assert.equal(hasConfiguredArchive({ archivePaths: [] }), false);
+    assert.equal(hasConfiguredArchive({ archivePaths: [], targetPath: 'D:\\Legacy' }), false);
+    assert.equal(hasConfiguredArchive({ targetPath: '   ' }), false);
+    assert.equal(hasConfiguredArchive({ targetPath: 'D:\\Archiv' }), true);
+    assert.equal(hasConfiguredArchive({ archivePaths: ['\\\\NAS\\Software'] }), true);
 
     const deduped = normalizeArchivePaths(
       {

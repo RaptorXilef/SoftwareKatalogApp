@@ -1,6 +1,6 @@
 import { filterUsableProviders } from '../../shared/provider-lifecycle-logic.ts';
 import { openNestedDialog, pickArchiveTargetFolder } from '../modals/archive-target-modal.js';
-import { evaluateItemPolicy, isProviderUsable, state } from '../state.ts';
+import { evaluateItemPolicy, hasConfiguredArchivePath, isProviderUsable, state } from '../state.ts';
 import { closestButton, closestEl, qsInput } from '../utils/dom.ts';
 import {
   getLocalizedPolicyError,
@@ -231,10 +231,14 @@ async function runLocalMsiWizard({ onReload }) {
 
         ${msiModeOptionsHtml}
 
-        <label class="check-row">
-          <input type="checkbox" id="chkMsiSaveToArchive">
-          <span>🗄️ ${escapeHTML(t('discover.msiSaveToArchiveLabel'))}</span>
-        </label>
+        ${
+          hasConfiguredArchivePath()
+            ? `<label class="check-row">
+                <input type="checkbox" id="chkMsiSaveToArchive">
+                <span>🗄️ ${escapeHTML(t('discover.msiSaveToArchiveLabel'))}</span>
+              </label>`
+            : ''
+        }
       </div>
 
       <div class="modal-footer">
@@ -411,10 +415,11 @@ function renderResults() {
         ? `<img class="discover-card-icon" src="${escapeHTML(toMediaUrl(resolvedIconPath))}" width="36" height="36" loading="lazy" decoding="async" alt="">`
         : `<div class="discover-card-icon-fallback" data-icon-item-id="${escapeHTML(iconItemId)}" data-icon-pkg-key="${escapeHTML(iconPkgKey)}" data-icon-class="discover-card-icon">${isArchiveSource ? '📦' : '🛍️'}</div>`;
 
+      const hasArchive = hasConfiguredArchivePath();
       const archiveActionHtml = archiveMatch
         ? `<button type="button" class="btn btn-ghost" data-discover-action="open-archive" data-archive-id="${escapeHTML(archiveMatch.id)}">📂 ${escapeHTML(t('discover.openInArchive'))}</button>`
         : canLinkToArchive
-          ? `<button type="button" class="btn btn-archive" data-discover-action="link-archive" data-result-idx="${idx}">${
+          ? `<button type="button" class="btn btn-archive" data-discover-action="link-archive" data-result-idx="${idx}" ${hasArchive ? '' : `disabled title="${escapeHTML(t('toolbar.archiveNotConfiguredReason'))}"`}>${
               canDownloadToArchive
                 ? `🗄️ ${escapeHTML(t('discover.downloadToArchive'))}`
                 : `📥 ${escapeHTML(t('discover.addToArchive'))}`
@@ -631,7 +636,8 @@ export function initDiscoverView({ onReload, onOpenArchiveDetail, onOpenPackageD
       }
 
       const archiveMatch = findMatchingArchivePackage(pkg);
-      const canLinkAfterInstall = providerId !== 'archive' && !archiveMatch && Boolean(packageId);
+      const canLinkAfterInstall =
+        hasConfiguredArchivePath() && providerId !== 'archive' && !archiveMatch && Boolean(packageId);
       const supportsSetupDl = getProviderCapability(providerId, 'supportsArchiveDownload');
       const saveMode = state.settings.archiveSaveMode || 'ask';
 

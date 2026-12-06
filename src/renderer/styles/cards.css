@@ -20,6 +20,14 @@
   }
 }
 
+.empty-state-actions {
+  margin-top: 16px;
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .card {
   display: flex;
   flex-direction: column;
@@ -187,7 +195,12 @@
     border-color 0.15s ease,
     background-color 0.15s ease;
 
-  &:hover {
+  &:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  &:hover:not(:disabled) {
     opacity: 1;
     border-color: var(--color-archive);
     background: color-mix(in srgb, var(--color-archive) 14%, transparent);
@@ -315,7 +328,7 @@
 }
 
 .pc-scan-banner-host {
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
 
 .pc-scan-banner {

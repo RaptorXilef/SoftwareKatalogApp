@@ -1,6 +1,8 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { t } from '../shared/i18n.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import { clearArchiveIconCache } from './archive-icon-cache.ts';
 import { getConfig } from './config.ts';
 import { createJob } from './jobs.ts';
@@ -61,7 +63,11 @@ function cleanupScanLock(dataDir: string): void {
  */
 export async function runArchiveScan(mode: ArchiveScanMode | string = 'smart'): Promise<RunArchiveScanResult> {
   const effectiveMode: ArchiveScanMode = mode === 'full' || mode === 'update' ? mode : 'smart';
-  const { absScriptPath, appFolder, dataDir } = getConfig();
+  const cfg = getConfig();
+  if (!hasConfiguredArchive(cfg)) {
+    return { success: false, error: t('toasts.noArchiveConfigured') };
+  }
+  const { absScriptPath, appFolder, dataDir } = cfg;
   const titles: Record<ArchiveScanMode, string> = {
     smart: 'Archiv prüfen',
     update: 'Metadaten aktualisieren',
@@ -181,7 +187,11 @@ export async function runArchiveScan(mode: ArchiveScanMode | string = 'smart'): 
  * Aktualisiert blitzschnell genau einen Software-Ordner im Katalog (ohne Vollscan).
  */
 export async function scanSingleFolder(absSoftwarePath: string): Promise<ScanSingleFolderResult> {
-  const { absScriptPath, appFolder, dataDir } = getConfig();
+  const cfg = getConfig();
+  if (!hasConfiguredArchive(cfg)) {
+    return { success: false, error: t('toasts.noArchiveConfigured') };
+  }
+  const { absScriptPath, appFolder, dataDir } = cfg;
 
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [absScriptPath, '--single', absSoftwarePath], {

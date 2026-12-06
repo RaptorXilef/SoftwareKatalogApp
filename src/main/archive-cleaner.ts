@@ -8,6 +8,8 @@ import {
   clampKeepVersions,
   formatBytes,
 } from '../shared/archive-cleaner-logic.ts';
+import { t } from '../shared/i18n.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import { SCHEMA_VERSIONS, validateMetaJson } from '../shared/schema-validator.ts';
 import {
   moveFileSafe,
@@ -86,6 +88,9 @@ export async function previewArchiveCleanup({
 }: {
   keepVersions?: number;
 } = {}): Promise<PreviewArchiveCleanupResult> {
+  if (!hasConfiguredArchive(getConfig())) {
+    return { success: false, error: t('toasts.noArchiveConfigured') };
+  }
   try {
     const entries = await collectLiveArchiveProgramEntries();
     const plan = buildCleanupPlan(entries, { keepVersions });
@@ -146,6 +151,9 @@ export async function executeArchiveCleanup({
   action?: 'archive' | 'trash' | string;
   excludeItemIds?: readonly string[];
 } = {}): Promise<ExecuteArchiveCleanupResult> {
+  if (!hasConfiguredArchive(getConfig())) {
+    return { success: false, error: t('toasts.noArchiveConfigured') };
+  }
   const cleanAction = action === 'trash' ? 'trash' : 'archive';
   const clampedKeep = clampKeepVersions(keepVersions);
 

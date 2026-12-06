@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { t } from '../shared/i18n.ts';
 import type { CatalogItem } from '../shared/ipc-contract.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import { SCHEMA_VERSIONS } from '../shared/schema-validator.ts';
 import {
   type ArchiveCollisionCheckResult,
@@ -131,8 +133,11 @@ async function ensureArchiveIcon({
  * Prueft vor dem Schreiben, ob der Zielordner in einem konfigurierten Archiv liegt und ob bereits `_metadata/` existiert.
  */
 export function checkArchiveTargetCollision(targetDir: string): ArchiveCollisionCheckResult {
-  const { absArchivePaths } = getConfig();
-  return inspectArchiveTargetCollision(targetDir, absArchivePaths);
+  const cfg = getConfig();
+  if (!hasConfiguredArchive(cfg)) {
+    return { valid: false, error: t('toasts.noArchiveConfigured') };
+  }
+  return inspectArchiveTargetCollision(targetDir, cfg.absArchivePaths);
 }
 
 /**
@@ -196,6 +201,12 @@ export async function linkPackageToArchive({
   }
 
   const cfg = getConfig();
+  if (!hasConfiguredArchive(cfg)) {
+    return {
+      success: false,
+      error: t('toasts.noArchiveConfigured'),
+    };
+  }
   const effectiveSaveMode = saveMode || cfg.archiveSaveMode || 'ask';
 
   if (effectiveSaveMode === 'none' && !targetDir) {

@@ -6,6 +6,7 @@ import type {
   EnqueueUpdatesItem,
   ProviderBinding,
 } from '../shared/ipc-contract.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import {
   type CancelAllQueueResult,
   type CancelQueueItemResult,
@@ -92,6 +93,7 @@ async function saveUpdatedPackageToArchive(
   signal: AbortSignal | undefined
 ): Promise<unknown> {
   const cfg = getConfig();
+  if (!hasConfiguredArchive(cfg)) return { skipped: true };
   const mode = saveSpec?.saveMode || cfg.archiveSaveMode || 'none';
   if (mode === 'none') return { skipped: true };
 

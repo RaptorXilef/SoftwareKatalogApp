@@ -66,7 +66,6 @@ function renderArchiveRootsListHtml(archiveItems) {
     return `<div class="path-empty">${escapeHTML(t('settings.archive.locationsEmpty'))}</div>`;
   }
 
-  const canDelete = archiveItems.length > 1;
   return archiveItems
     .map((entry, idx) => {
       const rankLabel = idx === 0 ? t('settings.archive.rankPrimary') : `#${idx + 1}`;
@@ -88,7 +87,7 @@ function renderArchiveRootsListHtml(archiveItems) {
           <div class="archive-path-actions">
             <button type="button" class="btn btn-ghost btn-xs" data-archive-move="up" data-archive-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="${escapeHTML(t('settings.archive.moveUpTitle'))}">↑</button>
             <button type="button" class="btn btn-ghost btn-xs" data-archive-move="down" data-archive-idx="${idx}" ${idx === archiveItems.length - 1 ? 'disabled' : ''} title="${escapeHTML(t('settings.archive.moveDownTitle'))}">↓</button>
-            <button type="button" class="btn btn-ghost btn-xs" data-archive-remove="${idx}" ${canDelete ? '' : 'disabled'} title="${escapeHTML(canDelete ? t('settings.archive.removePathTitle') : t('settings.archive.minOnePathTitle'))}">🗑️</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-archive-remove="${idx}" title="${escapeHTML(t('settings.archive.removePathTitle'))}">🗑️</button>
           </div>
         </div>
       `;
@@ -1618,6 +1617,9 @@ export async function renderSettingsModal(initialTab = 'general') {
                 ${renderArchiveRootsListHtml(archiveItems)}
               </div>
               <p class="panel-hint">
+                ${escapeHTML(t('settings.archive.optionalHint'))}
+              </p>
+              <p class="panel-hint">
                 ${escapeHTML(t('settings.archive.locationsHint'))}
               </p>
             </div>
@@ -2778,7 +2780,6 @@ export async function renderSettingsModal(initialTab = 'general') {
 
     const removeBtn = e.target.closest('[data-archive-remove]');
     if (removeBtn instanceof HTMLButtonElement) {
-      if (archiveItems.length <= 1) return;
       const idx = parseInt(removeBtn.dataset.archiveRemove || '-1', 10);
       if (idx >= 0 && idx < archiveItems.length) {
         archiveItems.splice(idx, 1);

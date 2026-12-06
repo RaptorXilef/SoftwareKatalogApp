@@ -66,6 +66,7 @@ export interface ScanModeDependencies {
   ) => Promise<ScanActionResult | null | undefined>;
   reloadUI?: () => Promise<unknown>;
   archiveMode?: string;
+  hasArchive?: boolean;
 }
 
 export interface ScanModeResult {
@@ -106,7 +107,12 @@ export async function executeScanMode(mode: ScanMode, deps: ScanModeDependencies
       : async (): Promise<ScanActionResult> => ({ success: true, stats: { updatesAvailable: 0 } });
   const reloadUI = typeof deps.reloadUI === 'function' ? deps.reloadUI : async (): Promise<void> => {};
 
+  const hasArchive = deps.hasArchive !== false;
+
   if (mode === SCAN_MODES.ARCHIVE_ONLY) {
+    if (!hasArchive) {
+      return { mode, archiveRes: { success: false, skipped: true, noArchive: true } };
+    }
     const archiveRes = await runArchiveScan(deps.archiveMode || 'smart');
     if (archiveRes?.success) {
       await reloadUI();
@@ -117,7 +123,9 @@ export async function executeScanMode(mode: ScanMode, deps: ScanModeDependencies
   if (mode === SCAN_MODES.PC_ONLY) {
     await ensureProviders();
     const pcRes = await scanInstalled({ silent: false, online: false });
-    const localRes = await scanLocalVersions({ silent: true });
+    const localRes = hasArchive
+      ? await scanLocalVersions({ silent: true })
+      : { success: true, count: 0, skipped: true };
     if (pcRes?.success || localRes?.success) {
       await reloadUI();
     }
@@ -127,7 +135,9 @@ export async function executeScanMode(mode: ScanMode, deps: ScanModeDependencies
   if (mode === SCAN_MODES.ONLINE_ONLY) {
     await ensureProviders();
     const [webRes, onlineProviderRes] = await Promise.all([
-      checkWebVersions({ runAutoResolve: true }),
+      hasArchive
+        ? checkWebVersions({ runAutoResolve: true })
+        : Promise.resolve({ success: true, count: 0, skipped: true }),
       checkOnlineProviderUpgrades({ silent: true }),
     ]);
     if (webRes?.success || onlineProviderRes?.success) {
@@ -138,15 +148,19 @@ export async function executeScanMode(mode: ScanMode, deps: ScanModeDependencies
 
   if (mode === SCAN_MODES.ALL) {
     await ensureProviders();
-    // 1. Zuerst frischer Archiv-Scan, damit der PC-Scan gegen den aktuellen Katalog verknuepft
-    const archiveRes = await runArchiveScan(deps.archiveMode || 'smart');
+    // 1. Zuerst frischer Archiv-Scan (nur bei konfiguriertem Archiv), damit der PC-Scan gegen den aktuellen Katalog verknuepft
+    const archiveRes = hasArchive
+      ? await runArchiveScan(deps.archiveMode || 'smart')
+      : { success: true, skipped: true };
     // 2. Danach vollstaendiger, frischer PC-Inventar- & Online-Provider-Scan (inkl. Bereinigung deinstallierter Programme)
     const pcRes = await scanInstalled({ silent: false, online: true });
-    // 3. Lokale .exe-Versionen & Online-Web-Updater/Auto-Resolver auf Basis des frischen Bestands pruefen
-    const [localRes, webRes] = await Promise.all([
-      scanLocalVersions({ silent: true }),
-      checkWebVersions({ runAutoResolve: true }),
-    ]);
+    // 3. Lokale .exe-Versionen & Online-Web-Updater/Auto-Resolver nur bei konfiguriertem Archiv pruefen
+    const [localRes, webRes] = hasArchive
+      ? await Promise.all([scanLocalVersions({ silent: true }), checkWebVersions({ runAutoResolve: true })])
+      : [
+          { success: true, count: 0, skipped: true },
+          { success: true, count: 0, skipped: true },
+        ];
     // 4. Einmaliges UI-Reload mit aktualisierten Tab-Zaehlern und Tray-Tooltip
     await reloadUI();
     return { mode, archiveRes, pcRes, webRes, localRes };

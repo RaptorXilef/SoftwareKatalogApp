@@ -16,6 +16,7 @@ import type {
   ProviderInfo,
   ProviderSearchResult,
 } from '../shared/ipc-contract.ts';
+import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import {
   type AccessPolicy,
   createDefaultAccessPolicy,
@@ -623,6 +624,10 @@ export function setUpdateScope(scope: unknown): void {
 
 export function isDevTabEnabled(): boolean {
   return state.settings.showDevTab !== false;
+}
+
+export function hasConfiguredArchivePath(): boolean {
+  return hasConfiguredArchive(state.settings);
 }
 
 export function getCatalogViewMode(): CatalogViewMode {
