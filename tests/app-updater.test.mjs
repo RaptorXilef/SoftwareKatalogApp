@@ -453,7 +453,7 @@ describe('app-update-logic: formatInstallModeInfo, normalizeArch, Handover, SHA-
     assert.equal(hasQuitArg(null), false);
   });
 
-  it('stellt sicher, dass der App-Updater komplett ohne PowerShell-Skripte auskommt', () => {
+  it('stellt sicher, dass der App-Updater komplett ohne PowerShell-Skripte auskommt und kurz nach shell.openPath beendet', () => {
     const logicSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/shared/app-update-logic.ts'), 'utf-8');
     const updaterSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/main/app-updater.ts'), 'utf-8');
 
@@ -461,24 +461,47 @@ describe('app-update-logic: formatInstallModeInfo, normalizeArch, Handover, SHA-
     assert.doesNotMatch(updaterSrc, /powershell\.exe|\.ps1|child_process|\bspawn\b|cmd\.exe|execFile/i);
     assert.match(updaterSrc, /shell\.openPath\(/);
     assert.match(updaterSrc, /shell\.showItemInFolder\(/);
+
+    const delayMatch = /INSTALLER_HANDOVER_QUIT_DELAY_MS\s*=\s*(\d+)/.exec(updaterSrc);
+    assert.ok(delayMatch, 'INSTALLER_HANDOVER_QUIT_DELAY_MS muss in app-updater.ts definiert sein');
+    const quitDelayMs = Number(delayMatch[1]);
+    assert.ok(
+      quitDelayMs >= 50 && quitDelayMs <= 100,
+      `Erwarteter Quit-Delay zwischen 50 und 100 ms, erhalten: ${quitDelayMs}`
+    );
   });
 
-  it('verifiziert Running-App-Check, --quit-Shutdown und Lock-Warteschleife in build/installer.nsh & package.json', () => {
+  it('verifiziert Running-App-Check ohne LangString-warning-6040, 2s-Vorab-Warteschleife, --quit-Shutdown und PE-Metadaten', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
     assert.equal(pkg.build?.nsis?.include, 'build/installer.nsh');
     assert.equal(pkg.build?.nsis?.runAfterFinish, true);
+    assert.equal(pkg.build?.compression, 'normal');
+    assert.equal(pkg.build?.productName, 'Software Katalog');
+    assert.ok(typeof pkg.build?.copyright === 'string' && pkg.build.copyright.trim().length > 0);
+    assert.ok(typeof pkg.author === 'string' && pkg.author.trim().length > 0);
+    assert.ok(typeof pkg.description === 'string' && pkg.description.trim().length > 0);
 
     const nsh = fs.readFileSync(path.join(ROOT_DIR, 'build/installer.nsh'), 'utf-8');
+    assert.doesNotMatch(nsh, /\bLangString\b/, 'Keine unvollstaendigen LangString-Definitionen (warning 6040)');
     assert.match(nsh, /!macro customCheckAppRunning/);
     assert.match(nsh, /\$\{nsProcess::FindProcess\}\s+"\$\{APP_EXECUTABLE_FILENAME\}"/);
+    assert.match(nsh, /sk_prewait_/);
+    assert.match(nsh, /\$\{If\}\s+\$LANGUAGE\s*==\s*\$\{LANG_GERMAN\}/);
+    assert.match(nsh, /\$\{Else\}/);
     assert.match(nsh, /IfSilent\s+sk_close_app_/);
-    assert.match(nsh, /MessageBox\s+MB_OKCANCEL\|MB_ICONEXCLAMATION\s+"\$\(SK_APP_RUNNING_PROMPT\)"/);
+    assert.match(nsh, /MessageBox\s+MB_OKCANCEL\|MB_ICONEXCLAMATION\s+"\$R1"/);
     assert.match(nsh, /nsExec::Exec\s+'"\$R2"\s+--quit'/);
     assert.match(nsh, /taskkill\.exe"\s+\/F\s+\/IM\s+"\$\{APP_EXECUTABLE_FILENAME\}"\s+\/T/);
-    assert.match(nsh, /SK_APP_CANNOT_CLOSE/);
+    assert.match(nsh, /MessageBox\s+MB_OK\|MB_ICONSTOP\s+"\$R1"/);
     assert.match(nsh, /Sleep\s+250/);
     assert.match(nsh, /Sleep\s+500/);
     assert.match(nsh, /UAC_IsInnerInstance/);
     assert.doesNotMatch(nsh, /powershell\.exe|\.ps1/i);
+
+    // Passive Vorab-Warteschleife muss VOR MessageBox und VOR --quit / taskkill liegen
+    const prewaitIdx = nsh.indexOf('sk_prewait_');
+    const msgBoxIdx = nsh.indexOf('MessageBox MB_OKCANCEL');
+    const taskkillIdx = nsh.indexOf('taskkill.exe');
+    assert.ok(prewaitIdx > 0 && msgBoxIdx > prewaitIdx && taskkillIdx > msgBoxIdx);
   });
 });

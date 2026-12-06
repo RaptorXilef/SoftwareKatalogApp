@@ -38,6 +38,8 @@ export type CheckAppUpdateResult =
       error: string;
     };
 
+const INSTALLER_HANDOVER_QUIT_DELAY_MS = 75;
+
 let onRequestQuitHandler: (() => void) | null = null;
 let lastDownloadedUpdatePath = '';
 
@@ -404,10 +406,10 @@ export async function downloadAndInstallAppUpdate(
       job.finish('done', t('appUpdate.jobs.installerStarted'), { autoRemoveMs: 4000 });
       flushAppLogsSync();
 
-      // App sauber beenden (umgeht minimizeToTrayOnClose via quitApp()), damit NSIS keine Dateisperren vorfindet
+      // App zeitnah sauber beenden (umgeht minimizeToTrayOnClose via quitApp()), damit NSIS keine Dateisperren vorfindet
       setTimeout(() => {
         triggerCleanAppQuit();
-      }, 400);
+      }, INSTALLER_HANDOVER_QUIT_DELAY_MS);
 
       return {
         success: true,
@@ -485,7 +487,7 @@ export async function launchAppUpdateFile(filePath: string, quitAfterLaunch = fa
     flushAppLogsSync();
     setTimeout(() => {
       triggerCleanAppQuit();
-    }, 400);
+    }, INSTALLER_HANDOVER_QUIT_DELAY_MS);
   }
   return { success: true };
 }

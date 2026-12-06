@@ -6,18 +6,7 @@
   !define APP_ID "io.github.raptorxilef.softwarekatalogapp"
 !endif
 
-!macro customHeader
-  LangString SK_APP_RUNNING_PROMPT ${LANG_ENGLISH} "${PRODUCT_NAME} is currently running (possibly in the system tray).$\r$\n$\r$\nClick OK to close the application automatically and continue the update, or Cancel."
-  LangString SK_APP_RUNNING_PROMPT ${LANG_GERMAN} "${PRODUCT_NAME} läuft derzeit noch (ggf. im Infobereich/Tray).$\r$\n$\r$\nKlicken Sie auf OK, um die Anwendung automatisch zu beenden und die Aktualisierung fortzusetzen, oder auf Abbrechen."
-
-  LangString SK_APP_CLOSING_DETAIL ${LANG_ENGLISH} "Closing running ${PRODUCT_NAME}..."
-  LangString SK_APP_CLOSING_DETAIL ${LANG_GERMAN} "Laufende Anwendung ${PRODUCT_NAME} wird beendet..."
-
-  LangString SK_APP_CANNOT_CLOSE ${LANG_ENGLISH} "${PRODUCT_NAME} could not be closed automatically (for example if it is running as administrator).$\r$\n$\r$\nPlease close ${PRODUCT_NAME} manually via the system tray icon (Right-click -> Quit completely) and run Setup again."
-  LangString SK_APP_CANNOT_CLOSE ${LANG_GERMAN} "${PRODUCT_NAME} konnte nicht automatisch beendet werden (z. B. wenn die App mit Administratorrechten läuft).$\r$\n$\r$\nBitte beenden Sie ${PRODUCT_NAME} manuell über das Tray-Icon (Rechtsklick -> Beenden) und starten Sie das Setup erneut."
-!macroend
-
-; Zuverlaessige Erkennung & zweistufiges Beenden laufender Instanzen (auch im Tray-Hibernate, ohne PowerShell)
+; Zuverlaessige Erkennung & zweistufiges Beenden laufender Instanzen (auch im Tray-Hibernate)
 !macro customCheckAppRunning
   !define SK_CHK_ID ${__LINE__}
   Push $R0
@@ -25,15 +14,31 @@
   Push $R2
   Push $R3
 
-  ${If} ${isUpdated}
-    ; Kurze Pause fuer sauberes Beenden nach Start aus der laufenden App
-    Sleep 500
-  ${EndIf}
-
   ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
   ${If} $R0 == 0
+    ; Passive Vorab-Warteschleife (~2 Sekunden in 250ms-Schritten):
+    ; Gibt einer per "Jetzt updaten" gerade schliessenden App Zeit, ruhig ohne Dialog oder taskkill zu beenden.
+    StrCpy $R1 0
+    sk_prewait_${SK_CHK_ID}:
+      ${If} $R1 >= 8
+        Goto sk_still_running_${SK_CHK_ID}
+      ${EndIf}
+      Sleep 250
+      IntOp $R1 $R1 + 1
+      ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
+      ${If} $R0 != 0
+        Goto sk_wait_locks_${SK_CHK_ID}
+      ${EndIf}
+      Goto sk_prewait_${SK_CHK_ID}
+
+    sk_still_running_${SK_CHK_ID}:
     IfSilent sk_close_app_${SK_CHK_ID} 0
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(SK_APP_RUNNING_PROMPT)" /SD IDOK IDOK sk_close_app_${SK_CHK_ID}
+    ${If} $LANGUAGE == ${LANG_GERMAN}
+      StrCpy $R1 "${PRODUCT_NAME} läuft derzeit noch (ggf. im Infobereich/Tray).$\r$\n$\r$\nKlicken Sie auf OK, um die Anwendung automatisch zu beenden und die Aktualisierung fortzusetzen, oder auf Abbrechen."
+    ${Else}
+      StrCpy $R1 "${PRODUCT_NAME} is currently running (possibly in the system tray).$\r$\n$\r$\nClick OK to close the application automatically and continue the update, or Cancel."
+    ${EndIf}
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$R1" /SD IDOK IDOK sk_close_app_${SK_CHK_ID}
     ${nsProcess::Unload}
     Pop $R3
     Pop $R2
@@ -42,7 +47,11 @@
     Quit
 
     sk_close_app_${SK_CHK_ID}:
-    DetailPrint "$(SK_APP_CLOSING_DETAIL)"
+    ${If} $LANGUAGE == ${LANG_GERMAN}
+      DetailPrint "Laufende Anwendung ${PRODUCT_NAME} wird beendet..."
+    ${Else}
+      DetailPrint "Closing running ${PRODUCT_NAME}..."
+    ${EndIf}
 
     ; Stufe 1 (Graceful): Installierte App mit --quit sauber beenden (funktioniert auch im Tray-Hibernate)
     StrCpy $R2 ""
@@ -109,7 +118,12 @@
     ; Admin-Sonderfall: Prozess laeuft weiterhin (z. B. App als Admin, Setup als Standardnutzer)
     sk_cannot_close_${SK_CHK_ID}:
     IfSilent sk_abort_running_${SK_CHK_ID} 0
-    MessageBox MB_OK|MB_ICONSTOP "$(SK_APP_CANNOT_CLOSE)"
+    ${If} $LANGUAGE == ${LANG_GERMAN}
+      StrCpy $R1 "${PRODUCT_NAME} konnte nicht automatisch beendet werden (z. B. wenn die App mit Administratorrechten läuft).$\r$\n$\r$\nBitte beenden Sie ${PRODUCT_NAME} manuell über das Tray-Icon (Rechtsklick -> Beenden) und starten Sie das Setup erneut."
+    ${Else}
+      StrCpy $R1 "${PRODUCT_NAME} could not be closed automatically (for example if it is running as administrator).$\r$\n$\r$\nPlease close ${PRODUCT_NAME} manually via the system tray icon (Right-click -> Quit completely) and run Setup again."
+    ${EndIf}
+    MessageBox MB_OK|MB_ICONSTOP "$R1"
     sk_abort_running_${SK_CHK_ID}:
     ${nsProcess::Unload}
     Pop $R3

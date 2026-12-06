@@ -1,7 +1,7 @@
 {
   "name": "software-katalog",
   "version": "1.40.0",
-  "description": "Ein portabler Software-Katalog für das NAS",
+  "description": "Portabler Software-Katalog und Paketmanager für Windows",
   "main": "./out/main/index.js",
   "author": "Felix Maywald / RaptorXilef",
   "license": "SEE LICENSE IN LICENSE.md",
@@ -63,6 +63,7 @@
   "build": {
     "appId": "io.github.raptorxilef.softwarekatalogapp",
     "productName": "Software Katalog",
+    "copyright": "Copyright (c) 2026 Felix Maywald",
     "compression": "normal",
     "directories": {
       "output": "dist"
