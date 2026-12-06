@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.40.2](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.40.1...v1.40.2) (2026-12-06)
+
+### 🐛 Bug Fixes
+
+* **updater:** reuse verified downloaded updates and wait for Windows file unlock before launching setup ([c52b05c](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/c52b05cbb84c537783cb43280fa3ea4f2a823a5f))
+
 ## [1.40.1](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.40.0...v1.40.1) (2026-12-06)
 
 ### 🐛 Bug Fixes
