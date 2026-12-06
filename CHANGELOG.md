@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.41.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.40.3...v1.41.0) (2026-12-06)
+
+### 🚀 Features
+
+* **ui,config:** add action tooltips, fix winget matcher icon, make progress bars sticky, and make archive path optional ([b613d9f](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/b613d9f5a116c27789a7aef3537f62e51bbbc8ed))
+
 ## [1.40.3](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.40.2...v1.40.3) (2026-12-06)
 
 ### 🐛 Bug Fixes
