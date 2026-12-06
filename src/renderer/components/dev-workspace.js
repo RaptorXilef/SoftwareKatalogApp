@@ -21,12 +21,36 @@ import {
   shortenProjectPath,
 } from '../../shared/dev-ui-logic.ts';
 import { openNestedDialog } from '../modals/archive-target-modal.js';
-import { openDevAuditModal, openDevBundleEditorModal, openDevBundleRunnerModal } from '../modals/index.js';
+import {
+  openDevAuditModal,
+  openDevBackupsModal,
+  openDevBundleEditorModal,
+  openDevBundleRunnerModal,
+  openDevDryRunModal,
+} from '../modals/index.js';
 import { ensureAdminAuthenticated } from '../modals/login-modal.js';
-import { getSelectedDevProject, refreshDevBundles, setDevManagerFilter, setDevScanResult, state } from '../state.ts';
+import {
+  clearDevStagedUpdates,
+  getDevProjectBackups,
+  getDevStagedUpdates,
+  getSelectedDevProject,
+  refreshDevBundles,
+  refreshDevProjectBackups,
+  setDevAuditHints,
+  setDevManagerFilter,
+  setDevScanResult,
+  state,
+  unstageDevUpdate,
+} from '../state.ts';
 import { t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
 import { handleDevConsoleChange, handleDevConsoleClick, renderDevConsolePanelHtml } from './dev-console-panel.ts';
+import {
+  buildStagedItemFromUpdate,
+  renderDevStagingBarHtml,
+  stageSafeUpdates,
+  toggleStagedUpdate,
+} from './dev-staging-bar.ts';
 import { showToast } from './toast.ts';
 
 let discoverSearchSeq = 0;
@@ -143,6 +167,23 @@ function renderUpdatesListHtml(project, scan) {
   const allCompatibleChecked = compatibleInView.length > 0 && selectedCount === compatibleInView.length;
   const projectBusy = isProjectActionBusy(project.id) || project.isAvailable === false;
   const batchBusy = state.devBusyActionKeys.has(`${project.id}:batch-update`);
+  const applyStagedBusy = state.devBusyActionKeys.has(`${project.id}:apply-staged`);
+  const stagedList = getDevStagedUpdates(project.id);
+  const stagedByKey = new Map(stagedList.map((s) => [`${s.manager}:${s.name.toLowerCase()}`, s]));
+
+  const safeUpdatesInView = filtered.filter((u) => {
+    const opts = u?.semverOptions;
+    if (opts && typeof opts === 'object') {
+      return Boolean(opts.patch || opts.minor);
+    }
+    return isCompatibleDevUpdate(u);
+  });
+
+  const stagingBarHtml = renderDevStagingBarHtml(project.id, {
+    projectBusy,
+    applyBusy: applyStagedBusy,
+    safeUpdatesCount: safeUpdatesInView.length,
+  });
 
   const batchTargetCount = selectedCount > 0 ? selectedCount : compatibleInView.length;
   const batchBtnLabel =
@@ -153,6 +194,7 @@ function renderUpdatesListHtml(project, scan) {
   const batchBarHtml =
     allUpdates.length > 0
       ? `
+        ${stagingBarHtml}
         <div class="dev-ws-batch-bar">
           <div class="dev-ws-batch-left">
             <label class="batch-select-all">
@@ -224,6 +266,36 @@ function renderUpdatesListHtml(project, scan) {
         '';
       const activeTierId = ws.selectedUpdateTierByKey?.[key] || defaultTier;
       const chosenTier = tierOptions.find((o) => o.tier === activeTierId) || tierOptions[0] || null;
+      const stagedEntry = stagedByKey.get(key) || null;
+      const previewTargetVer = chosenTier
+        ? chosenTier.version
+        : compatible
+          ? upd.wanted
+          : upd.latest || upd.wanted || '';
+      const previewTierId = chosenTier ? chosenTier.tier : compatible ? 'minor' : upd.isMajor ? 'major' : 'minor';
+      const isStagedSameTarget = Boolean(stagedEntry && stagedEntry.targetVersion === previewTargetVer);
+
+      const stageBtnHtml = `
+        <button
+          type="button"
+          class="btn ${isStagedSameTarget ? 'btn-local' : 'btn-ghost'} btn-xs"
+          data-dev-ws-action="stage-pkg"
+          data-dev-manager="${escapeHTML(upd.manager)}"
+          data-dev-pkg="${escapeHTML(upd.name)}"
+          data-dev-tier="${escapeHTML(previewTierId)}"
+          ${projectBusy ? 'disabled' : ''}
+        >${isStagedSameTarget ? '✓' : '🛒'} ${escapeHTML(isStagedSameTarget ? t('dev.staging.btnStaged') : t('dev.staging.btnStage'))}</button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs"
+          data-dev-ws-action="preview-single-update"
+          data-dev-manager="${escapeHTML(upd.manager)}"
+          data-dev-pkg="${escapeHTML(upd.name)}"
+          data-dev-tier="${escapeHTML(previewTierId)}"
+          title="${escapeHTML(t('dev.staging.btnSinglePreviewTitle'))}"
+          ${projectBusy ? 'disabled' : ''}
+        >🔍</button>
+      `;
 
       let actionsHtml = '';
       if (tierOptions.length > 0 && chosenTier) {
@@ -242,6 +314,7 @@ function renderUpdatesListHtml(project, scan) {
                 )
                 .join('')}
             </select>
+            ${stageBtnHtml}
             <button
               type="button"
               class="btn ${chosenTier.isMajor ? 'btn-archive' : 'btn-primary'} btn-xs"
@@ -258,6 +331,7 @@ function renderUpdatesListHtml(project, scan) {
         `;
       } else {
         actionsHtml = `
+          ${stageBtnHtml}
           ${
             compatible
               ? `<button
@@ -1561,6 +1635,7 @@ export function renderDevWorkspace(container, project) {
   }).length;
   const projectBusy = isProjectActionBusy(project.id) || project.isAvailable === false;
   const auditManagers = managers.filter((m) => AUDIT_SUPPORTED_MANAGERS.includes(String(m || '').toLowerCase()));
+  const backupsCount = getDevProjectBackups(project.id).length;
 
   const filterOptions = buildDevManagerFilterOptions(scan);
   let managerBarHtml = '';
@@ -1627,6 +1702,12 @@ export function renderDevWorkspace(container, project) {
             data-dev-ws-action="scan-project"
             ${project.isAvailable === false || isScanning ? 'disabled' : ''}
           >🔄 ${escapeHTML(isScanning ? t('dev.workspace.checkingUpdates') : t('dev.workspace.checkUpdates'))}</button>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            data-dev-ws-action="open-backups"
+            title="${escapeHTML(t('dev.backups.headerBtnTitle'))}"
+          >🛡️ ${escapeHTML(t('dev.backups.headerBtn'))}${backupsCount > 0 ? ` <span class="dev-mgr-chip-count">${backupsCount}</span>` : ''}</button>
           <button
             type="button"
             class="btn btn-ghost"
@@ -1738,6 +1819,9 @@ async function handleActionResult(project, res, successMsg, { onRerender, onUpda
   if (res.scan && (res.scan.success || res.scan.unavailable)) {
     setDevScanResult(project.id, res.scan, { checkedUpdates: Boolean(res.scan.success) });
   }
+  if (res.backupId || res.backupSnapshot) {
+    await refreshDevProjectBackups(project.id);
+  }
   onUpdateNavCounts();
   onRerender();
   if (successMsg) {
@@ -1802,6 +1886,7 @@ async function runBatchCompatibleUpdate(project, scan, { onRerender, onUpdateNav
     if (latestScan && (latestScan.success || latestScan.unavailable)) {
       setDevScanResult(project.id, latestScan, { checkedUpdates: Boolean(latestScan.success) });
     }
+    await refreshDevProjectBackups(project.id);
     onUpdateNavCounts();
 
     if (updated > 0 && failed === 0) {
@@ -2060,6 +2145,17 @@ async function runProjectStandardAction(project, manager, projectAction, { force
       }
       const countsObj = auditRes?.counts && typeof auditRes.counts === 'object' ? auditRes.counts : null;
       const total = countsObj && 'total' in countsObj ? Number(countsObj.total) || 0 : 0;
+      const vulns = Array.isArray(auditRes?.vulnerabilities) ? auditRes.vulnerabilities : [];
+      setDevAuditHints(
+        project.id,
+        vulns.map((v) => ({
+          manager: String(v?.manager || cleanMgr).toLowerCase(),
+          packageName: String(v?.packageName || '').trim(),
+          severity: String(v?.severity || 'moderate').toLowerCase(),
+          title: String(v?.title || '').trim(),
+          cve: v?.cve ? String(v.cve) : undefined,
+        }))
+      );
       showToast(
         total === 0
           ? t('dev.projectActions.toastAuditClean', { manager: getDevManagerMeta(cleanMgr).label })
@@ -2337,6 +2433,188 @@ export async function handleDevWorkspaceClick(e, callbacks) {
       }
       callbacks.onUpdateNavCounts();
       showToast(t('dev.toastSyncDone', { project: project.name }), { type: 'success' });
+    } finally {
+      state.devBusyActionKeys.delete(busyKey);
+      callbacks.onRerender();
+    }
+  } else if (action === 'open-backups') {
+    openDevBackupsModal({
+      project,
+      onUpdated: () => {
+        callbacks.onUpdateNavCounts();
+        callbacks.onRerender();
+      },
+    });
+  } else if (action === 'restore-latest-backup') {
+    const backups = getDevProjectBackups(project.id);
+    const snapId = actionBtn.dataset.devSnapshotId || backups[0]?.id || '';
+    if (!snapId) {
+      showToast(t('dev.backups.toastNoBackupYet'), { type: 'info' });
+      return;
+    }
+    const ok = await ensureAdminAuthenticated({
+      reason: t('dev.backups.authReasonRestore', { project: project.name }),
+    });
+    if (!ok) return;
+
+    const busyKey = `${project.id}:restore-backup`;
+    state.devBusyActionKeys.add(busyKey);
+    callbacks.onRerender();
+    try {
+      const res = await window.electronAPI.restoreDevBackup(project.id, snapId, { runSync: true });
+      await refreshDevProjectBackups(project.id);
+      if (res?.scan && (res.scan.success || res.scan.unavailable)) {
+        setDevScanResult(project.id, res.scan, { checkedUpdates: Boolean(res.scan.success) });
+      }
+      if (res?.canceled) {
+        showToast(t('dev.toastActionCanceled'), { type: 'info' });
+      } else if (res?.alreadyRunning) {
+        showToast(t('dev.toastActionAlreadyRunning'), { type: 'info' });
+      } else if (res?.success) {
+        showToast(t('dev.backups.toastRestoredSync', { count: res.restoredFiles?.length || 0 }), { type: 'success' });
+        callbacks.onUpdateNavCounts();
+      } else {
+        showToast(t('dev.toastActionFailed', { error: res?.error || t('common.unknownError') }), {
+          type: 'error',
+          duration: 6000,
+        });
+      }
+    } finally {
+      state.devBusyActionKeys.delete(busyKey);
+      callbacks.onRerender();
+    }
+  } else if (action === 'stage-pkg') {
+    const manager = actionBtn.dataset.devManager || '';
+    const pkgName = actionBtn.dataset.devPkg || '';
+    const tier = actionBtn.dataset.devTier || '';
+    const allUpdates = /** @type {import('../../shared/dev-ui-logic.ts').DevUpdateEntry[]} */ (
+      Array.isArray(scan?.updates) ? scan.updates : []
+    );
+    const found = allUpdates.find(
+      (u) =>
+        String(u?.manager || '').toLowerCase() === manager.toLowerCase() &&
+        String(u?.name || '').toLowerCase() === pkgName.toLowerCase()
+    );
+    if (!found) return;
+    const stagedItem = buildStagedItemFromUpdate(found, tier);
+    if (!stagedItem) return;
+    const { stagedNow } = toggleStagedUpdate(project.id, stagedItem);
+    if (stagedNow) {
+      showToast(
+        t('dev.staging.stagedAddedToast', { name: stagedItem.name, version: stagedItem.targetVersion || 'latest' }),
+        {
+          type: 'info',
+        }
+      );
+    }
+    const listHost = document.getElementById('devWsListHost');
+    if (listHost) listHost.innerHTML = renderUpdatesListHtml(project, scan);
+  } else if (action === 'unstage-pkg') {
+    const manager = actionBtn.dataset.devManager || '';
+    const pkgName = actionBtn.dataset.devPkg || '';
+    if (!manager || !pkgName) return;
+    unstageDevUpdate(project.id, manager, pkgName);
+    const listHost = document.getElementById('devWsListHost');
+    if (listHost) listHost.innerHTML = renderUpdatesListHtml(project, scan);
+  } else if (action === 'stage-safe-updates') {
+    const filtered = filterDevUpdates(scan?.updates || [], {
+      managerFilter: getEffectiveManagerFilter(scan),
+      query: ws.updatesQuery,
+    });
+    const { addedCount } = stageSafeUpdates(project.id, filtered);
+    if (addedCount > 0) {
+      showToast(t('dev.staging.stagedSafeToast', { count: addedCount }), { type: 'info' });
+    }
+    const listHost = document.getElementById('devWsListHost');
+    if (listHost) listHost.innerHTML = renderUpdatesListHtml(project, scan);
+  } else if (action === 'clear-staged') {
+    clearDevStagedUpdates(project.id);
+    const listHost = document.getElementById('devWsListHost');
+    if (listHost) listHost.innerHTML = renderUpdatesListHtml(project, scan);
+  } else if (action === 'preview-staged') {
+    const staged = getDevStagedUpdates(project.id);
+    if (staged.length === 0) {
+      showToast(t('dev.staging.emptyApplyToast'), { type: 'info' });
+      return;
+    }
+    openDevDryRunModal({
+      project,
+      items: staged,
+      clearCartOnSuccess: true,
+      onApplied: () => {
+        callbacks.onUpdateNavCounts();
+        callbacks.onRerender();
+      },
+    });
+  } else if (action === 'preview-single-update') {
+    const manager = actionBtn.dataset.devManager || '';
+    const pkgName = actionBtn.dataset.devPkg || '';
+    const tier = actionBtn.dataset.devTier || '';
+    const allUpdates = /** @type {import('../../shared/dev-ui-logic.ts').DevUpdateEntry[]} */ (
+      Array.isArray(scan?.updates) ? scan.updates : []
+    );
+    const found = allUpdates.find(
+      (u) =>
+        String(u?.manager || '').toLowerCase() === manager.toLowerCase() &&
+        String(u?.name || '').toLowerCase() === pkgName.toLowerCase()
+    );
+    if (!found) return;
+    const item = buildStagedItemFromUpdate(found, tier);
+    if (!item) return;
+    openDevDryRunModal({
+      project,
+      items: [item],
+      clearCartOnSuccess: false,
+      onApplied: () => {
+        unstageDevUpdate(project.id, item.manager, item.name);
+        callbacks.onUpdateNavCounts();
+        callbacks.onRerender();
+      },
+    });
+  } else if (action === 'apply-staged') {
+    const staged = getDevStagedUpdates(project.id);
+    if (staged.length === 0) {
+      showToast(t('dev.staging.emptyApplyToast'), { type: 'info' });
+      return;
+    }
+    const ok = await ensureAdminAuthenticated({
+      reason: t('dev.staging.authReasonApply', { project: project.name }),
+    });
+    if (!ok) return;
+
+    const busyKey = `${project.id}:apply-staged`;
+    state.devBusyActionKeys.add(busyKey);
+    callbacks.onRerender();
+    try {
+      const res = await window.electronAPI.devApplyStagedUpdates(project.id, {
+        items: staged,
+        createBackup: true,
+      });
+      await refreshDevProjectBackups(project.id);
+      if (res?.scan && (res.scan.success || res.scan.unavailable)) {
+        setDevScanResult(project.id, res.scan, { checkedUpdates: Boolean(res.scan.success) });
+      }
+      if (res?.canceled) {
+        showToast(t('dev.toastActionCanceled'), { type: 'info' });
+      } else if (res?.alreadyRunning) {
+        showToast(t('dev.toastActionAlreadyRunning'), { type: 'info' });
+      } else if (res?.success) {
+        clearDevStagedUpdates(project.id);
+        callbacks.onUpdateNavCounts();
+        showToast(
+          res.backupId
+            ? t('dev.staging.applyDoneToast', { count: res.appliedCount ?? staged.length })
+            : t('dev.staging.applyDoneNoBackupToast', { count: res.appliedCount ?? staged.length }),
+          { type: 'success' }
+        );
+      } else {
+        showToast(
+          res?.backupId
+            ? t('dev.staging.applyFailedWithBackupToast')
+            : t('dev.toastActionFailed', { error: res?.error || t('common.unknownError') }),
+          { type: 'error', duration: 6500 }
+        );
+      }
     } finally {
       state.devBusyActionKeys.delete(busyKey);
       callbacks.onRerender();

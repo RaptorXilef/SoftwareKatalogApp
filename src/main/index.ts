@@ -87,10 +87,12 @@ import {
 } from './config.ts';
 import {
   configureDevActions,
+  devApplyStagedUpdates,
   devAuditFixProject,
   devAuditProject,
   devInstallPackage,
   devInstallPackagesBatch,
+  devPreviewStagedUpdates,
   devRunProjectAction,
   devSearchPackages,
   devSyncProject,
@@ -98,6 +100,13 @@ import {
   devUninstallPackage,
   devUpdatePackage,
 } from './dev-projects/dev-actions.ts';
+import {
+  configureDevBackupService,
+  createProjectBackup,
+  deleteProjectBackup,
+  listProjectBackups,
+  restoreProjectBackup,
+} from './dev-projects/dev-backup-service.ts';
 import {
   configureDevBundlesService,
   deleteDevBundle,
@@ -639,6 +648,18 @@ function registerDevProjectsIpcHandlers(): void {
   handleIpc('dev-projects-audit-fix', (_e, projectId, payload, opts) =>
     devAuditFixProject(projectId, payload || {}, opts || {})
   );
+  handleIpc('dev-backups-list', (_e, projectId) => listProjectBackups(projectId));
+  handleIpc('dev-backups-create', (_e, projectId, payload) => createProjectBackup(projectId, payload || {}));
+  handleIpc('dev-backups-restore', (_e, projectId, snapshotId, opts) =>
+    restoreProjectBackup(projectId, snapshotId, opts || {})
+  );
+  handleIpc('dev-backups-delete', (_e, projectId, snapshotId) => deleteProjectBackup(projectId, snapshotId));
+  handleIpc('dev-updates-preview', (_e, projectId, payload, opts) =>
+    devPreviewStagedUpdates(projectId, payload || {}, opts || {})
+  );
+  handleIpc('dev-updates-apply', (_e, projectId, payload, opts) =>
+    devApplyStagedUpdates(projectId, payload || {}, opts || {})
+  );
 
   // Dev-Buendel (nutzerspezifisch in %APPDATA%\SoftwareKatalog\dev-bundles.json)
   handleIpc('dev-bundles-load', () => loadDevBundles());
@@ -1129,10 +1150,20 @@ if (startedWithQuitArg) {
     markScannedFn: markDevProjectScanned,
     createJobFn: createJob,
   });
+  configureDevBackupService({
+    getDataFolderFn: getDataFolder,
+    getProjectFn: getDevProject,
+    scanProjectFn: scanDevProject,
+    createJobFn: createJob,
+    onConsoleEvent: (event) => {
+      broadcastIpcEvent(BrowserWindow.getAllWindows(), 'dev-console-event', event);
+    },
+  });
   configureDevActions({
     getProjectFn: getDevProject,
     scanProjectFn: scanDevProject,
     createJobFn: createJob,
+    createBackupFn: createProjectBackup,
     onConsoleEvent: (event) => {
       broadcastIpcEvent(BrowserWindow.getAllWindows(), 'dev-console-event', event);
     },

@@ -6,8 +6,10 @@ import { renderBundleRunnerModal } from './bundle-runner-modal.js';
 import { renderCleanupModal } from './cleanup-modal.js';
 import { renderDetailModal, renderRemoteDetailModal } from './detail-modal.js';
 import { renderDevAuditModal } from './dev-audit-modal.js';
+import { renderDevBackupsModal } from './dev-backups-modal.ts';
 import { renderDevBundleEditorModal } from './dev-bundle-editor-modal.js';
 import { renderDevBundleRunnerModal } from './dev-bundle-runner-modal.js';
+import { renderDevDryRunModal } from './dev-dryrun-modal.ts';
 import { renderEditModal } from './edit-modal.js';
 import { renderIgnoreListModal } from './ignore-list-modal.js';
 import { ensureAdminAuthenticated } from './login-modal.js';
@@ -191,4 +193,14 @@ export function openDevBundleRunnerModal(options) {
 export function openDevAuditModal(options) {
   state.currentModalKind = 'dev-audit';
   return renderDevAuditModal(options);
+}
+
+export function openDevDryRunModal(options) {
+  state.currentModalKind = 'dev-dryrun';
+  return renderDevDryRunModal(options);
+}
+
+export function openDevBackupsModal(options) {
+  state.currentModalKind = 'dev-backups';
+  return renderDevBackupsModal(options);
 }

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { DevBackupReason, DevBackupSnapshot } from '../../shared/dev-backup-logic.ts';
 import {
   AUDIT_SUPPORTED_MANAGERS,
   type DevAuditReport,
@@ -9,6 +10,18 @@ import {
   parseNpmAuditJson,
 } from '../../shared/dev-bundles-logic.ts';
 import type { DevConsoleEvent } from '../../shared/dev-console-logic.ts';
+import {
+  buildDevDryRunPlan,
+  buildDevStagedApplySteps,
+  type DevDryRunAuditHint,
+  type DevDryRunManagerReport,
+  type DevDryRunPreviewResult,
+  type DevStagedUpdateItem,
+  groupStagedUpdatesByManager,
+  normalizeStagedUpdates,
+  parseGenericDryRunOutput,
+  summarizeDevDryRunReports,
+} from '../../shared/dev-dryrun-logic.ts';
 import {
   buildDevAuditCommand,
   buildDevAuditFixCommand,
@@ -109,6 +122,12 @@ export interface DevActionsDeps {
   getProjectFn?: (id: string) => DevProjectRef | null;
   scanProjectFn?: (id: string, opts?: ScanDevProjectOptions) => Promise<DevScanLikeOutput>;
   createJobFn?: ((spec: CreateJobOptions) => JobHandle | null) | null;
+  createBackupFn?:
+    | ((
+        projectId: string,
+        payload?: { reason?: DevBackupReason | string; manager?: string; label?: string }
+      ) => Promise<{ success: boolean; snapshot?: DevBackupSnapshot | null; error?: string }>)
+    | null;
   runManagerCliFn?: (manager: string, args: string[], opts: RunDevManagerCliOptions) => Promise<DevCliExecLikeResult>;
   searchProviderFn?:
     | ((
@@ -127,7 +146,43 @@ export interface DevActionExecOptions {
   signal?: AbortSignal | null;
   useJob?: boolean;
   checkUpdates?: boolean;
+  createBackup?: boolean;
 }
+
+export interface DevPreviewStagedUpdatesPayload {
+  items?: readonly Partial<DevStagedUpdateItem>[];
+  auditHints?: readonly DevDryRunAuditHint[];
+}
+
+export interface DevApplyStagedUpdatesPayload {
+  items?: readonly Partial<DevStagedUpdateItem>[];
+  createBackup?: boolean;
+}
+
+interface DevStagedApplyManagerResult {
+  manager: string;
+  packageCount: number;
+  command: string;
+  success: boolean;
+  exitCode?: number;
+  runId?: string;
+  error?: string;
+}
+
+export type DevStagedApplyResponse = {
+  success: boolean;
+  canceled?: boolean;
+  alreadyRunning?: boolean;
+  notFound?: boolean;
+  unavailable?: boolean;
+  backupId?: string | null;
+  backupSnapshot?: DevBackupSnapshot | null;
+  appliedCount?: number;
+  failedCount?: number;
+  managerResults?: DevStagedApplyManagerResult[];
+  scan?: DevScanLikeOutput | null;
+  error?: string;
+};
 
 export interface DevInstallPackagePayload {
   manager?: string;
@@ -217,6 +272,8 @@ export type DevActionResponse = {
   stderr?: string;
   runId?: string;
   command?: string;
+  backupId?: string | null;
+  backupSnapshot?: DevBackupSnapshot | null;
   installDirSync?: DevInstallDirSyncStatus | null;
   scan?: DevScanLikeOutput | null;
   audit?: DevAuditResponse | null;
@@ -306,6 +363,16 @@ export interface DevActionsService {
     payload?: DevAuditFixPayload,
     opts?: DevActionExecOptions
   ) => Promise<DevActionResponse>;
+  devPreviewStagedUpdates: (
+    projectId: string,
+    payload?: DevPreviewStagedUpdatesPayload,
+    opts?: DevAuditOptions
+  ) => Promise<DevDryRunPreviewResult>;
+  devApplyStagedUpdates: (
+    projectId: string,
+    payload?: DevApplyStagedUpdatesPayload,
+    opts?: DevActionExecOptions
+  ) => Promise<DevStagedApplyResponse>;
 }
 
 function getErrorName(err: unknown): string {
@@ -475,6 +542,8 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
     typeof deps.scanProjectFn === 'function' ? deps.scanProjectFn : scanDevProject;
   let createJobFn: ((spec: CreateJobOptions) => JobHandle | null) | null =
     typeof deps.createJobFn === 'function' ? deps.createJobFn : null;
+  let createBackupFn: DevActionsDeps['createBackupFn'] =
+    typeof deps.createBackupFn === 'function' ? deps.createBackupFn : null;
   let runManagerCliFn: (
     manager: string,
     args: string[],
@@ -500,6 +569,9 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
     if (typeof options.getProjectFn === 'function') getProjectFn = options.getProjectFn;
     if (typeof options.scanProjectFn === 'function') scanProjectFn = options.scanProjectFn;
     if (typeof options.createJobFn === 'function') createJobFn = options.createJobFn;
+    if (typeof options.createBackupFn === 'function' || options.createBackupFn === null) {
+      createBackupFn = options.createBackupFn;
+    }
     if (typeof options.runManagerCliFn === 'function') runManagerCliFn = options.runManagerCliFn;
     if (typeof options.searchProviderFn === 'function') searchProviderFn = options.searchProviderFn;
     if (typeof options.fetchJsonFn === 'function') fetchJsonFn = options.fetchJsonFn;
@@ -551,6 +623,8 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
     signal = null,
     useJob = true,
     checkUpdates = true,
+    createBackup = true,
+    backupReason = 'pre-action',
   }: {
     projectId: string;
     project: DevProjectRef;
@@ -562,6 +636,8 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
     signal?: AbortSignal | null;
     useJob?: boolean;
     checkUpdates?: boolean;
+    createBackup?: boolean;
+    backupReason?: DevBackupReason;
   }): Promise<DevActionResponse> {
     let job: JobHandle | null = null;
     if (useJob && createJobFn) {
@@ -583,6 +659,7 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
     const commandLine = steps.map((stepArgs) => `${manager} ${stepArgs.join(' ')}`.trim()).join(' && ');
     let lastStdout = '';
     let lastStderr = '';
+    let backupSnapshot: DevBackupSnapshot | null = null;
 
     emitConsole({
       runId,
@@ -595,6 +672,31 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
       cwd: project.path,
       timestamp: startedAt,
     });
+
+    if (createBackup && createBackupFn) {
+      try {
+        const bkRes = await createBackupFn(projectId, {
+          reason: backupReason,
+          manager,
+          label: jobTitle,
+        });
+        if (bkRes?.success && bkRes.snapshot) {
+          backupSnapshot = bkRes.snapshot;
+          emitConsole({
+            runId,
+            jobId: job?.id ?? null,
+            projectId,
+            manager,
+            action: jobType,
+            phase: 'chunk',
+            stream: 'system',
+            text: `Backup created: ${bkRes.snapshot.id} (${bkRes.snapshot.files.length} file(s))\n`,
+          });
+        }
+      } catch {
+        // Backup-Fehler blockiert nicht, wird aber nicht still verschluckt
+      }
+    }
 
     const emitEnd = (exitCode: number | null, cancelled: boolean, text = ''): void => {
       const endedAt = nowFn();
@@ -723,6 +825,8 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
             error: errMsg,
             runId,
             command: commandLine,
+            backupId: backupSnapshot?.id ?? null,
+            backupSnapshot,
           };
         }
       }
@@ -766,6 +870,8 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
         stderr: lastStderr,
         runId,
         command: commandLine,
+        backupId: backupSnapshot?.id ?? null,
+        backupSnapshot,
         installDirSync,
         scan,
       };
@@ -880,6 +986,8 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
       signal: opts.signal || null,
       useJob: opts.useJob !== false,
       checkUpdates: opts.checkUpdates !== false,
+      createBackup: opts.createBackup !== false,
+      backupReason: 'pre-update',
     });
   }
 
@@ -979,6 +1087,8 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
       signal: opts.signal || null,
       useJob: opts.useJob !== false,
       checkUpdates: opts.checkUpdates !== false,
+      createBackup: opts.createBackup !== false,
+      backupReason: 'pre-batch',
     });
   }
 
@@ -1009,6 +1119,8 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
       signal: opts.signal || null,
       useJob: opts.useJob !== false,
       checkUpdates: opts.checkUpdates !== false,
+      createBackup: opts.createBackup !== false,
+      backupReason: 'pre-sync',
     });
   }
 
@@ -1087,6 +1199,9 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
       signal: opts.signal || null,
       useJob: opts.useJob !== false,
       checkUpdates: opts.checkUpdates !== false,
+      createBackup: opts.createBackup !== false,
+      backupReason:
+        typedAction === 'audit-fix' ? 'pre-audit-fix' : typedAction === 'update-all' ? 'pre-batch' : 'pre-sync',
     });
   }
 
@@ -1232,6 +1347,8 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
       signal: opts.signal || null,
       useJob: opts.useJob !== false,
       checkUpdates: opts.checkUpdates !== false,
+      createBackup: opts.createBackup !== false,
+      backupReason: 'pre-batch',
     });
 
     return {
@@ -1512,7 +1629,625 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
       signal: opts.signal || null,
       useJob: opts.useJob !== false,
       checkUpdates: opts.checkUpdates !== false,
+      createBackup: opts.createBackup !== false,
+      backupReason: 'pre-audit-fix',
     });
+  }
+
+  /**
+   * Prueft vorgemerkte Updates pro Manager im nicht-schreibenden Dry-Run (oder ehrlicher statischer Schaetzung)
+   * ohne eine einzige Datei im Projektordner zu veraendern.
+   */
+  async function devPreviewStagedUpdates(
+    projectId: string,
+    { items = [], auditHints = [] }: DevPreviewStagedUpdatesPayload = {},
+    opts: DevAuditOptions = {}
+  ): Promise<DevDryRunPreviewResult> {
+    const cleanId = String(projectId || '').trim();
+    const project = getProjectFn(cleanId);
+    if (!project) {
+      return {
+        success: false,
+        notFound: true,
+        reports: [],
+        overallRiskLevel: 'low',
+        totalDirect: 0,
+        totalTransitive: 0,
+        totalConflicts: 0,
+        error: 'Entwicklungsprojekt nicht gefunden.',
+      };
+    }
+    if (!project.isAvailable) {
+      return {
+        success: false,
+        unavailable: true,
+        reports: [],
+        overallRiskLevel: 'low',
+        totalDirect: 0,
+        totalTransitive: 0,
+        totalConflicts: 0,
+        error: `Projektordner ist nicht erreichbar: ${project.path}`,
+      };
+    }
+
+    const normalized = normalizeStagedUpdates(items);
+    if (normalized.length === 0) {
+      return {
+        success: false,
+        reports: [],
+        overallRiskLevel: 'low',
+        totalDirect: 0,
+        totalTransitive: 0,
+        totalConflicts: 0,
+        error: 'Keine gueltigen vorgemerkten Updates zur Vorschau uebergeben.',
+      };
+    }
+
+    const grouped = groupStagedUpdatesByManager(normalized);
+    let job: JobHandle | null = null;
+    if (opts.useJob !== false && createJobFn) {
+      job = createJobFn({
+        type: 'dev-dryrun',
+        title: `${project.name}: Update-Vorschau (Dry-Run)`,
+        dedupeKey: `dev-dryrun:${cleanId}`,
+        cancelable: true,
+      });
+      if (!job) {
+        return {
+          success: false,
+          alreadyRunning: true,
+          reports: [],
+          overallRiskLevel: 'low',
+          totalDirect: 0,
+          totalTransitive: 0,
+          totalConflicts: 0,
+          error: 'In diesem Projekt laeuft bereits eine Dry-Run-Vorschau.',
+        };
+      }
+      job.update(15, `Pruefe ${normalized.length} Paket(e)...`);
+    }
+
+    const activeSignal = job ? job.signal : opts.signal || null;
+    const reports: DevDryRunManagerReport[] = [];
+    const managerEntries = [...grouped.entries()];
+
+    try {
+      for (let mIdx = 0; mIdx < managerEntries.length; mIdx++) {
+        if (activeSignal?.aborted) {
+          job?.finish('canceled', 'Dry-Run abgebrochen.', { autoRemoveMs: 3000 });
+          return {
+            success: false,
+            canceled: true,
+            reports,
+            overallRiskLevel: 'low',
+            totalDirect: 0,
+            totalTransitive: 0,
+            totalConflicts: 0,
+          };
+        }
+
+        const [mgr, mgrItems] = managerEntries[mIdx];
+        const plan = buildDevDryRunPlan(mgr, mgrItems);
+        job?.update(
+          20 + Math.round((mIdx / Math.max(1, managerEntries.length)) * 70),
+          `Dry-Run (${mgr}): ${mgrItems.length} Paket(e)...`
+        );
+
+        if (plan.mode === 'static-estimate' || plan.steps.length === 0) {
+          reports.push(
+            parseGenericDryRunOutput(mgr, '', '', mgrItems, {
+              mode: 'static-estimate',
+              command: plan.description,
+              limitationNoteKey: plan.limitationNoteKey || 'dev.dryrun.staticEstimateNote',
+              limitationNote: plan.limitationNote,
+              auditHints,
+            })
+          );
+          continue;
+        }
+
+        const runId = randomUUIDFn();
+        const startedAt = nowFn();
+        emitConsole({
+          runId,
+          jobId: job?.id ?? null,
+          projectId: cleanId,
+          manager: mgr,
+          action: 'dev-dryrun',
+          phase: 'start',
+          command: plan.description,
+          cwd: project.path,
+          timestamp: startedAt,
+        });
+
+        const stdoutParts: string[] = [];
+        const stderrParts: string[] = [];
+        let lastCode = 0;
+        let cliNotFound = false;
+        let notFoundErr = '';
+        let unsupportedDryRunFlag = false;
+
+        for (const args of plan.steps) {
+          if (activeSignal?.aborted) break;
+          const res = await runManagerCliFn(mgr, args, {
+            projectPath: project.path,
+            signal: activeSignal,
+            timeoutMs: 120000,
+            onStdout: (chunk) => {
+              emitConsole({
+                runId,
+                jobId: job?.id ?? null,
+                projectId: cleanId,
+                manager: mgr,
+                action: 'dev-dryrun',
+                phase: 'chunk',
+                stream: 'stdout',
+                text: chunk,
+              });
+            },
+            onStderr: (chunk) => {
+              emitConsole({
+                runId,
+                jobId: job?.id ?? null,
+                projectId: cleanId,
+                manager: mgr,
+                action: 'dev-dryrun',
+                phase: 'chunk',
+                stream: 'stderr',
+                text: chunk,
+              });
+            },
+          });
+
+          if (res.stdout) stdoutParts.push(res.stdout);
+          if (res.stderr) stderrParts.push(res.stderr);
+          lastCode = res.code;
+
+          if (activeSignal?.aborted || res.aborted) {
+            const endedAt = nowFn();
+            emitConsole({
+              runId,
+              jobId: job?.id ?? null,
+              projectId: cleanId,
+              manager: mgr,
+              action: 'dev-dryrun',
+              phase: 'end',
+              command: plan.description,
+              cwd: project.path,
+              exitCode: res.code ?? -1,
+              durationMs: Math.max(0, endedAt - startedAt),
+              cancelled: true,
+              timestamp: endedAt,
+            });
+            job?.finish('canceled', 'Dry-Run abgebrochen.', { autoRemoveMs: 3000 });
+            return {
+              success: false,
+              canceled: true,
+              reports,
+              overallRiskLevel: 'low',
+              totalDirect: 0,
+              totalTransitive: 0,
+              totalConflicts: 0,
+            };
+          }
+
+          if (res.notFound) {
+            cliNotFound = true;
+            notFoundErr = res.error || `${mgr} ist auf diesem PC nicht verfuegbar.`;
+            break;
+          }
+
+          const combinedStepText = `${res.stdout || ''}\n${res.stderr || ''}`;
+          if (
+            res.code !== 0 &&
+            /unknown option.*dry-run|unexpected argument.*dry-run|no such option.*dry-run/i.test(combinedStepText)
+          ) {
+            unsupportedDryRunFlag = true;
+            break;
+          }
+        }
+
+        const endedAt = nowFn();
+        emitConsole({
+          runId,
+          jobId: job?.id ?? null,
+          projectId: cleanId,
+          manager: mgr,
+          action: 'dev-dryrun',
+          phase: 'end',
+          command: plan.description,
+          cwd: project.path,
+          exitCode: unsupportedDryRunFlag ? 0 : lastCode,
+          durationMs: Math.max(0, endedAt - startedAt),
+          cancelled: false,
+          timestamp: endedAt,
+        });
+
+        if (cliNotFound) {
+          const fallbackReport = parseGenericDryRunOutput(mgr, '', notFoundErr, mgrItems, {
+            mode: 'static-estimate',
+            command: plan.description,
+            limitationNoteKey: 'dev.dryrun.cliUnavailableFallback',
+            limitationNote: notFoundErr,
+            auditHints,
+          });
+          fallbackReport.error = notFoundErr;
+          reports.push(fallbackReport);
+          continue;
+        }
+
+        if (unsupportedDryRunFlag) {
+          reports.push(
+            parseGenericDryRunOutput(mgr, '', '', mgrItems, {
+              mode: 'static-estimate',
+              command: plan.description,
+              limitationNoteKey: 'dev.dryrun.staticEstimateNote',
+              limitationNote: `${mgr} CLI on this PC does not support --dry-run for this command. Showing static estimate.`,
+              auditHints,
+            })
+          );
+          continue;
+        }
+
+        reports.push(
+          parseGenericDryRunOutput(mgr, stdoutParts.join('\n'), stderrParts.join('\n'), mgrItems, {
+            mode: plan.mode,
+            command: plan.description,
+            exitCode: lastCode,
+            limitationNoteKey: plan.limitationNoteKey,
+            limitationNote: plan.limitationNote,
+            auditHints,
+          })
+        );
+      }
+
+      const summary = summarizeDevDryRunReports(cleanId, reports);
+      job?.finish('done', 'Vorschau fertig', { autoRemoveMs: 3000 });
+      return summary;
+    } catch (err: unknown) {
+      if (activeSignal?.aborted || getErrorName(err) === 'AbortError') {
+        job?.finish('canceled', 'Dry-Run abgebrochen.', { autoRemoveMs: 3000 });
+        return {
+          success: false,
+          canceled: true,
+          reports,
+          overallRiskLevel: 'low',
+          totalDirect: 0,
+          totalTransitive: 0,
+          totalConflicts: 0,
+        };
+      }
+      const msg = getErrorMessage(err, 'Dry-Run-Vorschau fehlgeschlagen.');
+      job?.finish('error', msg.slice(0, 180), { autoRemoveMs: 6000 });
+      return {
+        success: false,
+        reports,
+        overallRiskLevel: 'high',
+        totalDirect: 0,
+        totalTransitive: 0,
+        totalConflicts: 0,
+        error: msg,
+      };
+    }
+  }
+
+  /**
+   * Legt optional automatisch ein Manifest-/Lockfile-Backup an, wendet alle vorgemerkten Updates
+   * gebuendelt pro Paketmanager an, streamt alles in die Live-Konsole und scannt danach neu.
+   */
+  async function devApplyStagedUpdates(
+    projectId: string,
+    { items = [], createBackup = true }: DevApplyStagedUpdatesPayload = {},
+    opts: DevActionExecOptions = {}
+  ): Promise<DevStagedApplyResponse> {
+    const cleanId = String(projectId || '').trim();
+    const project = getProjectFn(cleanId);
+    if (!project) {
+      return { success: false, notFound: true, error: 'Entwicklungsprojekt nicht gefunden.' };
+    }
+    if (!project.isAvailable) {
+      return { success: false, unavailable: true, error: `Projektordner ist nicht erreichbar: ${project.path}` };
+    }
+
+    const normalized = normalizeStagedUpdates(items);
+    if (normalized.length === 0) {
+      return { success: false, error: 'Keine gueltigen vorgemerkten Updates zum Anwenden uebergeben.' };
+    }
+
+    const grouped = groupStagedUpdatesByManager(normalized);
+    let job: JobHandle | null = null;
+    if (opts.useJob !== false && createJobFn) {
+      job = createJobFn({
+        type: 'dev-staged-apply',
+        title: `${project.name}: ${normalized.length} Update(s) anwenden`,
+        dedupeKey: `dev-action:${cleanId}`,
+        cancelable: true,
+      });
+      if (!job) {
+        return {
+          success: false,
+          alreadyRunning: true,
+          error: 'In diesem Projekt laeuft bereits eine Paket-Aktion.',
+        };
+      }
+      job.update(5, 'Bereite Update-Lauf vor...');
+    }
+
+    const activeSignal = job ? job.signal : opts.signal || null;
+    const managerEntries = [...grouped.entries()];
+    const shouldBackup = createBackup !== false && opts.createBackup !== false;
+    let backupSnapshot: DevBackupSnapshot | null = null;
+
+    try {
+      if (shouldBackup && createBackupFn) {
+        job?.update(10, 'Erstelle automatisches Manifest-/Lockfile-Backup...');
+        const bkRes = await createBackupFn(cleanId, {
+          reason: normalized.length > 1 ? 'pre-batch' : 'pre-update',
+          manager: managerEntries.length === 1 ? managerEntries[0][0] : managerEntries.map(([m]) => m).join(','),
+          label: `Staged update (${normalized.length} pkg)`,
+        });
+        if (bkRes?.success && bkRes.snapshot) {
+          backupSnapshot = bkRes.snapshot;
+        }
+      }
+
+      const managerResults: DevStagedApplyManagerResult[] = [];
+      let appliedCount = 0;
+      let failedCount = 0;
+
+      for (let mIdx = 0; mIdx < managerEntries.length; mIdx++) {
+        if (activeSignal?.aborted) {
+          job?.finish('canceled', 'Update-Lauf abgebrochen.', { autoRemoveMs: 3500 });
+          return {
+            success: false,
+            canceled: true,
+            backupId: backupSnapshot?.id ?? null,
+            backupSnapshot,
+            appliedCount,
+            failedCount,
+            managerResults,
+          };
+        }
+
+        const [mgr, mgrItems] = managerEntries[mIdx];
+        const steps = buildDevStagedApplySteps(mgr, mgrItems);
+        if (steps.length === 0) continue;
+
+        const pct = 20 + Math.round((mIdx / Math.max(1, managerEntries.length)) * 60);
+        job?.update(pct, `Aktualisiere ${mgrItems.length} Paket(e) ueber ${mgr}...`);
+
+        const runId = randomUUIDFn();
+        const startedAt = nowFn();
+        const commandLine = steps.map((s) => `${mgr} ${s.join(' ')}`).join(' && ');
+
+        emitConsole({
+          runId,
+          jobId: job?.id ?? null,
+          projectId: cleanId,
+          manager: mgr,
+          action: 'dev-staged-apply',
+          phase: 'start',
+          command: commandLine,
+          cwd: project.path,
+          timestamp: startedAt,
+        });
+
+        if (mIdx === 0 && backupSnapshot) {
+          emitConsole({
+            runId,
+            jobId: job?.id ?? null,
+            projectId: cleanId,
+            manager: mgr,
+            action: 'dev-staged-apply',
+            phase: 'chunk',
+            stream: 'system',
+            text: `Backup created: ${backupSnapshot.id} (${backupSnapshot.files.length} file(s))\n`,
+          });
+        }
+
+        let mgrOk = true;
+        let mgrExit = 0;
+        let mgrErr = '';
+        let mgrCanceled = false;
+
+        for (const stepArgs of steps) {
+          if (activeSignal?.aborted) {
+            mgrCanceled = true;
+            mgrOk = false;
+            break;
+          }
+          if (steps.length > 1) {
+            emitConsole({
+              runId,
+              jobId: job?.id ?? null,
+              projectId: cleanId,
+              manager: mgr,
+              action: 'dev-staged-apply',
+              phase: 'chunk',
+              stream: 'system',
+              text: `> ${mgr} ${stepArgs.join(' ')}\n`,
+            });
+          }
+
+          let streamedOut = false;
+          let streamedErr = false;
+          const res = await runManagerCliFn(mgr, stepArgs, {
+            projectPath: project.path,
+            signal: activeSignal,
+            timeoutMs: ACTION_TIMEOUT_MS,
+            onStdout: (chunk) => {
+              streamedOut = true;
+              emitConsole({
+                runId,
+                jobId: job?.id ?? null,
+                projectId: cleanId,
+                manager: mgr,
+                action: 'dev-staged-apply',
+                phase: 'chunk',
+                stream: 'stdout',
+                text: chunk,
+              });
+            },
+            onStderr: (chunk) => {
+              streamedErr = true;
+              emitConsole({
+                runId,
+                jobId: job?.id ?? null,
+                projectId: cleanId,
+                manager: mgr,
+                action: 'dev-staged-apply',
+                phase: 'chunk',
+                stream: 'stderr',
+                text: chunk,
+              });
+            },
+          });
+
+          if (!streamedOut && res.stdout) {
+            emitConsole({
+              runId,
+              jobId: job?.id ?? null,
+              projectId: cleanId,
+              manager: mgr,
+              action: 'dev-staged-apply',
+              phase: 'chunk',
+              stream: 'stdout',
+              text: res.stdout,
+            });
+          }
+          if (!streamedErr && res.stderr) {
+            emitConsole({
+              runId,
+              jobId: job?.id ?? null,
+              projectId: cleanId,
+              manager: mgr,
+              action: 'dev-staged-apply',
+              phase: 'chunk',
+              stream: 'stderr',
+              text: res.stderr,
+            });
+          }
+
+          mgrExit = res.code;
+          if (activeSignal?.aborted || res.aborted) {
+            mgrCanceled = true;
+            mgrOk = false;
+            break;
+          }
+          if (res.notFound || res.code !== 0) {
+            mgrOk = false;
+            mgrErr = (res.stderr || res.stdout || res.error || `${mgr}-Fehlercode ${res.code}`).trim();
+            break;
+          }
+        }
+
+        const installSync = mgrOk ? verifyInstallDirSync(project.path, mgr) : null;
+        if (installSync?.exists) {
+          emitConsole({
+            runId,
+            jobId: job?.id ?? null,
+            projectId: cleanId,
+            manager: mgr,
+            action: 'dev-staged-apply',
+            phase: 'chunk',
+            stream: 'system',
+            text: `${installSync.dir}/ synced\n`,
+          });
+        }
+
+        const endedAt = nowFn();
+        emitConsole({
+          runId,
+          jobId: job?.id ?? null,
+          projectId: cleanId,
+          manager: mgr,
+          action: 'dev-staged-apply',
+          phase: 'end',
+          command: commandLine,
+          cwd: project.path,
+          exitCode: mgrExit,
+          durationMs: Math.max(0, endedAt - startedAt),
+          cancelled: mgrCanceled,
+          timestamp: endedAt,
+        });
+
+        managerResults.push({
+          manager: mgr,
+          packageCount: mgrItems.length,
+          command: commandLine,
+          success: mgrOk,
+          exitCode: mgrExit,
+          runId,
+          ...(mgrErr ? { error: mgrErr } : {}),
+        });
+
+        if (mgrCanceled) {
+          job?.finish('canceled', 'Update-Lauf abgebrochen.', { autoRemoveMs: 3500 });
+          return {
+            success: false,
+            canceled: true,
+            backupId: backupSnapshot?.id ?? null,
+            backupSnapshot,
+            appliedCount,
+            failedCount,
+            managerResults,
+          };
+        }
+
+        if (mgrOk) {
+          appliedCount += mgrItems.length;
+        } else {
+          failedCount += mgrItems.length;
+        }
+      }
+
+      job?.update(85, `Scanne Projekt ${project.name} neu...`);
+      const scan = await scanProjectFn(cleanId, {
+        useJob: false,
+        signal: activeSignal,
+        checkUpdates: opts.checkUpdates !== false,
+      });
+
+      const allSucceeded = failedCount === 0 && managerResults.every((r) => r.success);
+      if (allSucceeded) {
+        job?.finish('done', `${appliedCount} Paket(e) aktualisiert`, { autoRemoveMs: 3500 });
+      } else {
+        const firstErr =
+          managerResults.find((r) => !r.success)?.error || 'Ein oder mehrere Updates sind fehlgeschlagen.';
+        job?.finish('error', firstErr.slice(0, 180), { autoRemoveMs: 6000 });
+      }
+
+      return {
+        success: allSucceeded,
+        backupId: backupSnapshot?.id ?? null,
+        backupSnapshot,
+        appliedCount,
+        failedCount,
+        managerResults,
+        scan,
+        ...(allSucceeded
+          ? {}
+          : { error: managerResults.find((r) => !r.success)?.error || 'Update-Lauf mit Fehlern beendet.' }),
+      };
+    } catch (err: unknown) {
+      if (activeSignal?.aborted || getErrorName(err) === 'AbortError') {
+        job?.finish('canceled', 'Update-Lauf abgebrochen.', { autoRemoveMs: 3500 });
+        return {
+          success: false,
+          canceled: true,
+          backupId: backupSnapshot?.id ?? null,
+          backupSnapshot,
+        };
+      }
+      const msg = getErrorMessage(err, 'Update-Lauf fehlgeschlagen.');
+      job?.finish('error', msg.slice(0, 180), { autoRemoveMs: 6000 });
+      return {
+        success: false,
+        backupId: backupSnapshot?.id ?? null,
+        backupSnapshot,
+        error: msg,
+      };
+    }
   }
 
   return {
@@ -1527,6 +2262,8 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
     devInstallPackagesBatch,
     devAuditProject,
     devAuditFixProject,
+    devPreviewStagedUpdates,
+    devApplyStagedUpdates,
   };
 }
 
@@ -1583,3 +2320,13 @@ export const devAuditFixProject = (
   payload?: DevAuditFixPayload,
   opts?: DevActionExecOptions
 ): Promise<DevActionResponse> => defaultActions.devAuditFixProject(projectId, payload, opts);
+export const devPreviewStagedUpdates = (
+  projectId: string,
+  payload?: DevPreviewStagedUpdatesPayload,
+  opts?: DevAuditOptions
+): Promise<DevDryRunPreviewResult> => defaultActions.devPreviewStagedUpdates(projectId, payload, opts);
+export const devApplyStagedUpdates = (
+  projectId: string,
+  payload?: DevApplyStagedUpdatesPayload,
+  opts?: DevActionExecOptions
+): Promise<DevStagedApplyResponse> => defaultActions.devApplyStagedUpdates(projectId, payload, opts);

@@ -11,6 +11,7 @@ import { ensureAdminAuthenticated } from '../modals/login-modal.js';
 import {
   getSelectedDevProject,
   handleIncomingDevConsoleEvent,
+  refreshDevProjectBackups,
   refreshDevProjects,
   resetDevWorkspaceForProject,
   setDevScanResult,
@@ -671,6 +672,9 @@ export function initDevView() {
         if (projId) {
           resetDevWorkspaceForProject(projId);
           renderDevView();
+          void refreshDevProjectBackups(projId).then(() => {
+            if (state.devSelectedProjectId === projId) renderDevView();
+          });
           const proj = getSelectedDevProject();
           const cached = proj ? state.devScanByProjectId[proj.id] : null;
           if (proj && proj.isAvailable !== false && !cached?.hasCheckedUpdates) {
@@ -738,6 +742,9 @@ export function initDevView() {
       if (!projId) return;
       resetDevWorkspaceForProject(projId);
       renderDevView();
+      void refreshDevProjectBackups(projId).then(() => {
+        if (state.devSelectedProjectId === projId) renderDevView();
+      });
       const proj = getSelectedDevProject();
       const cached = proj ? state.devScanByProjectId[proj.id] : null;
       if (proj && proj.isAvailable !== false && !cached?.hasCheckedUpdates) {

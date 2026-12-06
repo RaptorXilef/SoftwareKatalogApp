@@ -1,7 +1,7 @@
 import { type DevConsoleRun, formatDevConsoleRawText } from '../../shared/dev-console-logic.ts';
 import { getDevManagerMeta } from '../../shared/dev-ui-logic.ts';
-import { clearDevConsoleRuns, getDevConsoleRuns, getDevConsoleUiState, state } from '../state.ts';
-import { t } from '../utils/i18n.ts';
+import { clearDevConsoleRuns, getDevConsoleRuns, getDevConsoleUiState, getDevProjectBackups, state } from '../state.ts';
+import { getI18nLocale, t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
 import { showToast } from './toast.ts';
 
@@ -41,13 +41,16 @@ function getStatusBadgeInfo(status: DevConsoleRun['status']): { cls: string; ico
   return { cls: 'is-error', icon: '❌', label: t('dev.console.badgeError') };
 }
 
-function renderFormattedBodyHtml(run: DevConsoleRun): string {
+function renderFormattedBodyHtml(run: DevConsoleRun, projectId: string): string {
   const { summary } = run;
   const badge = getStatusBadgeInfo(run.status);
   const mgrMeta = getDevManagerMeta(run.manager);
   const counters = summary.counters;
   const durationLabel =
     run.status === 'running' ? t('dev.console.durationLive') : formatDurationSeconds(run.durationMs);
+  const backups = getDevProjectBackups(projectId);
+  const latestBackup = backups[0] || null;
+  const locale = getI18nLocale() || 'en';
 
   const counterPills: string[] = [];
   if (counters.added > 0) {
@@ -118,6 +121,36 @@ function renderFormattedBodyHtml(run: DevConsoleRun): string {
       `
       : '';
 
+  const rollbackShortcutHtml =
+    run.status === 'error' && latestBackup
+      ? `
+        <div class="dev-console-rollback-banner">
+          <div class="dev-console-rollback-info">
+            <strong>🛡️ ${escapeHTML(
+              t('dev.console.backupAvailableHint', {
+                time: latestBackup.createdAt
+                  ? new Date(latestBackup.createdAt).toLocaleString(locale)
+                  : latestBackup.id,
+              })
+            )}</strong>
+          </div>
+          <div class="dev-console-rollback-actions">
+            <button
+              type="button"
+              class="btn btn-primary btn-xs"
+              data-dev-ws-action="restore-latest-backup"
+              data-dev-snapshot-id="${escapeHTML(latestBackup.id)}"
+            >♻️ ${escapeHTML(t('dev.console.btnRestoreLatestBackup'))}</button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs"
+              data-dev-ws-action="open-backups"
+            >🛡️ ${escapeHTML(t('dev.console.btnOpenBackups'))}</button>
+          </div>
+        </div>
+      `
+      : '';
+
   return `
     <div class="dev-console-formatted">
       <div class="dev-console-summary-card ${badge.cls}">
@@ -142,6 +175,7 @@ function renderFormattedBodyHtml(run: DevConsoleRun): string {
         </div>
         ${counterPills.length > 0 ? `<div class="dev-console-counters">${counterPills.join('')}</div>` : ''}
       </div>
+      ${rollbackShortcutHtml}
       ${issuesHtml}
       ${tailPreviewHtml}
     </div>
@@ -235,7 +269,7 @@ export function renderDevConsolePanelHtml(projectId: string): string {
       ? `<div class="dev-console-empty muted">${escapeHTML(t('dev.console.emptyHint'))}</div>`
       : ui.viewMode === 'raw'
         ? renderRawBodyHtml(selected, ui.autoScroll)
-        : renderFormattedBodyHtml(selected);
+        : renderFormattedBodyHtml(selected, projectId);
 
   return `
     <section class="dev-console-panel ${ui.open ? 'is-open' : 'is-collapsed'} ${activeRunning ? 'is-live' : ''}">

@@ -6,8 +6,10 @@
 
 import type { AppUpdateHandoverAction } from './app-update-logic.ts';
 import type { Bundle } from './bundles-logic.ts';
+import type { DevBackupReason, DevBackupSnapshot } from './dev-backup-logic.ts';
 import type { DevBundle } from './dev-bundles-logic.ts';
 import type { DevConsoleEvent } from './dev-console-logic.ts';
+import type { DevDryRunAuditHint, DevDryRunPreviewResult, DevStagedUpdateItem } from './dev-dryrun-logic.ts';
 import type { DevProjectActionType, DevProjectRecord } from './dev-projects-logic.ts';
 import type {
   OnboardingCandidate,
@@ -639,6 +641,8 @@ export interface DevActionResult extends DynamicResponse {
   unsupported?: boolean;
   runId?: string;
   command?: string;
+  backupId?: string | null;
+  backupSnapshot?: DevBackupSnapshot | null;
   installDirSync?: {
     dir: 'vendor' | 'node_modules';
     exists: boolean;
@@ -646,6 +650,72 @@ export interface DevActionResult extends DynamicResponse {
   } | null;
   scan?: DevScanResult | null;
   audit?: DynamicResponse | null;
+}
+
+export interface DevCreateBackupPayload {
+  reason?: DevBackupReason | string;
+  manager?: string;
+  label?: string;
+}
+
+export interface DevBackupListResult extends IpcResultBase {
+  snapshots: DevBackupSnapshot[];
+}
+
+export interface DevBackupMutationResult extends IpcResultBase {
+  snapshot?: DevBackupSnapshot | null;
+  snapshots?: DevBackupSnapshot[];
+  prunedCount?: number;
+}
+
+export interface DevRestoreBackupOptions {
+  runSync?: boolean;
+  useJob?: boolean;
+  checkUpdates?: boolean;
+}
+
+export interface DevRestoreBackupResult extends IpcResultBase {
+  restoredSnapshot?: DevBackupSnapshot | null;
+  preRollbackBackup?: DevBackupSnapshot | null;
+  restoredFiles?: string[];
+  untouchedExtraManifests?: string[];
+  syncRan?: boolean;
+  syncResults?: Array<{
+    manager: string;
+    command: string;
+    usedFallback: boolean;
+    success: boolean;
+    exitCode?: number;
+    error?: string;
+  }>;
+  scan?: DevScanResult | null;
+}
+
+export interface DevUpdatesPreviewPayload {
+  items?: readonly Partial<DevStagedUpdateItem>[];
+  auditHints?: readonly DevDryRunAuditHint[];
+}
+
+export interface DevUpdatesApplyPayload {
+  items?: readonly Partial<DevStagedUpdateItem>[];
+  createBackup?: boolean;
+}
+
+export interface DevUpdatesApplyResult extends IpcResultBase {
+  backupId?: string | null;
+  backupSnapshot?: DevBackupSnapshot | null;
+  appliedCount?: number;
+  failedCount?: number;
+  managerResults?: Array<{
+    manager: string;
+    packageCount: number;
+    command: string;
+    success: boolean;
+    exitCode?: number;
+    runId?: string;
+    error?: string;
+  }>;
+  scan?: DevScanResult | null;
 }
 
 export interface ChangelogEntry {
@@ -920,6 +990,24 @@ export interface IpcInvokeMap {
     args: [projectId: string, payload: DynamicPayload, opts?: DynamicPayload];
     return: DevActionResult;
   };
+  'dev-backups-list': { args: [projectId: string]; return: DevBackupListResult };
+  'dev-backups-create': {
+    args: [projectId: string, payload?: DevCreateBackupPayload];
+    return: DevBackupMutationResult;
+  };
+  'dev-backups-restore': {
+    args: [projectId: string, snapshotId: string, opts?: DevRestoreBackupOptions];
+    return: DevRestoreBackupResult;
+  };
+  'dev-backups-delete': { args: [projectId: string, snapshotId: string]; return: DevBackupMutationResult };
+  'dev-updates-preview': {
+    args: [projectId: string, payload: DevUpdatesPreviewPayload, opts?: DynamicPayload];
+    return: DevDryRunPreviewResult;
+  };
+  'dev-updates-apply': {
+    args: [projectId: string, payload: DevUpdatesApplyPayload, opts?: DynamicPayload];
+    return: DevUpdatesApplyResult;
+  };
   'dev-bundles-load': { args: []; return: IpcResultBase & { bundles?: DevBundle[] } };
   'dev-bundles-save': { args: [bundle: DynamicPayload]; return: DevBundleMutationResult };
   'dev-bundles-delete': { args: [bundleId: string]; return: IpcResultBase };
@@ -1171,6 +1259,12 @@ const ALL_IPC_INVOKE_CHANNEL_MAP: Record<IpcInvokeChannel, true> = {
   'dev-projects-search-packages': true,
   'dev-projects-audit': true,
   'dev-projects-audit-fix': true,
+  'dev-backups-list': true,
+  'dev-backups-create': true,
+  'dev-backups-restore': true,
+  'dev-backups-delete': true,
+  'dev-updates-preview': true,
+  'dev-updates-apply': true,
   'dev-bundles-load': true,
   'dev-bundles-save': true,
   'dev-bundles-delete': true,
@@ -1457,6 +1551,12 @@ export interface ElectronAPI {
   devSearchPackages: IpcInvokeFn<'dev-projects-search-packages'>;
   devAuditProject: IpcInvokeFn<'dev-projects-audit'>;
   devAuditFixProject: IpcInvokeFn<'dev-projects-audit-fix'>;
+  listDevBackups: IpcInvokeFn<'dev-backups-list'>;
+  createDevBackup: IpcInvokeFn<'dev-backups-create'>;
+  restoreDevBackup: IpcInvokeFn<'dev-backups-restore'>;
+  deleteDevBackup: IpcInvokeFn<'dev-backups-delete'>;
+  devPreviewStagedUpdates: IpcInvokeFn<'dev-updates-preview'>;
+  devApplyStagedUpdates: IpcInvokeFn<'dev-updates-apply'>;
   loadDevBundles: IpcInvokeFn<'dev-bundles-load'>;
   saveDevBundle: IpcInvokeFn<'dev-bundles-save'>;
   deleteDevBundle: IpcInvokeFn<'dev-bundles-delete'>;

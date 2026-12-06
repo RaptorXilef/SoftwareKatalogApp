@@ -49,6 +49,11 @@ export interface DevUpdateEntry {
   description?: string;
   hasWantedUpdate?: boolean;
   isMajor?: boolean;
+  semverOptions?: {
+    patch?: string;
+    minor?: string;
+    major?: string;
+  };
 }
 
 export interface DevInstalledPackage {

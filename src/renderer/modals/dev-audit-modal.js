@@ -1,6 +1,6 @@
 import { getDevManagerMeta } from '../../shared/dev-ui-logic.ts';
 import { showToast } from '../components/toast.ts';
-import { setDevScanResult, state } from '../state.ts';
+import { refreshDevProjectBackups, setDevAuditHints, setDevScanResult, state } from '../state.ts';
 import { closestEl } from '../utils/dom.ts';
 import { t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
@@ -230,6 +230,17 @@ export function renderDevAuditModal({ project, onScanUpdated = null }) {
         errorMsg = res?.error || t('common.unknownError');
       } else {
         report = res;
+        const vulns = Array.isArray(res?.vulnerabilities) ? res.vulnerabilities : [];
+        setDevAuditHints(
+          project.id,
+          vulns.map((v) => ({
+            manager: String(v?.manager || '').toLowerCase(),
+            packageName: String(v?.packageName || '').trim(),
+            severity: String(v?.severity || 'moderate').toLowerCase(),
+            title: String(v?.title || '').trim(),
+            cve: v?.cve ? String(v.cve) : undefined,
+          }))
+        );
       }
       render();
     } catch (err) {
@@ -307,6 +318,7 @@ export function renderDevAuditModal({ project, onScanUpdated = null }) {
             });
           } else if (res.scan && (res.scan.success || res.scan.unavailable)) {
             setDevScanResult(project.id, res.scan, { checkedUpdates: Boolean(res.scan.success) });
+            void refreshDevProjectBackups(project.id);
             onScanUpdated?.();
           }
         }

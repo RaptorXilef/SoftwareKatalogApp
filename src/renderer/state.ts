@@ -1,7 +1,13 @@
 import type { Bundle, BundleItem } from '../shared/bundles-logic.ts';
 import { type CatalogFilterMode, normalizeCatalogFilterMode } from '../shared/catalog-filter-logic.ts';
+import type { DevBackupSnapshot } from '../shared/dev-backup-logic.ts';
 import type { DevBundle } from '../shared/dev-bundles-logic.ts';
 import { applyDevConsoleEvent, type DevConsoleEvent, type DevConsoleRun } from '../shared/dev-console-logic.ts';
+import {
+  type DevDryRunAuditHint,
+  type DevStagedUpdateItem,
+  normalizeStagedUpdates,
+} from '../shared/dev-dryrun-logic.ts';
 import type { IgnoreEntry } from '../shared/ignore-logic.ts';
 import type {
   AppConfig,
@@ -284,6 +290,9 @@ export interface RendererState {
   devActionManagerByProjectId: Record<string, string>;
   devConsoleRunsByProjectId: Record<string, DevConsoleRun[]>;
   devConsoleUiByProjectId: Record<string, DevConsoleUiState>;
+  devStagedUpdatesByProjectId: Record<string, DevStagedUpdateItem[]>;
+  devBackupsByProjectId: Record<string, DevBackupSnapshot[]>;
+  devAuditHintsByProjectId: Record<string, DevDryRunAuditHint[]>;
   devScanningProjectIds: Set<string>;
   devScanningAll: boolean;
   devBusyActionKeys: Set<string>;
@@ -400,6 +409,9 @@ export const state: RendererState = {
   devActionManagerByProjectId: {},
   devConsoleRunsByProjectId: {},
   devConsoleUiByProjectId: {},
+  devStagedUpdatesByProjectId: {},
+  devBackupsByProjectId: {},
+  devAuditHintsByProjectId: {},
   devScanningProjectIds: new Set<string>(),
   devScanningAll: false,
   devBusyActionKeys: new Set<string>(),
@@ -801,6 +813,102 @@ export function clearDevConsoleRuns(projectId: string | null | undefined): void 
   state.devConsoleRunsByProjectId[cleanId] = stillRunning;
   const ui = getDevConsoleUiState(cleanId);
   ui.selectedRunId = stillRunning[0]?.runId ?? null;
+}
+
+export function getDevStagedUpdates(projectId: string | null | undefined): DevStagedUpdateItem[] {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return [];
+  return state.devStagedUpdatesByProjectId[cleanId] || [];
+}
+
+export function setDevStagedUpdates(
+  projectId: string | null | undefined,
+  items: readonly Partial<DevStagedUpdateItem>[]
+): DevStagedUpdateItem[] {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return [];
+  const normalized = normalizeStagedUpdates(items);
+  state.devStagedUpdatesByProjectId[cleanId] = normalized;
+  return normalized;
+}
+
+export function stageDevUpdate(
+  projectId: string | null | undefined,
+  item: Partial<DevStagedUpdateItem>
+): DevStagedUpdateItem[] {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return [];
+  const current = getDevStagedUpdates(cleanId);
+  return setDevStagedUpdates(cleanId, [...current, item]);
+}
+
+export function unstageDevUpdate(
+  projectId: string | null | undefined,
+  manager: string,
+  name: string
+): DevStagedUpdateItem[] {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return [];
+  const targetMgr = String(manager || '')
+    .trim()
+    .toLowerCase();
+  const targetName = String(name || '')
+    .trim()
+    .toLowerCase();
+  const next = getDevStagedUpdates(cleanId).filter(
+    (entry) => !(entry.manager === targetMgr && entry.name.toLowerCase() === targetName)
+  );
+  state.devStagedUpdatesByProjectId[cleanId] = next;
+  return next;
+}
+
+export function clearDevStagedUpdates(projectId: string | null | undefined): void {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return;
+  state.devStagedUpdatesByProjectId[cleanId] = [];
+}
+
+export function getDevProjectBackups(projectId: string | null | undefined): DevBackupSnapshot[] {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return [];
+  return state.devBackupsByProjectId[cleanId] || [];
+}
+
+export function setDevProjectBackups(
+  projectId: string | null | undefined,
+  snapshots: readonly DevBackupSnapshot[] | null | undefined
+): DevBackupSnapshot[] {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return [];
+  const next = Array.isArray(snapshots) ? [...snapshots] : [];
+  state.devBackupsByProjectId[cleanId] = next;
+  return next;
+}
+
+export async function refreshDevProjectBackups(projectId: string | null | undefined): Promise<DevBackupSnapshot[]> {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId || typeof window.electronAPI?.listDevBackups !== 'function') return [];
+  try {
+    const res = await window.electronAPI.listDevBackups(cleanId);
+    if (res?.success && Array.isArray(res.snapshots)) {
+      return setDevProjectBackups(cleanId, res.snapshots);
+    }
+  } catch {
+    // Backup-Ladefehler nicht fatal
+  }
+  return getDevProjectBackups(cleanId);
+}
+
+export function setDevAuditHints(projectId: string | null | undefined, hints: readonly DevDryRunAuditHint[]): void {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return;
+  state.devAuditHintsByProjectId[cleanId] = Array.isArray(hints) ? [...hints] : [];
+}
+
+export function getDevAuditHints(projectId: string | null | undefined): DevDryRunAuditHint[] {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return [];
+  return state.devAuditHintsByProjectId[cleanId] || [];
 }
 
 export function getActiveSortMode(): string {
