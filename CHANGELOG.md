@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.40.3](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.40.2...v1.40.3) (2026-12-06)
+
+### 🐛 Bug Fixes
+
+* **matching,scan:** separate side-by-side architectures, prevent duplicate packageId updates, and refresh full PC inventory on update check ([9857cad](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/9857cad2191e13b86d4039b8d576596e09a319da))
+* **winget,archive:** support special-char Winget IDs and allow removing or editing archive bindings ([b1a5cb1](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/b1a5cb1e66c0807312c30cec936e8fea40fc37a3))
+
 ## [1.40.2](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.40.1...v1.40.2) (2026-12-06)
 
 ### 🐛 Bug Fixes
