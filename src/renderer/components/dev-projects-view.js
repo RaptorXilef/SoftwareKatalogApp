@@ -10,6 +10,7 @@ import { openNestedDialog } from '../modals/archive-target-modal.js';
 import { ensureAdminAuthenticated } from '../modals/login-modal.js';
 import {
   getSelectedDevProject,
+  handleIncomingDevConsoleEvent,
   refreshDevProjects,
   resetDevWorkspaceForProject,
   setDevScanResult,
@@ -17,6 +18,7 @@ import {
 } from '../state.ts';
 import { getI18nLocale, t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
+import { scheduleDevConsolePatch } from './dev-console-panel.ts';
 import {
   handleDevWorkspaceChange,
   handleDevWorkspaceClick,
@@ -612,6 +614,14 @@ export function renderDevView() {
 export function initDevView() {
   if (initialized) return;
   initialized = true;
+
+  if (typeof window.electronAPI?.onDevConsoleEvent === 'function') {
+    window.electronAPI.onDevConsoleEvent((event) => {
+      if (!event?.projectId) return;
+      handleIncomingDevConsoleEvent(event);
+      scheduleDevConsolePatch(event.projectId);
+    });
+  }
 
   const container = document.getElementById('devView');
   if (!container) return;

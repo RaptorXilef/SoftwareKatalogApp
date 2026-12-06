@@ -9,6 +9,7 @@ import { createDevScanner } from '../src/main/dev-projects/dev-scanner.ts';
 import { evaluateAdminAccess, isProtectedAdminChannel } from '../src/shared/auth-logic.ts';
 import {
   buildDevInstallCommand,
+  buildDevProjectCommand,
   buildDevSyncCommand,
   buildDevToggleScopeSteps,
   buildDevUninstallCommand,
@@ -949,6 +950,172 @@ describe('dev-actions & Command-Builder: Projekt-lokale Paket-Operationen', () =
     assert.equal(res.success, false);
     assert.equal(res.canceled, true);
   });
+
+  it('baut projektweite Standard-Befehle ueber alle Oekosysteme und haelt Composer vendor/ ohne --no-install synchron', async () => {
+    // 1. Install / Sync Matrix
+    assert.deepEqual(buildDevProjectCommand('npm', 'install').args, ['install']);
+    assert.deepEqual(buildDevProjectCommand('pnpm', 'install').args, ['install']);
+    assert.deepEqual(buildDevProjectCommand('yarn', 'install').args, ['install']);
+    assert.deepEqual(buildDevProjectCommand('bun', 'install').args, ['install']);
+    assert.deepEqual(buildDevProjectCommand('composer', 'install').args, ['install']);
+    assert.deepEqual(buildDevProjectCommand('uv', 'install').args, ['sync']);
+    assert.deepEqual(buildDevProjectCommand('pip', 'install', { hasRequirementsTxt: true }).args, [
+      'install',
+      '-r',
+      'requirements.txt',
+    ]);
+    assert.deepEqual(buildDevProjectCommand('cargo', 'install').args, ['fetch']);
+    assert.deepEqual(buildDevProjectCommand('dotnet', 'install').args, ['restore']);
+    assert.deepEqual(buildDevProjectCommand('vcpkg', 'install').args, ['install']);
+
+    // 2. Update All Matrix + klare supported: false Kennzeichnung
+    assert.deepEqual(buildDevProjectCommand('npm', 'update-all').args, ['update']);
+    assert.deepEqual(buildDevProjectCommand('pnpm', 'update-all').args, ['update']);
+    assert.deepEqual(buildDevProjectCommand('yarn', 'update-all').args, ['upgrade']);
+    assert.deepEqual(buildDevProjectCommand('bun', 'update-all').args, ['update']);
+    assert.deepEqual(buildDevProjectCommand('composer', 'update-all').args, ['update']);
+    assert.deepEqual(buildDevProjectCommand('cargo', 'update-all').args, ['update']);
+    assert.equal(buildDevProjectCommand('pip', 'update-all').supported, false);
+    assert.equal(buildDevProjectCommand('dotnet', 'update-all').supported, false);
+    assert.equal(buildDevProjectCommand('vcpkg', 'update-all').supported, false);
+
+    // 3. Audit & Audit Fix (npm ohne --force als Standard, --force nur explizit; pnpm --fix; composer Hinweis)
+    assert.deepEqual(buildDevProjectCommand('npm', 'audit').args, ['audit', '--json']);
+    assert.deepEqual(buildDevProjectCommand('pnpm', 'audit').args, ['audit', '--json']);
+    assert.deepEqual(buildDevProjectCommand('yarn', 'audit').args, ['audit', '--json']);
+    assert.deepEqual(buildDevProjectCommand('composer', 'audit').args, ['audit', '--format=json']);
+    assert.deepEqual(buildDevProjectCommand('npm', 'audit-fix').args, ['audit', 'fix']);
+    assert.deepEqual(buildDevProjectCommand('npm', 'audit-fix', { force: true }).args, ['audit', 'fix', '--force']);
+    assert.deepEqual(buildDevProjectCommand('pnpm', 'audit-fix').args, ['audit', '--fix']);
+    const composerAuditFix = buildDevProjectCommand('composer', 'audit-fix');
+    assert.equal(composerAuditFix.supported, false);
+    assert.deepEqual(composerAuditFix.args, ['audit']);
+    assert.ok(composerAuditFix.note.length > 0);
+
+    // 4. Expliziter Composer-vendor/-Check: kein Update-/Install-Kommando darf --no-install oder --no-update enthalten
+    const composerCommands = [
+      buildDevInstallCommand({ manager: 'composer', packageName: 'monolog/monolog', version: '^3.8' }).args,
+      buildDevUpdateCommand({ manager: 'composer', packageName: 'monolog/monolog', allowMajor: false }).args,
+      buildDevUpdateCommand({
+        manager: 'composer',
+        packageName: 'monolog/monolog',
+        targetVersion: '3.8.1',
+        exactTarget: true,
+      }).args,
+      buildDevUpdateCommand({
+        manager: 'composer',
+        packageName: 'monolog/monolog',
+        targetVersion: '4.0.0',
+        allowMajor: true,
+      }).args,
+      buildDevSyncCommand('composer').args,
+      buildDevProjectCommand('composer', 'update-all').args,
+    ];
+    for (const args of composerCommands) {
+      assert.equal(
+        args.includes('--no-install'),
+        false,
+        `Composer-Kommando darf --no-install nicht setzen: ${args.join(' ')}`
+      );
+      assert.equal(
+        args.includes('--no-update'),
+        false,
+        `Composer-Kommando darf --no-update nicht setzen: ${args.join(' ')}`
+      );
+    }
+
+    // 5. Integrationstest: Live-Streaming-Events (start -> chunk -> end), Rescan, Abbruch & vendor/-Sync-Pruefung
+    const root = makeTempDir();
+    const projectDir = path.join(root, 'php-app');
+    fs.mkdirSync(path.join(projectDir, 'vendor', 'monolog', 'monolog'), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, 'composer.json'),
+      JSON.stringify({ require: { 'monolog/monolog': '^3.7' } })
+    );
+    fs.writeFileSync(
+      path.join(projectDir, 'vendor', 'monolog', 'monolog', 'composer.json'),
+      JSON.stringify({ name: 'monolog/monolog', version: '3.8.1' })
+    );
+
+    const svc = createDevProjectsService({ getDataFolderFn: () => root });
+    const added = svc.addDevProject({ name: 'PhpApp', path: projectDir });
+    const events = [];
+    let scanCount = 0;
+
+    const actions = createDevActions({
+      getProjectFn: svc.getDevProject,
+      onConsoleEvent: (ev) => events.push(ev),
+      scanProjectFn: async () => {
+        scanCount++;
+        return { success: true, managers: ['composer'] };
+      },
+      runManagerCliFn: async (_manager, args, opts) => {
+        if (args[0] === 'audit') {
+          opts.onStdout?.(JSON.stringify({ advisories: {}, abandoned: {} }));
+          return { code: 0, stdout: JSON.stringify({ advisories: {}, abandoned: {} }), stderr: '' };
+        }
+        opts.onStderr?.('Package operations: 0 installs, 1 update, 0 removals\n');
+        opts.onStderr?.('  - Upgrading monolog/monolog (3.7.0 => 3.8.1)\n');
+        return { code: 0, stdout: '', stderr: 'Package operations: 0 installs, 1 update, 0 removals\n' };
+      },
+    });
+
+    const updRes = await actions.devUpdatePackage(added.project.id, {
+      manager: 'composer',
+      packageName: 'monolog/monolog',
+      targetVersion: '3.8.1',
+      allowMajor: false,
+    });
+    assert.equal(updRes.success, true);
+    assert.equal(scanCount, 1);
+    assert.deepEqual(updRes.installDirSync, { dir: 'vendor', exists: true, packageVersion: '3.8.1' });
+
+    const phases = events.map((e) => e.phase);
+    assert.equal(phases[0], 'start');
+    assert.ok(phases.includes('chunk'));
+    assert.equal(phases[phases.length - 1], 'end');
+    assert.equal(events[events.length - 1].exitCode, 0);
+    assert.equal(events[events.length - 1].cancelled, false);
+
+    // Projekt-Aktion update-all loest Rescan aus; audit loest keinen Rescan aus
+    const updateAllRes = await actions.devRunProjectAction(added.project.id, {
+      manager: 'composer',
+      action: 'update-all',
+    });
+    assert.equal(updateAllRes.success, true);
+    assert.equal(scanCount, 2);
+
+    const auditRes = await actions.devRunProjectAction(added.project.id, {
+      manager: 'composer',
+      action: 'audit',
+    });
+    assert.equal(auditRes.success, true);
+    assert.equal(scanCount, 2);
+
+    // Abbruch ueber AbortSignal setzt cancelled: true im end-Event
+    const abortEvents = [];
+    const controller = new AbortController();
+    const cancelActions = createDevActions({
+      getProjectFn: svc.getDevProject,
+      onConsoleEvent: (ev) => abortEvents.push(ev),
+      scanProjectFn: async () => {
+        throw new Error('Darf bei Abbruch nicht scannen');
+      },
+      runManagerCliFn: async (_manager, _args, opts) => {
+        controller.abort();
+        return { code: -1, aborted: Boolean(opts.signal?.aborted), stdout: '', stderr: '' };
+      },
+    });
+    const canceledRes = await cancelActions.devRunProjectAction(
+      added.project.id,
+      { manager: 'composer', action: 'install' },
+      { signal: controller.signal, useJob: false }
+    );
+    assert.equal(canceledRes.success, false);
+    assert.equal(canceledRes.canceled, true);
+    assert.equal(abortEvents[abortEvents.length - 1]?.phase, 'end');
+    assert.equal(abortEvents[abortEvents.length - 1]?.cancelled, true);
+  });
 });
 
 describe('dev-projects Auth-Schutz', () => {
@@ -962,6 +1129,7 @@ describe('dev-projects Auth-Schutz', () => {
       'dev-projects-uninstall-package',
       'dev-projects-toggle-scope',
       'dev-projects-sync',
+      'dev-projects-run-action',
     ];
     for (const ch of protectedChannels) {
       assert.equal(isProtectedAdminChannel(ch), true);

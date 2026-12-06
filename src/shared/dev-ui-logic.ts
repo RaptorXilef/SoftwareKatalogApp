@@ -23,6 +23,17 @@ export interface OrderedSearchManager extends DevManagerMeta {
   detected: boolean;
 }
 
+export interface DevManagerFilterOption {
+  id: string;
+  label: string;
+  badgeClass: string;
+  isAll: boolean;
+  installedCount: number;
+  updatesCount: number;
+  depsCount: number;
+  totalCount: number;
+}
+
 export interface DevUpdateKeyInput {
   manager?: unknown;
   name?: unknown;
@@ -398,6 +409,93 @@ export function getOrderedSearchManagers(detectedManagers: readonly string[] = [
   }
 
   return [...detectedClean, ...remaining];
+}
+
+/**
+ * Normalisiert den aktiven Paketmanager-Filter gegen die im Projekt erkannten Manager.
+ */
+export function normalizeDevManagerFilter(requestedFilter: unknown, detectedManagers: readonly string[] = []): string {
+  const clean = String(requestedFilter || 'all')
+    .trim()
+    .toLowerCase();
+  if (!clean || clean === 'all') return 'all';
+  const normalizedDetected = (Array.isArray(detectedManagers) ? detectedManagers : [])
+    .map((m) =>
+      String(m || '')
+        .trim()
+        .toLowerCase()
+    )
+    .filter(Boolean);
+  return normalizedDetected.includes(clean) ? clean : 'all';
+}
+
+/**
+ * Erzeugt Filter-Optionen ("Alle" + erkannte Projekt-Manager) inkl. konsistenter Treffer-Zaehler.
+ */
+export function buildDevManagerFilterOptions(scan: DevProjectScan | null | undefined): DevManagerFilterOption[] {
+  const installed = Array.isArray(scan?.installed) ? scan.installed : [];
+  const updates = Array.isArray(scan?.updates) ? scan.updates : [];
+  const dependencies = Array.isArray(scan?.dependencies) ? scan.dependencies : [];
+
+  const managerOrder: string[] = [];
+  const seen = new Set<string>();
+  const addMgr = (raw: unknown): void => {
+    const id = String(raw || '')
+      .trim()
+      .toLowerCase();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    managerOrder.push(id);
+  };
+
+  for (const m of Array.isArray(scan?.managers) ? scan.managers : []) addMgr(m);
+  for (const p of installed) addMgr(p?.manager);
+  for (const u of updates) addMgr(u?.manager);
+  for (const d of dependencies) addMgr(d?.manager);
+
+  const countByMgr = (list: readonly { manager?: string }[], mgr: string): number =>
+    list.filter(
+      (item) =>
+        String(item?.manager || '')
+          .trim()
+          .toLowerCase() === mgr
+    ).length;
+
+  const allInstalled = installed.length;
+  const allUpdates = updates.length;
+  const allDeps = dependencies.length;
+
+  const options: DevManagerFilterOption[] = [
+    {
+      id: 'all',
+      label: 'All',
+      badgeClass: '',
+      isAll: true,
+      installedCount: allInstalled,
+      updatesCount: allUpdates,
+      depsCount: allDeps,
+      totalCount: allInstalled,
+    },
+  ];
+
+  for (const mgr of managerOrder) {
+    const meta = getDevManagerMeta(mgr);
+    const mgrInstalled = countByMgr(installed, mgr);
+    const mgrUpdates = countByMgr(updates, mgr);
+    const mgrDeps = countByMgr(dependencies, mgr);
+    options.push({
+      id: mgr,
+      label: meta.label,
+      badgeClass: meta.badgeClass,
+      isAll: false,
+      installedCount: mgrInstalled,
+      updatesCount: mgrUpdates,
+      depsCount: mgrDeps,
+      totalCount: mgrInstalled,
+    });
+  }
+
+  return options;
 }
 
 /**

@@ -23,6 +23,8 @@ export interface RunDevManagerCliOptions {
   projectPath?: string;
   signal?: AbortSignal | null;
   timeoutMs?: number;
+  onStdout?: ((chunk: string) => void) | null;
+  onStderr?: ((chunk: string) => void) | null;
 }
 
 export interface DevManagerCliResult extends CliResult {
@@ -176,6 +178,15 @@ function buildPythonEnv(): NodeJS.ProcessEnv {
   };
 }
 
+function buildComposerEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    COMPOSER_NO_INTERACTION: '1',
+  };
+  delete env.COMPOSER_NO_INSTALL;
+  return env;
+}
+
 /**
  * Erzeugt einen sicheren projekt-lokalen CLI-Runner fuer alle DEV-Paketmanager.
  * Nutzt `cli-runner.ts` (`shell: false`, `windowsHide: true`, kein `DEP0190`).
@@ -223,7 +234,13 @@ function createDevCliRunner(deps: DevCliRunnerDeps = {}): DevCliRunner {
   async function runManagerCli(
     manager: string,
     args: readonly string[] = [],
-    { projectPath = '', signal = null, timeoutMs = DEFAULT_TIMEOUT_MS }: RunDevManagerCliOptions = {}
+    {
+      projectPath = '',
+      signal = null,
+      timeoutMs = DEFAULT_TIMEOUT_MS,
+      onStdout = null,
+      onStderr = null,
+    }: RunDevManagerCliOptions = {}
   ): Promise<DevManagerCliResult> {
     const mgr = String(manager || '')
       .trim()
@@ -239,6 +256,8 @@ function createDevCliRunner(deps: DevCliRunnerDeps = {}): DevCliRunner {
           timeoutMs,
           env: buildPythonEnv(),
           windowsHide: true,
+          onStdout,
+          onStderr,
         });
         return { ...res, usingProjectVenv: true };
       }
@@ -255,6 +274,8 @@ function createDevCliRunner(deps: DevCliRunnerDeps = {}): DevCliRunner {
           timeoutMs,
           env: buildPythonEnv(),
           windowsHide: true,
+          onStdout,
+          onStderr,
         });
         if (!res.notFound) {
           return { ...res, usingProjectVenv: false };
@@ -274,6 +295,8 @@ function createDevCliRunner(deps: DevCliRunnerDeps = {}): DevCliRunner {
             timeoutMs,
             env: buildPythonEnv(),
             windowsHide: true,
+            onStdout,
+            onStderr,
           });
           return { ...res, usingProjectVenv: false };
         }
@@ -307,7 +330,15 @@ function createDevCliRunner(deps: DevCliRunnerDeps = {}): DevCliRunner {
         };
       }
       const env = rootDir ? { ...process.env, VCPKG_ROOT: rootDir } : process.env;
-      return runCliFn(binary, cleanArgs, { cwd: projectPath, signal, timeoutMs, env, windowsHide: true });
+      return runCliFn(binary, cleanArgs, {
+        cwd: projectPath,
+        signal,
+        timeoutMs,
+        env,
+        windowsHide: true,
+        onStdout,
+        onStderr,
+      });
     }
 
     const specMap: Record<string, ManagerBinarySpec> = {
@@ -358,7 +389,10 @@ function createDevCliRunner(deps: DevCliRunnerDeps = {}): DevCliRunner {
       cwd: projectPath,
       signal,
       timeoutMs,
+      env: mgr === 'composer' ? buildComposerEnv() : undefined,
       windowsHide: true,
+      onStdout,
+      onStderr,
     });
   }
 

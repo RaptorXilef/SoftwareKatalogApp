@@ -91,6 +91,7 @@ import {
   devAuditProject,
   devInstallPackage,
   devInstallPackagesBatch,
+  devRunProjectAction,
   devSearchPackages,
   devSyncProject,
   devToggleScope,
@@ -628,6 +629,9 @@ function registerDevProjectsIpcHandlers(): void {
     devToggleScope(projectId, payload || {}, opts || {})
   );
   handleIpc('dev-projects-sync', (_e, projectId, manager, opts) => devSyncProject(projectId, manager, opts || {}));
+  handleIpc('dev-projects-run-action', (_e, projectId, payload, opts) =>
+    devRunProjectAction(projectId, payload || {}, opts || {})
+  );
   handleIpc('dev-projects-search-packages', (_e, manager, query, opts) =>
     devSearchPackages(manager, query, opts || {})
   );
@@ -1129,6 +1133,9 @@ if (startedWithQuitArg) {
     getProjectFn: getDevProject,
     scanProjectFn: scanDevProject,
     createJobFn: createJob,
+    onConsoleEvent: (event) => {
+      broadcastIpcEvent(BrowserWindow.getAllWindows(), 'dev-console-event', event);
+    },
     searchProviderFn: async (providerId: string, query: string, opts?: Record<string, unknown>) => {
       const provider = getProvider(providerId);
       if (!provider?.search) {

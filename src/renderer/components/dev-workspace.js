@@ -4,9 +4,11 @@ import {
   evaluateDevBundleForProject,
   filterDevBundlesForProject,
 } from '../../shared/dev-bundles-logic.ts';
+import { buildDevProjectCommand } from '../../shared/dev-projects-logic.ts';
 import {
   buildDevDependencyGraph,
   buildDevDependencyTree,
+  buildDevManagerFilterOptions,
   buildDevUpdateKey,
   filterDevDependencies,
   filterDevInstalled,
@@ -15,13 +17,16 @@ import {
   getDevManagerMeta,
   getOrderedSearchManagers,
   isCompatibleDevUpdate,
+  normalizeDevManagerFilter,
   shortenProjectPath,
 } from '../../shared/dev-ui-logic.ts';
+import { openNestedDialog } from '../modals/archive-target-modal.js';
 import { openDevAuditModal, openDevBundleEditorModal, openDevBundleRunnerModal } from '../modals/index.js';
 import { ensureAdminAuthenticated } from '../modals/login-modal.js';
-import { getSelectedDevProject, refreshDevBundles, setDevScanResult, state } from '../state.ts';
+import { getSelectedDevProject, refreshDevBundles, setDevManagerFilter, setDevScanResult, state } from '../state.ts';
 import { t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
+import { handleDevConsoleChange, handleDevConsoleClick, renderDevConsolePanelHtml } from './dev-console-panel.ts';
 import { showToast } from './toast.ts';
 
 let discoverSearchSeq = 0;
@@ -64,11 +69,33 @@ function getProjectScan(projectId) {
 
 function getEffectiveManagerFilter(scan) {
   const managers = Array.isArray(scan?.managers) ? scan.managers : [];
-  if (managers.length <= 1) return 'all';
-  if (state.devWorkspace.managerFilter !== 'all' && !managers.includes(state.devWorkspace.managerFilter)) {
-    state.devWorkspace.managerFilter = 'all';
+  const normalized = normalizeDevManagerFilter(state.devWorkspace.managerFilter, managers);
+  if (normalized !== state.devWorkspace.managerFilter) {
+    state.devWorkspace.managerFilter = normalized;
   }
-  return state.devWorkspace.managerFilter;
+  return normalized;
+}
+
+function getEffectiveProjectActionManager(projectId, scan) {
+  const managers = Array.isArray(scan?.managers) ? scan.managers : [];
+  if (managers.length === 0) return '';
+  const activeFilter = getEffectiveManagerFilter(scan);
+  if (activeFilter !== 'all' && managers.includes(activeFilter)) {
+    return activeFilter;
+  }
+  const saved = state.devActionManagerByProjectId[projectId] || '';
+  if (saved && managers.includes(saved)) {
+    return saved;
+  }
+  const first = managers[0] || '';
+  if (first) state.devActionManagerByProjectId[projectId] = first;
+  return first;
+}
+
+function getManagerFilterCountForActiveTab(opt, activeSubTab) {
+  if (activeSubTab === 'updates') return opt.updatesCount;
+  if (activeSubTab === 'dependencies') return opt.depsCount;
+  return opt.installedCount;
 }
 
 function getEffectiveDiscoverManager(scan) {
@@ -1058,7 +1085,9 @@ function renderDependenciesTabHtml(project, scan) {
 
 function renderBundlesListHtml(project, scan) {
   const ws = state.devWorkspace;
-  const detectedManagers = Array.isArray(scan?.managers) ? scan.managers : [];
+  const activeManagerFilter = getEffectiveManagerFilter(scan);
+  const detectedManagers =
+    activeManagerFilter !== 'all' ? [activeManagerFilter] : Array.isArray(scan?.managers) ? scan.managers : [];
   const allBundles = Array.isArray(state.devBundles) ? state.devBundles : [];
   const filtered = filterDevBundlesForProject(allBundles, {
     detectedManagers,
@@ -1186,7 +1215,9 @@ function renderBundlesListHtml(project, scan) {
 
 function renderBundlesTabHtml(project, scan) {
   const ws = state.devWorkspace;
-  const detectedManagers = Array.isArray(scan?.managers) ? scan.managers : [];
+  const activeManagerFilter = getEffectiveManagerFilter(scan);
+  const detectedManagers =
+    activeManagerFilter !== 'all' ? [activeManagerFilter] : Array.isArray(scan?.managers) ? scan.managers : [];
   const allBundles = Array.isArray(state.devBundles) ? state.devBundles : [];
   const filtered = filterDevBundlesForProject(allBundles, {
     detectedManagers,
@@ -1385,6 +1416,123 @@ function renderDiscoverTabHtml(project, scan) {
   `;
 }
 
+function renderProjectActionsBarHtml(project, scan, managers, activeManagerFilter, projectBusy) {
+  if (managers.length === 0) return '';
+  const targetMgr = getEffectiveProjectActionManager(project.id, scan);
+  if (!targetMgr) return '';
+
+  const targetMeta = getDevManagerMeta(targetMgr);
+  const installCmd = buildDevProjectCommand(targetMgr, 'install');
+  const updateAllCmd = buildDevProjectCommand(targetMgr, 'update-all');
+  const auditCmd = buildDevProjectCommand(targetMgr, 'audit');
+  const auditFixCmd = buildDevProjectCommand(targetMgr, 'audit-fix');
+
+  const isInstallBusy = state.devBusyActionKeys.has(`${project.id}:project-action:install`);
+  const isUpdateAllBusy = state.devBusyActionKeys.has(`${project.id}:project-action:update-all`);
+  const isAuditBusy = state.devBusyActionKeys.has(`${project.id}:project-action:audit`);
+  const isAuditFixBusy = state.devBusyActionKeys.has(`${project.id}:project-action:audit-fix`);
+
+  const managerTargetControlHtml =
+    managers.length > 1 && activeManagerFilter === 'all'
+      ? `
+        <label class="dev-project-action-target">
+          <span class="muted">${escapeHTML(t('dev.projectActions.targetManagerLabel'))}</span>
+          <select
+            id="devProjectActionManagerSelect"
+            class="dev-project-action-select"
+            aria-label="${escapeHTML(t('dev.projectActions.targetManagerAria'))}"
+            ${projectBusy ? 'disabled' : ''}
+          >
+            ${managers
+              .map((mgr) => {
+                const m = getDevManagerMeta(mgr);
+                return `<option value="${escapeHTML(mgr)}" ${mgr === targetMgr ? 'selected' : ''}>${escapeHTML(m.label)}</option>`;
+              })
+              .join('')}
+          </select>
+        </label>
+      `
+      : `<span class="dev-project-action-target"><span class="muted">${escapeHTML(t('dev.projectActions.targetManagerLabel'))}</span> <span class="provider-badge ${escapeHTML(targetMeta.badgeClass)}">${escapeHTML(targetMeta.label)}</span></span>`;
+
+  const installTitle = installCmd.supported
+    ? t('dev.projectActions.installTooltip', { cmd: installCmd.description })
+    : t(installCmd.noteKey || 'dev.projectActions.unsupportedAction');
+
+  const updateAllTitle = updateAllCmd.supported
+    ? t('dev.projectActions.updateAllTooltip', { cmd: updateAllCmd.description })
+    : t('dev.projectActions.updateAllUnsupported', { manager: targetMeta.label });
+
+  const auditTitle = auditCmd.supported
+    ? t('dev.projectActions.auditTooltip', { cmd: auditCmd.description })
+    : t('dev.projectActions.auditUnsupported', { manager: targetMeta.label });
+
+  const isComposerNoAutoFix = targetMgr === 'composer' && !auditFixCmd.supported;
+  const auditFixTitle = auditFixCmd.supported
+    ? t('dev.projectActions.auditFixTooltip', { cmd: auditFixCmd.description })
+    : isComposerNoAutoFix
+      ? t('dev.projectActions.composerAuditFixNote')
+      : t('dev.projectActions.auditFixUnsupported', { manager: targetMeta.label });
+
+  const npmForceBtnHtml =
+    auditFixCmd.supported && auditFixCmd.supportsForce
+      ? `<button
+          type="button"
+          class="btn btn-archive btn-xs"
+          data-dev-ws-action="project-action"
+          data-dev-project-action="audit-fix"
+          data-dev-project-manager="${escapeHTML(targetMgr)}"
+          data-dev-project-force="true"
+          title="${escapeHTML(t('dev.projectActions.auditFixForceTooltip'))}"
+          ${projectBusy ? 'disabled' : ''}
+        >⚠️ ${escapeHTML(t('dev.projectActions.btnAuditFixForce'))}</button>`
+      : '';
+
+  return `
+    <div class="dev-ws-project-actions-bar">
+      ${managerTargetControlHtml}
+      <div class="dev-project-action-buttons">
+        <button
+          type="button"
+          class="btn btn-local btn-xs"
+          data-dev-ws-action="project-action"
+          data-dev-project-action="install"
+          data-dev-project-manager="${escapeHTML(targetMgr)}"
+          title="${escapeHTML(installTitle)}"
+          ${projectBusy || !installCmd.supported ? 'disabled' : ''}
+        >${isInstallBusy ? '⏳' : '📥'} ${escapeHTML(t('dev.projectActions.btnInstallSync'))}</button>
+        <button
+          type="button"
+          class="btn btn-primary btn-xs"
+          data-dev-ws-action="project-action"
+          data-dev-project-action="update-all"
+          data-dev-project-manager="${escapeHTML(targetMgr)}"
+          title="${escapeHTML(updateAllTitle)}"
+          ${projectBusy || !updateAllCmd.supported ? 'disabled' : ''}
+        >${isUpdateAllBusy ? '⏳' : '⬆️'} ${escapeHTML(t('dev.projectActions.btnUpdateAll'))}</button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs"
+          data-dev-ws-action="project-action"
+          data-dev-project-action="audit"
+          data-dev-project-manager="${escapeHTML(targetMgr)}"
+          title="${escapeHTML(auditTitle)}"
+          ${projectBusy || !auditCmd.supported ? 'disabled' : ''}
+        >${isAuditBusy ? '⏳' : '🛡️'} ${escapeHTML(t('dev.projectActions.btnAudit'))}</button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs"
+          data-dev-ws-action="project-action"
+          data-dev-project-action="audit-fix"
+          data-dev-project-manager="${escapeHTML(targetMgr)}"
+          title="${escapeHTML(auditFixTitle)}"
+          ${projectBusy || (!auditFixCmd.supported && !isComposerNoAutoFix) ? 'disabled' : ''}
+        >${isAuditFixBusy ? '⏳' : '🛠️'} ${escapeHTML(t('dev.projectActions.btnAuditFix'))}</button>
+        ${npmForceBtnHtml}
+      </div>
+    </div>
+  `;
+}
+
 export function renderDevWorkspace(container, project) {
   const scan = getProjectScan(project.id);
   const ws = state.devWorkspace;
@@ -1392,32 +1540,40 @@ export function renderDevWorkspace(container, project) {
   const activeManagerFilter = getEffectiveManagerFilter(scan);
   const isScanning = state.devScanningProjectIds.has(project.id);
 
-  const updatesCount = Array.isArray(scan?.updates) ? scan.updates.length : 0;
-  const installedCount = Array.isArray(scan?.installed) ? scan.installed.length : 0;
-  const depsCount = Array.isArray(scan?.dependencies) ? scan.dependencies.length : 0;
+  const filteredUpdates = filterDevUpdates(Array.isArray(scan?.updates) ? scan.updates : [], {
+    managerFilter: activeManagerFilter,
+  });
+  const filteredInstalled = filterDevInstalled(Array.isArray(scan?.installed) ? scan.installed : [], {
+    managerFilter: activeManagerFilter,
+  });
+  const filteredDeps = filterDevDependencies(Array.isArray(scan?.dependencies) ? scan.dependencies : [], {
+    managerFilter: activeManagerFilter,
+  });
+
+  const updatesCount = filteredUpdates.length;
+  const installedCount = filteredInstalled.length;
+  const depsCount = filteredDeps.length;
+  const bundleFilterManagers = activeManagerFilter !== 'all' ? [activeManagerFilter] : managers;
   const matchingBundlesCount = filterDevBundlesForProject(state.devBundles || [], {
-    detectedManagers: managers,
+    detectedManagers: bundleFilterManagers,
     showAllManagers: Boolean(ws.bundlesShowAllManagers),
     query: '',
   }).length;
   const projectBusy = isProjectActionBusy(project.id) || project.isAvailable === false;
-  const isSyncBusy = state.devBusyActionKeys.has(`${project.id}:sync`);
   const auditManagers = managers.filter((m) => AUDIT_SUPPORTED_MANAGERS.includes(String(m || '').toLowerCase()));
 
+  const filterOptions = buildDevManagerFilterOptions(scan);
   let managerBarHtml = '';
-  if (managers.length > 1) {
-    const chips = [
-      `<button type="button" class="origin-chip ${activeManagerFilter === 'all' ? 'active' : ''}" data-dev-ws-manager="all">${escapeHTML(t('dev.workspace.allManagers'))}</button>`,
-      ...managers.map((mgr) => {
-        const meta = getDevManagerMeta(mgr);
-        return `<button type="button" class="origin-chip ${activeManagerFilter === mgr ? 'active' : ''}" data-dev-ws-manager="${escapeHTML(mgr)}">${escapeHTML(meta.label)}</button>`;
-      }),
-    ];
-    managerBarHtml = `<div class="dev-ws-managers-bar">${chips.join('')}</div>`;
-  } else if (managers.length === 1) {
-    const meta = getDevManagerMeta(managers[0]);
-    managerBarHtml = `<div class="dev-ws-managers-bar"><span class="provider-badge ${escapeHTML(meta.badgeClass)}">${escapeHTML(meta.label)}</span></div>`;
+  if (filterOptions.length > 1) {
+    const chips = filterOptions.map((opt) => {
+      const count = getManagerFilterCountForActiveTab(opt, ws.activeSubTab);
+      const label = opt.isAll ? t('dev.workspace.allManagers') : opt.label;
+      return `<button type="button" class="origin-chip ${activeManagerFilter === opt.id ? 'active' : ''}" data-dev-ws-manager="${escapeHTML(opt.id)}"><span>${escapeHTML(label)}</span> <span class="dev-mgr-chip-count">${count}</span></button>`;
+    });
+    managerBarHtml = `<div class="dev-ws-managers-bar"><span class="dev-ws-bar-label muted">${escapeHTML(t('dev.workspace.managerFilterLabel'))}</span>${chips.join('')}</div>`;
   }
+
+  const projectActionsBarHtml = renderProjectActionsBarHtml(project, scan, managers, activeManagerFilter, projectBusy);
 
   const warnings = Array.isArray(scan?.warnings) ? scan.warnings.filter(Boolean) : [];
   const warningsHtml =
@@ -1473,13 +1629,6 @@ export function renderDevWorkspace(container, project) {
           >🔄 ${escapeHTML(isScanning ? t('dev.workspace.checkingUpdates') : t('dev.workspace.checkUpdates'))}</button>
           <button
             type="button"
-            class="btn btn-local"
-            data-dev-ws-action="sync-project"
-            title="${escapeHTML(managers.length === 0 ? t('dev.workspace.syncNoManagerTitle') : t('dev.workspace.syncTitle'))}"
-            ${projectBusy || managers.length === 0 ? 'disabled' : ''}
-          >${isSyncBusy ? '⏳' : '🔄'} ${escapeHTML(isSyncBusy ? t('dev.workspace.syncingBtn') : t('dev.workspace.syncBtn'))}</button>
-          <button
-            type="button"
             class="btn btn-ghost"
             data-dev-ws-action="audit-project"
             title="${escapeHTML(auditManagers.length === 0 ? t('dev.audit.unsupportedDesc') : t('dev.workspace.auditTitle'))}"
@@ -1495,10 +1644,13 @@ export function renderDevWorkspace(container, project) {
         </div>
       </div>
       ${managerBarHtml}
+      ${projectActionsBarHtml}
     </div>
 
     ${offlineHtml}
     ${warningsHtml}
+
+    <div id="devConsoleHost">${renderDevConsolePanelHtml(project.id)}</div>
 
     <nav class="dev-subtabs" role="tablist">
       ${subTabs
@@ -1721,8 +1873,9 @@ export function handleDevWorkspaceInput(e) {
     const countEl = document.getElementById('devBundlesCountEl');
     if (countEl) {
       const allBundles = Array.isArray(state.devBundles) ? state.devBundles : [];
+      const activeMgr = getEffectiveManagerFilter(scan);
       const filtered = filterDevBundlesForProject(allBundles, {
-        detectedManagers: Array.isArray(scan?.managers) ? scan.managers : [],
+        detectedManagers: activeMgr !== 'all' ? [activeMgr] : Array.isArray(scan?.managers) ? scan.managers : [],
         showAllManagers: Boolean(ws.bundlesShowAllManagers),
         query: ws.bundlesQuery,
       });
@@ -1734,11 +1887,23 @@ export function handleDevWorkspaceInput(e) {
 export function handleDevWorkspaceChange(e) {
   const project = getSelectedDevProject();
   if (!project) return;
+  if (handleDevConsoleChange(e, project.id)) return;
   const scan = getProjectScan(project.id);
   const ws = state.devWorkspace;
   const target = e.target;
 
   if (target instanceof HTMLSelectElement) {
+    if (target.id === 'devProjectActionManagerSelect') {
+      const nextMgr = String(target.value || '')
+        .trim()
+        .toLowerCase();
+      if (nextMgr) {
+        state.devActionManagerByProjectId[project.id] = nextMgr;
+        const container = document.getElementById('devView');
+        if (container) renderDevWorkspace(container, project);
+      }
+      return;
+    }
     const tierKey = target.dataset.devTierSelect || '';
     if (tierKey) {
       if (!ws.selectedUpdateTierByKey || typeof ws.selectedUpdateTierByKey !== 'object') {
@@ -1785,8 +1950,9 @@ export function handleDevWorkspaceChange(e) {
     const countEl = document.getElementById('devBundlesCountEl');
     if (countEl) {
       const allBundles = Array.isArray(state.devBundles) ? state.devBundles : [];
+      const activeMgr = getEffectiveManagerFilter(scan);
       const filtered = filterDevBundlesForProject(allBundles, {
-        detectedManagers: Array.isArray(scan?.managers) ? scan.managers : [],
+        detectedManagers: activeMgr !== 'all' ? [activeMgr] : Array.isArray(scan?.managers) ? scan.managers : [],
         showAllManagers: Boolean(ws.bundlesShowAllManagers),
         query: ws.bundlesQuery,
       });
@@ -1814,9 +1980,125 @@ export function handleDevWorkspaceKeydown(e, callbacks) {
   }
 }
 
+async function runProjectStandardAction(project, manager, projectAction, { force = false }, callbacks) {
+  const cleanMgr = String(manager || '')
+    .trim()
+    .toLowerCase();
+  const cleanAction = String(projectAction || '')
+    .trim()
+    .toLowerCase();
+  if (
+    !cleanMgr ||
+    (cleanAction !== 'install' &&
+      cleanAction !== 'update-all' &&
+      cleanAction !== 'audit' &&
+      cleanAction !== 'audit-fix')
+  ) {
+    return;
+  }
+
+  const cmd = buildDevProjectCommand(cleanMgr, cleanAction, { force });
+  if (!cmd.supported) {
+    if (cleanMgr === 'composer' && cleanAction === 'audit-fix') {
+      showToast(t('dev.projectActions.composerAuditFixNote'), { type: 'info', duration: 6000 });
+    } else {
+      showToast(cmd.note || t('dev.projectActions.unsupportedAction'), { type: 'info', duration: 5000 });
+    }
+    return;
+  }
+
+  if (cleanAction === 'audit-fix' && force && cleanMgr === 'npm') {
+    const decision = await openNestedDialog({
+      defaultAction: 'cancel',
+      html: `
+        <div class="modal-header">
+          <h2>⚠️ ${escapeHTML(t('dev.projectActions.forceDialogTitle'))}</h2>
+          <button type="button" class="icon-btn" data-dialog-action="cancel" title="${escapeHTML(t('common.cancel'))}" aria-label="${escapeHTML(t('common.cancel'))}">✕</button>
+        </div>
+        <div class="modal-body collision-warning-body">
+          <p>${escapeHTML(t('dev.projectActions.forceDialogBody', { project: project.name }))}</p>
+          <p class="muted"><code>npm audit fix --force</code></p>
+          <div class="collision-actions-grid">
+            <button type="button" class="btn btn-ghost" data-dialog-action="cancel">${escapeHTML(t('common.cancel'))}</button>
+            <button type="button" class="btn btn-danger" data-dialog-action="confirm">⚠️ ${escapeHTML(t('dev.projectActions.forceDialogConfirm'))}</button>
+          </div>
+        </div>
+      `,
+      onAction: (act) => (act === 'confirm' ? 'confirm' : 'cancel'),
+    });
+    if (decision !== 'confirm') return;
+  }
+
+  if (cmd.mutates) {
+    const ok = await ensureAdminAuthenticated({
+      reason: t('dev.authReasonProjectAction', { project: project.name, cmd: cmd.description }),
+    });
+    if (!ok) return;
+  }
+
+  const busyKey = `${project.id}:project-action:${cleanAction}`;
+  state.devBusyActionKeys.add(busyKey);
+  callbacks.onRerender();
+
+  try {
+    if (cleanAction === 'audit') {
+      const auditRes = await window.electronAPI.devAuditProject(project.id, { manager: cleanMgr });
+      if (auditRes?.canceled) {
+        showToast(t('dev.toastActionCanceled'), { type: 'info' });
+        return;
+      }
+      if (auditRes?.alreadyRunning) {
+        showToast(t('dev.audit.alreadyRunningMsg'), { type: 'info' });
+        return;
+      }
+      if (!auditRes?.success) {
+        showToast(t('dev.toastActionFailed', { error: auditRes?.error || t('common.unknownError') }), {
+          type: 'error',
+          duration: 6000,
+        });
+        return;
+      }
+      const countsObj = auditRes?.counts && typeof auditRes.counts === 'object' ? auditRes.counts : null;
+      const total = countsObj && 'total' in countsObj ? Number(countsObj.total) || 0 : 0;
+      showToast(
+        total === 0
+          ? t('dev.projectActions.toastAuditClean', { manager: getDevManagerMeta(cleanMgr).label })
+          : t('dev.projectActions.toastAuditFound', {
+              manager: getDevManagerMeta(cleanMgr).label,
+              count: total,
+            }),
+        { type: total === 0 ? 'success' : 'warn', duration: 5500 }
+      );
+      return;
+    }
+
+    const res = await window.electronAPI.devRunProjectAction(project.id, {
+      manager: cleanMgr,
+      action: cleanAction,
+      force: Boolean(force),
+    });
+    const successKey =
+      cleanAction === 'install'
+        ? 'dev.projectActions.toastInstallDone'
+        : cleanAction === 'update-all'
+          ? 'dev.projectActions.toastUpdateAllDone'
+          : 'dev.projectActions.toastAuditFixDone';
+    await handleActionResult(
+      project,
+      res,
+      t(successKey, { project: project.name, manager: getDevManagerMeta(cleanMgr).label }),
+      callbacks
+    );
+  } finally {
+    state.devBusyActionKeys.delete(busyKey);
+    callbacks.onRerender();
+  }
+}
+
 export async function handleDevWorkspaceClick(e, callbacks) {
   const project = getSelectedDevProject();
   if (!project) return;
+  if (await handleDevConsoleClick(e, project.id)) return;
   const scan = getProjectScan(project.id);
   const ws = state.devWorkspace;
   const target = e.target;
@@ -1859,7 +2141,15 @@ export async function handleDevWorkspaceClick(e, callbacks) {
 
   const mgrChip = target.closest('[data-dev-ws-manager]');
   if (mgrChip instanceof HTMLElement) {
-    ws.managerFilter = mgrChip.dataset.devWsManager || 'all';
+    const nextFilter = mgrChip.dataset.devWsManager || 'all';
+    setDevManagerFilter(project.id, nextFilter);
+    if (nextFilter !== 'all') {
+      state.devActionManagerByProjectId[project.id] = nextFilter;
+    }
+    if (ws.depsGraphFocusKey && nextFilter !== 'all' && !ws.depsGraphFocusKey.startsWith(`${nextFilter}:`)) {
+      ws.depsGraphFocusKey = '';
+      ws.depsGraphSelectedId = '';
+    }
     callbacks.onRerender();
     return;
   }
@@ -1999,6 +2289,11 @@ export async function handleDevWorkspaceClick(e, callbacks) {
     await callbacks.onEditProject(project);
   } else if (action === 'scan-project') {
     await callbacks.onScanProject(project.id, { useJob: true, checkUpdates: true });
+  } else if (action === 'project-action') {
+    const projAction = actionBtn.dataset.devProjectAction || '';
+    const mgr = actionBtn.dataset.devProjectManager || '';
+    const force = actionBtn.dataset.devProjectForce === 'true';
+    await runProjectStandardAction(project, mgr, projAction, { force }, callbacks);
   } else if (action === 'sync-project') {
     const managers = Array.isArray(scan?.managers) ? scan.managers : [];
     const activeFilter = getEffectiveManagerFilter(scan);

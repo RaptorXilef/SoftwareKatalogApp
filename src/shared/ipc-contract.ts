@@ -7,7 +7,8 @@
 import type { AppUpdateHandoverAction } from './app-update-logic.ts';
 import type { Bundle } from './bundles-logic.ts';
 import type { DevBundle } from './dev-bundles-logic.ts';
-import type { DevProjectRecord } from './dev-projects-logic.ts';
+import type { DevConsoleEvent } from './dev-console-logic.ts';
+import type { DevProjectActionType, DevProjectRecord } from './dev-projects-logic.ts';
 import type {
   OnboardingCandidate,
   OnboardingCompletenessReport,
@@ -628,8 +629,23 @@ export interface DevProjectMutationResult extends DynamicResponse {
   project?: DevProjectRecord | (Partial<DevProjectRecord> & Record<string, unknown>);
 }
 
+export interface DevRunProjectActionPayload {
+  manager: string;
+  action: DevProjectActionType | string;
+  force?: boolean;
+}
+
 export interface DevActionResult extends DynamicResponse {
+  unsupported?: boolean;
+  runId?: string;
+  command?: string;
+  installDirSync?: {
+    dir: 'vendor' | 'node_modules';
+    exists: boolean;
+    packageVersion?: string;
+  } | null;
   scan?: DevScanResult | null;
+  audit?: DynamicResponse | null;
 }
 
 export interface ChangelogEntry {
@@ -891,6 +907,10 @@ export interface IpcInvokeMap {
     args: [projectId: string, manager: string, opts?: DynamicPayload];
     return: DevActionResult;
   };
+  'dev-projects-run-action': {
+    args: [projectId: string, payload: DevRunProjectActionPayload, opts?: DynamicPayload];
+    return: DevActionResult;
+  };
   'dev-projects-search-packages': {
     args: [manager: string, query: string, opts?: DynamicPayload];
     return: DynamicResponse;
@@ -1029,6 +1049,7 @@ export interface IpcEventMap {
   'language-changed': I18nState;
   'navigate-tab': MainTabId;
   'open-settings': string;
+  'dev-console-event': DevConsoleEvent;
 }
 
 /**
@@ -1146,6 +1167,7 @@ const ALL_IPC_INVOKE_CHANNEL_MAP: Record<IpcInvokeChannel, true> = {
   'dev-projects-uninstall-package': true,
   'dev-projects-toggle-scope': true,
   'dev-projects-sync': true,
+  'dev-projects-run-action': true,
   'dev-projects-search-packages': true,
   'dev-projects-audit': true,
   'dev-projects-audit-fix': true,
@@ -1221,6 +1243,7 @@ const ALL_IPC_EVENT_CHANNEL_MAP: Record<IpcEventChannel, true> = {
   'language-changed': true,
   'navigate-tab': true,
   'open-settings': true,
+  'dev-console-event': true,
 };
 
 const ALL_IPC_SEND_CHANNEL_MAP: Record<IpcSendChannel, true> = {
@@ -1429,6 +1452,8 @@ export interface ElectronAPI {
   devUninstallPackage: IpcInvokeFn<'dev-projects-uninstall-package'>;
   devToggleScope: IpcInvokeFn<'dev-projects-toggle-scope'>;
   devSyncProject: IpcInvokeFn<'dev-projects-sync'>;
+  devRunProjectAction: IpcInvokeFn<'dev-projects-run-action'>;
+  onDevConsoleEvent: IpcEventSubscribeFn<'dev-console-event'>;
   devSearchPackages: IpcInvokeFn<'dev-projects-search-packages'>;
   devAuditProject: IpcInvokeFn<'dev-projects-audit'>;
   devAuditFixProject: IpcInvokeFn<'dev-projects-audit-fix'>;

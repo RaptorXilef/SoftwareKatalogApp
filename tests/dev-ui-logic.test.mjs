@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  buildDevDependencyGraph,
+  buildDevDependencyTree,
+  buildDevManagerFilterOptions,
   buildDevUpdateKey,
   DEV_SEARCH_MANAGERS,
   filterDevDependencies,
@@ -12,6 +15,7 @@ import {
   getOrderedSearchManagers,
   getProjectFolderBaseName,
   isCompatibleDevUpdate,
+  normalizeDevManagerFilter,
   shortenProjectPath,
   summarizeDevProjectScan,
 } from '../src/shared/dev-ui-logic.ts';
@@ -163,5 +167,39 @@ describe('dev-ui-logic: updates, scan summary, and filters', () => {
     assert.equal(filterDevDependencies(deps, { directFilter: 'direct' }).length, 1);
     assert.equal(filterDevDependencies(deps, { directFilter: 'transitive', query: 'monolog' }).length, 1);
     assert.equal(filterDevDependencies(deps, { managerFilter: 'npm', query: 'MIT' }).length, 2);
+
+    // Manager filter normalization, hit counters, and consistent tree/graph filtering
+    assert.equal(normalizeDevManagerFilter('composer', ['npm', 'composer']), 'composer');
+    assert.equal(normalizeDevManagerFilter('cargo', ['npm', 'composer']), 'all');
+    assert.equal(normalizeDevManagerFilter('all', ['npm']), 'all');
+
+    const filterOptions = buildDevManagerFilterOptions({
+      managers: ['npm', 'composer'],
+      installed,
+      updates: sampleUpdates,
+      dependencies: deps,
+    });
+    assert.deepEqual(
+      filterOptions.map((o) => ({
+        id: o.id,
+        installed: o.installedCount,
+        updates: o.updatesCount,
+        deps: o.depsCount,
+      })),
+      [
+        { id: 'all', installed: 3, updates: 3, deps: 3 },
+        { id: 'npm', installed: 2, updates: 2, deps: 2 },
+        { id: 'composer', installed: 1, updates: 1, deps: 1 },
+      ]
+    );
+
+    const composerTree = buildDevDependencyTree(deps, { managerFilter: 'composer' });
+    assert.equal(composerTree.roots.length, 0);
+    const npmGraph = buildDevDependencyGraph(deps, { managerFilter: 'npm', projectName: 'Demo' });
+    assert.equal(
+      npmGraph.nodes.filter((n) => n.kind === 'package').every((n) => n.manager === 'npm'),
+      true
+    );
+    assert.equal(npmGraph.nodes.filter((n) => n.kind === 'package').length, 2);
   });
 });

@@ -32,7 +32,7 @@ export const DEV_BUNDLE_ICON_PRESETS = Object.freeze([
 ] as const);
 const DEV_BUNDLE_EXPORT_FORMAT = 'software-katalog-dev-bundle';
 const DEV_BUNDLES_EXPORT_FORMAT = 'software-katalog-dev-bundles';
-export const AUDIT_SUPPORTED_MANAGERS: readonly string[] = Object.freeze(['npm', 'pnpm', 'composer']);
+export const AUDIT_SUPPORTED_MANAGERS: readonly string[] = Object.freeze(['npm', 'pnpm', 'yarn', 'composer']);
 type AuditSeverity = 'critical' | 'high' | 'moderate' | 'low';
 export type DevBundleRegistryLabel = 'Packagist' | 'PyPI' | 'crates.io' | 'NuGet' | 'npm';
 type DevBundlePackageStatus = 'missing' | 'outdated' | 'installed';
@@ -931,8 +931,65 @@ export function parseNpmAuditJson(
   rawText: string | null | undefined,
   { manager = 'npm' }: ParseNpmAuditOptions = {}
 ): DevAuditReport {
-  const parsed = extractAuditJsonObject(rawText);
   const canAutoFix = manager === 'npm';
+  if (manager === 'yarn' && typeof rawText === 'string' && rawText.trim()) {
+    const lines = cleanCliLines(rawText.replace(/^\uFEFF/, ''));
+    const yarnVulns: DevAuditVulnerability[] = [];
+    const seenYarn = new Set<string>();
+    let recognizedYarnAudit = false;
+
+    for (const line of lines) {
+      let item: unknown;
+      try {
+        item = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!isRecord(item)) continue;
+      if (item.type === 'auditSummary') {
+        recognizedYarnAudit = true;
+      } else if (item.type === 'auditAdvisory' && isRecord(item.data) && isRecord(item.data.advisory)) {
+        recognizedYarnAudit = true;
+        const adv = item.data.advisory;
+        const packageName = String(adv.module_name || '').trim();
+        if (!packageName) continue;
+        const dedupeKey = `${packageName}:${String(adv.id || adv.title || '')}`;
+        if (seenYarn.has(dedupeKey)) continue;
+        seenYarn.add(dedupeKey);
+        const cves: readonly unknown[] = Array.isArray(adv.cves) ? adv.cves.filter(Boolean) : [];
+        const patched = String(adv.patched_versions || '').trim();
+        yarnVulns.push({
+          manager: 'yarn',
+          packageName,
+          severity: normalizeAuditSeverity(adv.severity),
+          title: String(adv.title || adv.overview || `Vulnerability in ${packageName}`).trim(),
+          url: String(adv.url || '').trim(),
+          cve: cves[0] ? String(cves[0]).trim() : '',
+          affectedVersions: String(adv.vulnerable_versions || '').trim(),
+          isDirect: true,
+          fixAvailable: Boolean(patched && patched !== '<0.0.0'),
+          fixIsMajor: false,
+          via: [],
+        });
+      }
+    }
+
+    if (recognizedYarnAudit) {
+      yarnVulns.sort(
+        (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.packageName.localeCompare(b.packageName)
+      );
+      return {
+        valid: true,
+        manager: 'yarn',
+        counts: tallyAuditCounts(yarnVulns),
+        vulnerabilities: yarnVulns,
+        abandoned: [],
+        canAutoFix: false,
+      };
+    }
+  }
+
+  const parsed = extractAuditJsonObject(rawText);
   if (!isPlainObject(parsed)) {
     return {
       valid: false,

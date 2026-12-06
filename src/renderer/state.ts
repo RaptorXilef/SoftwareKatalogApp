@@ -1,6 +1,7 @@
 import type { Bundle, BundleItem } from '../shared/bundles-logic.ts';
 import { type CatalogFilterMode, normalizeCatalogFilterMode } from '../shared/catalog-filter-logic.ts';
 import type { DevBundle } from '../shared/dev-bundles-logic.ts';
+import { applyDevConsoleEvent, type DevConsoleEvent, type DevConsoleRun } from '../shared/dev-console-logic.ts';
 import type { IgnoreEntry } from '../shared/ignore-logic.ts';
 import type {
   AppConfig,
@@ -109,6 +110,15 @@ interface DevGraphTransform {
   x: number;
   y: number;
   scale: number;
+}
+
+type DevConsoleViewMode = 'formatted' | 'raw';
+
+export interface DevConsoleUiState {
+  open: boolean;
+  viewMode: DevConsoleViewMode;
+  autoScroll: boolean;
+  selectedRunId: string | null;
 }
 
 interface DevWorkspaceState {
@@ -270,6 +280,10 @@ export interface RendererState {
   devSelectedProjectId: string | null;
   devProjectSearchQuery: string;
   devScanByProjectId: Record<string, DevProjectScanState>;
+  devManagerFilterByProjectId: Record<string, string>;
+  devActionManagerByProjectId: Record<string, string>;
+  devConsoleRunsByProjectId: Record<string, DevConsoleRun[]>;
+  devConsoleUiByProjectId: Record<string, DevConsoleUiState>;
   devScanningProjectIds: Set<string>;
   devScanningAll: boolean;
   devBusyActionKeys: Set<string>;
@@ -382,6 +396,10 @@ export const state: RendererState = {
   devSelectedProjectId: null,
   devProjectSearchQuery: '',
   devScanByProjectId: {},
+  devManagerFilterByProjectId: {},
+  devActionManagerByProjectId: {},
+  devConsoleRunsByProjectId: {},
+  devConsoleUiByProjectId: {},
   devScanningProjectIds: new Set<string>(),
   devScanningAll: false,
   devBusyActionKeys: new Set<string>(),
@@ -710,8 +728,79 @@ export function setDevScanResult(
 }
 
 export function resetDevWorkspaceForProject(projectId: string | null | undefined): void {
-  state.devSelectedProjectId = projectId || null;
-  state.devWorkspace = createInitialDevWorkspace();
+  const cleanId = projectId || null;
+  state.devSelectedProjectId = cleanId;
+  const nextWs = createInitialDevWorkspace();
+  if (cleanId && state.devManagerFilterByProjectId[cleanId]) {
+    nextWs.managerFilter = state.devManagerFilterByProjectId[cleanId];
+  }
+  state.devWorkspace = nextWs;
+}
+
+export function setDevManagerFilter(projectId: string | null | undefined, managerFilter: string): void {
+  const cleanFilter = String(managerFilter || 'all')
+    .trim()
+    .toLowerCase();
+  state.devWorkspace.managerFilter = cleanFilter || 'all';
+  const cleanId = String(projectId || '').trim();
+  if (cleanId) {
+    state.devManagerFilterByProjectId[cleanId] = state.devWorkspace.managerFilter;
+  }
+}
+
+export function getDevConsoleUiState(projectId: string | null | undefined): DevConsoleUiState {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) {
+    return { open: false, viewMode: 'formatted', autoScroll: true, selectedRunId: null };
+  }
+  if (!state.devConsoleUiByProjectId[cleanId]) {
+    state.devConsoleUiByProjectId[cleanId] = {
+      open: false,
+      viewMode: 'formatted',
+      autoScroll: true,
+      selectedRunId: null,
+    };
+  }
+  return state.devConsoleUiByProjectId[cleanId];
+}
+
+export function getDevConsoleRuns(projectId: string | null | undefined): DevConsoleRun[] {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return [];
+  return state.devConsoleRunsByProjectId[cleanId] || [];
+}
+
+export function handleIncomingDevConsoleEvent(event: DevConsoleEvent): DevConsoleRun[] {
+  const projectId = String(event?.projectId || '').trim();
+  if (!projectId) return [];
+  const prevRuns = state.devConsoleRunsByProjectId[projectId] || [];
+  const nextRuns = applyDevConsoleEvent(prevRuns, event);
+  state.devConsoleRunsByProjectId[projectId] = nextRuns;
+
+  const ui = getDevConsoleUiState(projectId);
+  if (event.phase === 'start') {
+    ui.selectedRunId = event.runId;
+    ui.open = true;
+  } else if (event.phase === 'end') {
+    const finished = nextRuns.find((r) => r.runId === event.runId);
+    if (finished && (finished.status === 'error' || finished.summary.issues.length > 0)) {
+      ui.open = true;
+    }
+    if (!ui.selectedRunId) {
+      ui.selectedRunId = event.runId;
+    }
+  }
+  return nextRuns;
+}
+
+export function clearDevConsoleRuns(projectId: string | null | undefined): void {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return;
+  const current = state.devConsoleRunsByProjectId[cleanId] || [];
+  const stillRunning = current.filter((r) => r.status === 'running');
+  state.devConsoleRunsByProjectId[cleanId] = stillRunning;
+  const ui = getDevConsoleUiState(cleanId);
+  ui.selectedRunId = stillRunning[0]?.runId ?? null;
 }
 
 export function getActiveSortMode(): string {

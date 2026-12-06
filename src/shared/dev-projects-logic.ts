@@ -251,6 +251,27 @@ export interface DevAuditFixCommandResult {
   args: string[];
 }
 
+export type DevProjectActionType = 'install' | 'update-all' | 'audit' | 'audit-fix';
+
+export interface DevProjectCommandOptions {
+  hasRequirementsTxt?: boolean;
+  hasPyprojectToml?: boolean;
+  force?: boolean;
+  packages?: readonly string[];
+}
+
+export interface DevProjectCommandResult {
+  supported: boolean;
+  action: DevProjectActionType;
+  manager: string;
+  args: string[];
+  description: string;
+  mutates: boolean;
+  supportsForce: boolean;
+  noteKey: string;
+  note: string;
+}
+
 interface NodeLockEntry {
   name: string;
   version: string;
@@ -3174,6 +3195,8 @@ export function buildDevAuditCommand(manager: string): DevAuditCommandResult {
       return { supported: true, args: ['audit', '--json'], canAutoFix: true };
     case 'pnpm':
       return { supported: true, args: ['audit', '--json'], canAutoFix: false };
+    case 'yarn':
+      return { supported: true, args: ['audit', '--json'], canAutoFix: false };
     case 'composer':
       return { supported: true, args: ['audit', '--format=json'], canAutoFix: true };
     default:
@@ -3186,13 +3209,17 @@ export function buildDevAuditCommand(manager: string): DevAuditCommandResult {
  */
 export function buildDevAuditFixCommand(
   manager: string,
-  packageNames: readonly string[] = []
+  packageNames: readonly string[] = [],
+  { force = false }: { force?: boolean } = {}
 ): DevAuditFixCommandResult {
   const mgr = String(manager || '')
     .trim()
     .toLowerCase();
   if (mgr === 'npm') {
-    return { supported: true, args: ['audit', 'fix'] };
+    return { supported: true, args: force ? ['audit', 'fix', '--force'] : ['audit', 'fix'] };
+  }
+  if (mgr === 'pnpm') {
+    return { supported: true, args: ['audit', '--fix'] };
   }
   if (mgr === 'composer') {
     const validPkgs = [
@@ -3211,4 +3238,197 @@ export function buildDevAuditFixCommand(
     };
   }
   return { supported: false, args: [] };
+}
+
+/**
+ * Erzeugt projektweite Standard-Befehle je Oekosystem (`install`, `update-all`, `audit`, `audit-fix`).
+ * Garantiert fuer Node und Composer, dass Lockfiles und `node_modules/` bzw. `vendor/` konsistent bleiben.
+ */
+export function buildDevProjectCommand(
+  manager: string,
+  action: DevProjectActionType,
+  { hasRequirementsTxt = false, hasPyprojectToml = false, force = false }: DevProjectCommandOptions = {}
+): DevProjectCommandResult {
+  const mgr = String(manager || '')
+    .trim()
+    .toLowerCase();
+  const unsupported = (
+    noteKey: string,
+    note: string,
+    fallbackArgs: string[] = [],
+    desc = ''
+  ): DevProjectCommandResult => ({
+    supported: false,
+    action,
+    manager: mgr,
+    args: fallbackArgs,
+    description: desc,
+    mutates: false,
+    supportsForce: false,
+    noteKey,
+    note,
+  });
+
+  if (!SUPPORTED_MANAGER_SET.has(mgr)) {
+    return unsupported('dev.projectActions.unsupportedManager', `Unsupported package manager: "${mgr}".`);
+  }
+
+  if (action === 'install') {
+    const syncCmd = buildDevSyncCommand(mgr, { hasRequirementsTxt, hasPyprojectToml });
+    return {
+      supported: true,
+      action,
+      manager: mgr,
+      args: syncCmd.args,
+      description: syncCmd.description,
+      mutates: true,
+      supportsForce: false,
+      noteKey: '',
+      note: '',
+    };
+  }
+
+  if (action === 'update-all') {
+    switch (mgr) {
+      case 'npm':
+        return {
+          supported: true,
+          action,
+          manager: mgr,
+          args: ['update'],
+          description: 'npm update',
+          mutates: true,
+          supportsForce: false,
+          noteKey: '',
+          note: '',
+        };
+      case 'pnpm':
+        return {
+          supported: true,
+          action,
+          manager: mgr,
+          args: ['update'],
+          description: 'pnpm update',
+          mutates: true,
+          supportsForce: false,
+          noteKey: '',
+          note: '',
+        };
+      case 'yarn':
+        return {
+          supported: true,
+          action,
+          manager: mgr,
+          args: ['upgrade'],
+          description: 'yarn upgrade',
+          mutates: true,
+          supportsForce: false,
+          noteKey: '',
+          note: '',
+        };
+      case 'bun':
+        return {
+          supported: true,
+          action,
+          manager: mgr,
+          args: ['update'],
+          description: 'bun update',
+          mutates: true,
+          supportsForce: false,
+          noteKey: '',
+          note: '',
+        };
+      case 'composer':
+        return {
+          supported: true,
+          action,
+          manager: mgr,
+          args: ['update'],
+          description: 'composer update',
+          mutates: true,
+          supportsForce: false,
+          noteKey: '',
+          note: '',
+        };
+      case 'cargo':
+        return {
+          supported: true,
+          action,
+          manager: mgr,
+          args: ['update'],
+          description: 'cargo update',
+          mutates: true,
+          supportsForce: false,
+          noteKey: '',
+          note: '',
+        };
+      default:
+        return unsupported(
+          'dev.projectActions.updateAllUnsupported',
+          `Bulk update-all is not supported for ${mgr}. Update individual packages instead.`
+        );
+    }
+  }
+
+  if (action === 'audit') {
+    const auditCmd = buildDevAuditCommand(mgr);
+    if (!auditCmd.supported) {
+      return unsupported(
+        'dev.projectActions.auditUnsupported',
+        `Automated security audit is not supported for ${mgr}.`
+      );
+    }
+    return {
+      supported: true,
+      action,
+      manager: mgr,
+      args: auditCmd.args,
+      description: `${mgr} ${auditCmd.args.join(' ')}`,
+      mutates: false,
+      supportsForce: false,
+      noteKey: '',
+      note: '',
+    };
+  }
+
+  if (action === 'audit-fix') {
+    if (mgr === 'npm') {
+      const args = force ? ['audit', 'fix', '--force'] : ['audit', 'fix'];
+      return {
+        supported: true,
+        action,
+        manager: mgr,
+        args,
+        description: `npm ${args.join(' ')}`,
+        mutates: true,
+        supportsForce: true,
+        noteKey: '',
+        note: '',
+      };
+    }
+    if (mgr === 'pnpm') {
+      return {
+        supported: true,
+        action,
+        manager: mgr,
+        args: ['audit', '--fix'],
+        description: 'pnpm audit --fix',
+        mutates: true,
+        supportsForce: false,
+        noteKey: '',
+        note: '',
+      };
+    }
+    if (mgr === 'composer') {
+      return unsupported(
+        'dev.projectActions.composerAuditFixNote',
+        'Composer has no automatic audit --fix command. Run Audit and update affected packages via the Update flow.',
+        ['audit'],
+        'composer audit'
+      );
+    }
+    return unsupported('dev.projectActions.auditFixUnsupported', `Automatic audit fix is not supported for ${mgr}.`);
+  }
+
+  return unsupported('dev.projectActions.unsupportedAction', `Unsupported project action: "${String(action)}".`);
 }

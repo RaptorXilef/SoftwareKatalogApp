@@ -188,6 +188,7 @@ export const PROTECTED_ADMIN_IPC_CHANNELS: ReadonlySet<string> = new Set<string>
   'dev-projects-uninstall-package',
   'dev-projects-toggle-scope',
   'dev-projects-sync',
+  'dev-projects-run-action',
   'dev-projects-audit-fix',
   'dev-bundles-save',
   'dev-bundles-delete',
