@@ -119,6 +119,14 @@ import {
 } from './dev-projects/dev-bundles-service.ts';
 import { configureDevCli } from './dev-projects/dev-cli.ts';
 import {
+  configureDevManifestService,
+  devDeleteProjectScript,
+  devReadProjectManifestTools,
+  devRunProjectScript,
+  devSavePackageOverrides,
+  devSaveProjectScript,
+} from './dev-projects/dev-manifest-service.ts';
+import {
   addDevProject,
   configureDevProjectsService,
   getDevProject,
@@ -660,6 +668,15 @@ function registerDevProjectsIpcHandlers(): void {
   handleIpc('dev-updates-apply', (_e, projectId, payload, opts) =>
     devApplyStagedUpdates(projectId, payload || {}, opts || {})
   );
+  handleIpc('dev-manifest-read', (_e, projectId) => devReadProjectManifestTools(projectId));
+  handleIpc('dev-manifest-save-script', (_e, projectId, payload) => devSaveProjectScript(projectId, payload || {}));
+  handleIpc('dev-manifest-delete-script', (_e, projectId, payload) => devDeleteProjectScript(projectId, payload || {}));
+  handleIpc('dev-manifest-run-script', (_e, projectId, payload, opts) =>
+    devRunProjectScript(projectId, payload || {}, opts || {})
+  );
+  handleIpc('dev-manifest-save-overrides', (_e, projectId, payload) =>
+    devSavePackageOverrides(projectId, payload || {})
+  );
 
   // Dev-Buendel (nutzerspezifisch in %APPDATA%\SoftwareKatalog\dev-bundles.json)
   handleIpc('dev-bundles-load', () => loadDevBundles());
@@ -1173,6 +1190,14 @@ if (startedWithQuitArg) {
         return { success: false, results: [], error: `Provider "${providerId}" unterstuetzt keine Suche.` };
       }
       return provider.search(query, opts);
+    },
+  });
+  configureDevManifestService({
+    getProjectFn: getDevProject,
+    createJobFn: createJob,
+    createBackupFn: createProjectBackup,
+    onConsoleEvent: (event) => {
+      broadcastIpcEvent(BrowserWindow.getAllWindows(), 'dev-console-event', event);
     },
   });
   configureDevBundlesService({

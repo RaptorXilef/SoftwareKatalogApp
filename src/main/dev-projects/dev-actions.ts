@@ -22,6 +22,7 @@ import {
   parseGenericDryRunOutput,
   summarizeDevDryRunReports,
 } from '../../shared/dev-dryrun-logic.ts';
+import { buildOverridesDryRunCommand } from '../../shared/dev-manifest-logic.ts';
 import {
   buildDevAuditCommand,
   buildDevAuditFixCommand,
@@ -147,6 +148,7 @@ export interface DevActionExecOptions {
   useJob?: boolean;
   checkUpdates?: boolean;
   createBackup?: boolean;
+  dryRun?: boolean;
 }
 
 export interface DevPreviewStagedUpdatesPayload {
@@ -625,6 +627,7 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
     checkUpdates = true,
     createBackup = true,
     backupReason = 'pre-action',
+    skipRescan = false,
   }: {
     projectId: string;
     project: DevProjectRef;
@@ -638,6 +641,7 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
     checkUpdates?: boolean;
     createBackup?: boolean;
     backupReason?: DevBackupReason;
+    skipRescan?: boolean;
   }): Promise<DevActionResponse> {
     let job: JobHandle | null = null;
     if (useJob && createJobFn) {
@@ -831,7 +835,7 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
         }
       }
 
-      const installDirSync = verifyInstallDirSync(project.path, manager, targetPackageName);
+      const installDirSync = skipRescan ? null : verifyInstallDirSync(project.path, manager, targetPackageName);
       if (installDirSync?.exists) {
         const verSuffix = installDirSync.packageVersion
           ? ` (${targetPackageName}@${installDirSync.packageVersion})`
@@ -850,16 +854,19 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
 
       emitEnd(0, false);
 
-      job?.update(80, `Scanne Projekt ${project.name} neu...`);
-      const scan = await scanProjectFn(projectId, {
-        useJob: false,
-        signal: activeSignal,
-        checkUpdates,
-      });
+      let scan: DevScanLikeOutput | null = null;
+      if (!skipRescan) {
+        job?.update(80, `Scanne Projekt ${project.name} neu...`);
+        scan = await scanProjectFn(projectId, {
+          useJob: false,
+          signal: activeSignal,
+          checkUpdates,
+        });
 
-      if (activeSignal?.aborted || scan?.canceled) {
-        job?.finish('canceled', 'Vorgang abgebrochen.', { autoRemoveMs: 3500 });
-        return { success: false, canceled: true, runId, command: commandLine };
+        if (activeSignal?.aborted || scan?.canceled) {
+          job?.finish('canceled', 'Vorgang abgebrochen.', { autoRemoveMs: 3500 });
+          return { success: false, canceled: true, runId, command: commandLine };
+        }
       }
 
       job?.finish('done', 'Abgeschlossen', { autoRemoveMs: 3500 });
@@ -1103,6 +1110,30 @@ export function createDevActions(deps: DevActionsDeps = {}): DevActionsService {
     const check = validateProjectAndManager(projectId, manager);
     if (isCheckFailure(check)) {
       return { success: false, error: check.error, unavailable: check.unavailable, notFound: check.notFound };
+    }
+
+    if (opts.dryRun) {
+      const dryPlan = buildOverridesDryRunCommand(check.manager);
+      if (!dryPlan.supported) {
+        return {
+          success: false,
+          unsupported: true,
+          error: `Dry-Run-Sync wird fuer "${check.manager}" nicht unterstuetzt.`,
+        };
+      }
+      return executeWithJobAndRescan({
+        projectId: check.projectId,
+        project: check.project,
+        manager: check.manager,
+        jobType: 'dev-sync-dryrun',
+        jobTitle: `${check.project.name}: Dry-Run Sync (${check.manager})`,
+        steps: [dryPlan.args],
+        signal: opts.signal || null,
+        useJob: opts.useJob !== false,
+        checkUpdates: false,
+        createBackup: false,
+        skipRescan: true,
+      });
     }
 
     const hasRequirementsTxt = fs.existsSync(path.join(check.project.path, 'requirements.txt'));

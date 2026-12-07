@@ -10,6 +10,15 @@ import type { DevBackupReason, DevBackupSnapshot } from './dev-backup-logic.ts';
 import type { DevBundle } from './dev-bundles-logic.ts';
 import type { DevConsoleEvent } from './dev-console-logic.ts';
 import type { DevDryRunAuditHint, DevDryRunPreviewResult, DevStagedUpdateItem } from './dev-dryrun-logic.ts';
+import type {
+  DevJsPackageManager,
+  DevManifestEcosystem,
+  DevManifestScriptEntry,
+  DevManifestToolsSnapshot,
+  DevOverrideEntry,
+  DevOverrideField,
+  DevPackageOverridesSnapshot,
+} from './dev-manifest-logic.ts';
 import type { DevProjectActionType, DevProjectRecord } from './dev-projects-logic.ts';
 import type {
   OnboardingCandidate,
@@ -718,6 +727,64 @@ export interface DevUpdatesApplyResult extends IpcResultBase {
   scan?: DevScanResult | null;
 }
 
+export interface DevManifestToolsResult extends IpcResultBase {
+  projectId?: string;
+  jsManager?: DevJsPackageManager | null;
+  hasPackageJson?: boolean;
+  hasComposerJson?: boolean;
+  scripts?: DevManifestScriptEntry[];
+  quickCheckScripts?: DevManifestScriptEntry[];
+  overrides?: DevPackageOverridesSnapshot | null;
+  warnings?: string[];
+}
+
+export interface DevSaveProjectScriptIpcPayload {
+  ecosystem: DevManifestEcosystem | string;
+  name: string;
+  previousName?: string;
+  command: string;
+}
+
+export interface DevDeleteProjectScriptIpcPayload {
+  ecosystem: DevManifestEcosystem | string;
+  name: string;
+}
+
+export interface DevRunProjectScriptIpcPayload {
+  ecosystem: DevManifestEcosystem | string;
+  name: string;
+}
+
+export interface DevManifestScriptMutationResult extends IpcResultBase {
+  backupId?: string | null;
+  backupSnapshot?: DevBackupSnapshot | null;
+  tools?: DevManifestToolsSnapshot | null;
+}
+
+export interface DevManifestScriptRunResult extends IpcResultBase {
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+  runId?: string;
+  command?: string;
+}
+
+export interface DevSavePackageOverridesIpcPayload {
+  field: DevOverrideField | string;
+  entries: readonly DevOverrideEntry[];
+}
+
+export interface DevPackageOverridesSaveResult extends IpcResultBase {
+  field?: DevOverrideField;
+  syncManager?: DevJsPackageManager;
+  syncSuggested?: boolean;
+  dryRunSupported?: boolean;
+  dryRunCommand?: string;
+  backupId?: string | null;
+  backupSnapshot?: DevBackupSnapshot | null;
+  tools?: DevManifestToolsSnapshot | null;
+}
+
 export interface ChangelogEntry {
   version?: string;
   title?: string;
@@ -795,7 +862,7 @@ export interface ApplyFolderOnboardingResult extends IpcResultBase {
 }
 
 /**
- * Vollstaendige, lueckenlose Zuordnung aller 153 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
+ * Vollstaendige, lueckenlose Zuordnung aller 165 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
  */
 export interface IpcInvokeMap {
   // Multi-Job-Manager (3)
@@ -1007,6 +1074,26 @@ export interface IpcInvokeMap {
   'dev-updates-apply': {
     args: [projectId: string, payload: DevUpdatesApplyPayload, opts?: DynamicPayload];
     return: DevUpdatesApplyResult;
+  };
+  'dev-manifest-read': {
+    args: [projectId: string];
+    return: DevManifestToolsResult;
+  };
+  'dev-manifest-save-script': {
+    args: [projectId: string, payload: DevSaveProjectScriptIpcPayload];
+    return: DevManifestScriptMutationResult;
+  };
+  'dev-manifest-delete-script': {
+    args: [projectId: string, payload: DevDeleteProjectScriptIpcPayload];
+    return: DevManifestScriptMutationResult;
+  };
+  'dev-manifest-run-script': {
+    args: [projectId: string, payload: DevRunProjectScriptIpcPayload, opts?: DynamicPayload];
+    return: DevManifestScriptRunResult;
+  };
+  'dev-manifest-save-overrides': {
+    args: [projectId: string, payload: DevSavePackageOverridesIpcPayload];
+    return: DevPackageOverridesSaveResult;
   };
   'dev-bundles-load': { args: []; return: IpcResultBase & { bundles?: DevBundle[] } };
   'dev-bundles-save': { args: [bundle: DynamicPayload]; return: DevBundleMutationResult };
@@ -1265,6 +1352,11 @@ const ALL_IPC_INVOKE_CHANNEL_MAP: Record<IpcInvokeChannel, true> = {
   'dev-backups-delete': true,
   'dev-updates-preview': true,
   'dev-updates-apply': true,
+  'dev-manifest-read': true,
+  'dev-manifest-save-script': true,
+  'dev-manifest-delete-script': true,
+  'dev-manifest-run-script': true,
+  'dev-manifest-save-overrides': true,
   'dev-bundles-load': true,
   'dev-bundles-save': true,
   'dev-bundles-delete': true,
@@ -1557,6 +1649,11 @@ export interface ElectronAPI {
   deleteDevBackup: IpcInvokeFn<'dev-backups-delete'>;
   devPreviewStagedUpdates: IpcInvokeFn<'dev-updates-preview'>;
   devApplyStagedUpdates: IpcInvokeFn<'dev-updates-apply'>;
+  devReadManifestTools: IpcInvokeFn<'dev-manifest-read'>;
+  devSaveProjectScript: IpcInvokeFn<'dev-manifest-save-script'>;
+  devDeleteProjectScript: IpcInvokeFn<'dev-manifest-delete-script'>;
+  devRunProjectScript: IpcInvokeFn<'dev-manifest-run-script'>;
+  devSavePackageOverrides: IpcInvokeFn<'dev-manifest-save-overrides'>;
   loadDevBundles: IpcInvokeFn<'dev-bundles-load'>;
   saveDevBundle: IpcInvokeFn<'dev-bundles-save'>;
   deleteDevBundle: IpcInvokeFn<'dev-bundles-delete'>;

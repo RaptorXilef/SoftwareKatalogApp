@@ -8,6 +8,7 @@ import {
   type DevStagedUpdateItem,
   normalizeStagedUpdates,
 } from '../shared/dev-dryrun-logic.ts';
+import type { DevManifestToolsSnapshot, DevOverrideEntry, DevOverrideField } from '../shared/dev-manifest-logic.ts';
 import type { IgnoreEntry } from '../shared/ignore-logic.ts';
 import type {
   AppConfig,
@@ -127,6 +128,13 @@ export interface DevConsoleUiState {
   selectedRunId: string | null;
 }
 
+export interface DevOverridesDraftState {
+  field: DevOverrideField;
+  entries: DevOverrideEntry[];
+  dirty: boolean;
+  syncHintPending: boolean;
+}
+
 interface DevWorkspaceState {
   activeSubTab: string;
   managerFilter: string;
@@ -147,6 +155,7 @@ interface DevWorkspaceState {
   depsGraphTransform: DevGraphTransform;
   bundlesShowAllManagers: boolean;
   bundlesQuery: string;
+  scriptsQuery: string;
   discoverManager: string;
   discoverQuery: string;
   discoverIsDev: boolean;
@@ -293,6 +302,9 @@ export interface RendererState {
   devStagedUpdatesByProjectId: Record<string, DevStagedUpdateItem[]>;
   devBackupsByProjectId: Record<string, DevBackupSnapshot[]>;
   devAuditHintsByProjectId: Record<string, DevDryRunAuditHint[]>;
+  devManifestToolsByProjectId: Record<string, DevManifestToolsSnapshot>;
+  devManifestToolsLoadingIds: Set<string>;
+  devOverridesDraftByProjectId: Record<string, DevOverridesDraftState>;
   devScanningProjectIds: Set<string>;
   devScanningAll: boolean;
   devBusyActionKeys: Set<string>;
@@ -326,6 +338,7 @@ function createInitialDevWorkspace(): DevWorkspaceState {
     depsGraphTransform: { x: 0, y: 0, scale: 1 },
     bundlesShowAllManagers: false,
     bundlesQuery: '',
+    scriptsQuery: '',
     discoverManager: '',
     discoverQuery: '',
     discoverIsDev: false,
@@ -412,6 +425,9 @@ export const state: RendererState = {
   devStagedUpdatesByProjectId: {},
   devBackupsByProjectId: {},
   devAuditHintsByProjectId: {},
+  devManifestToolsByProjectId: {},
+  devManifestToolsLoadingIds: new Set<string>(),
+  devOverridesDraftByProjectId: {},
   devScanningProjectIds: new Set<string>(),
   devScanningAll: false,
   devBusyActionKeys: new Set<string>(),
@@ -909,6 +925,83 @@ export function getDevAuditHints(projectId: string | null | undefined): DevDryRu
   const cleanId = String(projectId || '').trim();
   if (!cleanId) return [];
   return state.devAuditHintsByProjectId[cleanId] || [];
+}
+
+export function getDevManifestTools(projectId: string | null | undefined): DevManifestToolsSnapshot | null {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return null;
+  return state.devManifestToolsByProjectId[cleanId] || null;
+}
+
+export function setDevManifestTools(
+  projectId: string | null | undefined,
+  snapshot: DevManifestToolsSnapshot | null | undefined,
+  { resetDraft = false, syncHintPending = false }: { resetDraft?: boolean; syncHintPending?: boolean } = {}
+): DevManifestToolsSnapshot | null {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId || !snapshot) return null;
+  state.devManifestToolsByProjectId[cleanId] = snapshot;
+
+  const prevDraft = state.devOverridesDraftByProjectId[cleanId];
+  if (snapshot.overrides) {
+    if (resetDraft || !prevDraft || !prevDraft.dirty || prevDraft.field !== snapshot.overrides.field) {
+      state.devOverridesDraftByProjectId[cleanId] = {
+        field: snapshot.overrides.field,
+        entries: snapshot.overrides.entries.map((e) => ({ ...e })),
+        dirty: false,
+        syncHintPending: syncHintPending || Boolean(prevDraft?.syncHintPending),
+      };
+    }
+  } else {
+    delete state.devOverridesDraftByProjectId[cleanId];
+  }
+  return snapshot;
+}
+
+export function getDevOverridesDraft(projectId: string | null | undefined): DevOverridesDraftState | null {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return null;
+  const existing = state.devOverridesDraftByProjectId[cleanId];
+  if (existing) return existing;
+  const tools = getDevManifestTools(cleanId);
+  if (!tools?.overrides) return null;
+  const created: DevOverridesDraftState = {
+    field: tools.overrides.field,
+    entries: tools.overrides.entries.map((e) => ({ ...e })),
+    dirty: false,
+    syncHintPending: false,
+  };
+  state.devOverridesDraftByProjectId[cleanId] = created;
+  return created;
+}
+
+export async function refreshDevProjectManifestTools(
+  projectId: string | null | undefined,
+  { resetDraft = false }: { resetDraft?: boolean } = {}
+): Promise<DevManifestToolsSnapshot | null> {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId || typeof window.electronAPI?.devReadManifestTools !== 'function') return null;
+  state.devManifestToolsLoadingIds.add(cleanId);
+  try {
+    const res = await window.electronAPI.devReadManifestTools(cleanId);
+    if (res?.success) {
+      const snap: DevManifestToolsSnapshot = {
+        jsManager: res.jsManager ?? null,
+        hasPackageJson: Boolean(res.hasPackageJson),
+        hasComposerJson: Boolean(res.hasComposerJson),
+        scripts: Array.isArray(res.scripts) ? res.scripts : [],
+        quickCheckScripts: Array.isArray(res.quickCheckScripts) ? res.quickCheckScripts : [],
+        overrides: res.overrides ?? null,
+        warnings: Array.isArray(res.warnings) ? res.warnings : [],
+      };
+      return setDevManifestTools(cleanId, snap, { resetDraft });
+    }
+  } catch {
+    // Manifest-Ladefehler nicht fatal
+  } finally {
+    state.devManifestToolsLoadingIds.delete(cleanId);
+  }
+  return getDevManifestTools(cleanId);
 }
 
 export function getActiveSortMode(): string {

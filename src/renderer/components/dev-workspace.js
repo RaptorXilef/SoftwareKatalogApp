@@ -36,6 +36,7 @@ import {
   getSelectedDevProject,
   refreshDevBundles,
   refreshDevProjectBackups,
+  refreshDevProjectManifestTools,
   setDevAuditHints,
   setDevManagerFilter,
   setDevScanResult,
@@ -45,6 +46,19 @@ import {
 import { t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
 import { handleDevConsoleChange, handleDevConsoleClick, renderDevConsolePanelHtml } from './dev-console-panel.ts';
+import {
+  confirmGuidedScopeSwitchDialog,
+  getScopeToggleButtonLabel,
+  getVisibleManifestScripts,
+  getVisibleOverridesCount,
+  handleDevManifestToolsClick,
+  handleDevManifestToolsInput,
+  handleDevManifestToolsKeydown,
+  renderDevOverridesTabHtml,
+  renderDevScriptsTabHtml,
+  renderPostUpdateQuickCheckStripHtml,
+  renderScopeAdviceBadgeHtml,
+} from './dev-manifest-tools.ts';
 import {
   buildStagedItemFromUpdate,
   renderDevStagingBarHtml,
@@ -420,6 +434,7 @@ function renderUpdatesListHtml(project, scan) {
 function renderUpdatesTabHtml(project, scan) {
   const ws = state.devWorkspace;
   return `
+    ${renderPostUpdateQuickCheckStripHtml(project, getEffectiveManagerFilter(scan), isProjectActionBusy(project.id) || project.isAvailable === false, { compact: true })}
     <div class="dev-ws-controls">
       <div class="dev-search-box">
         <input
@@ -470,15 +485,17 @@ function renderInstalledListHtml(project, scan) {
       const upd = updateMap.get(key) || null;
       const isDevScope = String(pkg.scope || 'prod').toLowerCase() === 'dev';
       const nextScope = isDevScope ? 'prod' : 'dev';
-      const toggleLabel = isDevScope ? t('dev.workspace.toggleToProd') : t('dev.workspace.toggleToDev');
+      const toggleLabel = getScopeToggleButtonLabel(pkg);
+      const scopeAdviceHtml = renderScopeAdviceBadgeHtml(pkg);
 
       return `
-        <article class="dev-pkg-row">
+        <article class="dev-pkg-row ${scopeAdviceHtml ? 'has-scope-advice' : ''}">
           <div class="dev-pkg-main">
             <div class="dev-pkg-title-row">
               <strong class="dev-pkg-name">${escapeHTML(pkg.name)}</strong>
               <span class="provider-badge ${escapeHTML(mgrMeta.badgeClass)}">${escapeHTML(mgrMeta.label)}</span>
               ${renderScopeBadgeHtml(pkg.scope)}
+              ${scopeAdviceHtml}
               ${
                 upd
                   ? `<span class="dev-update-pill">${escapeHTML(t('dev.workspace.updateAvailablePill', { version: upd.latest || upd.wanted }))}</span>`
@@ -1627,6 +1644,8 @@ export function renderDevWorkspace(container, project) {
   const updatesCount = filteredUpdates.length;
   const installedCount = filteredInstalled.length;
   const depsCount = filteredDeps.length;
+  const scriptsCount = getVisibleManifestScripts(project.id, activeManagerFilter).length;
+  const overridesCount = getVisibleOverridesCount(project.id, activeManagerFilter);
   const bundleFilterManagers = activeManagerFilter !== 'all' ? [activeManagerFilter] : managers;
   const matchingBundlesCount = filterDevBundlesForProject(state.devBundles || [], {
     detectedManagers: bundleFilterManagers,
@@ -1671,6 +1690,8 @@ export function renderDevWorkspace(container, project) {
     },
     { id: 'installed', icon: '📦', label: t('dev.workspace.tabInstalled'), count: installedCount, highlight: false },
     { id: 'dependencies', icon: '🌳', label: t('dev.workspace.tabDependencies'), count: depsCount, highlight: false },
+    { id: 'scripts', icon: '▶️', label: t('dev.workspace.tabScripts'), count: scriptsCount, highlight: false },
+    { id: 'overrides', icon: '🔧', label: t('dev.workspace.tabOverrides'), count: overridesCount, highlight: false },
     { id: 'bundles', icon: '🧺', label: t('dev.workspace.tabBundles'), count: matchingBundlesCount, highlight: false },
     { id: 'discover', icon: '🛍️', label: t('dev.workspace.tabDiscover'), count: null, highlight: false },
   ];
@@ -1679,7 +1700,11 @@ export function renderDevWorkspace(container, project) {
   if (ws.activeSubTab === 'updates') activeBodyHtml = renderUpdatesTabHtml(project, scan);
   else if (ws.activeSubTab === 'installed') activeBodyHtml = renderInstalledTabHtml(project, scan);
   else if (ws.activeSubTab === 'dependencies') activeBodyHtml = renderDependenciesTabHtml(project, scan);
-  else if (ws.activeSubTab === 'bundles') activeBodyHtml = renderBundlesTabHtml(project, scan);
+  else if (ws.activeSubTab === 'scripts')
+    activeBodyHtml = renderDevScriptsTabHtml(project, activeManagerFilter, projectBusy);
+  else if (ws.activeSubTab === 'overrides') {
+    activeBodyHtml = renderDevOverridesTabHtml(project, activeManagerFilter, projectBusy);
+  } else if (ws.activeSubTab === 'bundles') activeBodyHtml = renderBundlesTabHtml(project, scan);
   else activeBodyHtml = renderDiscoverTabHtml(project, scan);
 
   container.innerHTML = `
@@ -1904,6 +1929,8 @@ export function handleDevWorkspaceInput(e) {
   const project = getSelectedDevProject();
   if (!project) return;
   const scan = getProjectScan(project.id);
+  const projectBusy = isProjectActionBusy(project.id) || project.isAvailable === false;
+  if (handleDevManifestToolsInput(e, project, getEffectiveManagerFilter(scan), projectBusy)) return;
   const ws = state.devWorkspace;
   const target = e.target;
   if (!(target instanceof HTMLInputElement)) return;
@@ -2059,6 +2086,7 @@ export function handleDevWorkspaceChange(e) {
 export function handleDevWorkspaceKeydown(e, callbacks) {
   const project = getSelectedDevProject();
   if (!project) return;
+  if (handleDevManifestToolsKeydown(e, project, callbacks)) return;
   if (e.key === 'Enter' && e.target instanceof HTMLInputElement && e.target.id === 'devDiscoverSearchInput') {
     e.preventDefault();
     void runDiscoverSearch(project, callbacks);
@@ -2196,6 +2224,7 @@ export async function handleDevWorkspaceClick(e, callbacks) {
   if (!project) return;
   if (await handleDevConsoleClick(e, project.id)) return;
   const scan = getProjectScan(project.id);
+  if (await handleDevManifestToolsClick(e, project, getEffectiveManagerFilter(scan), callbacks)) return;
   const ws = state.devWorkspace;
   const target = e.target;
   if (!(target instanceof Element)) return;
@@ -2252,8 +2281,14 @@ export async function handleDevWorkspaceClick(e, callbacks) {
 
   const subTabBtn = target.closest('[data-dev-subtab]');
   if (subTabBtn instanceof HTMLElement) {
-    ws.activeSubTab = subTabBtn.dataset.devSubtab || 'updates';
+    const nextTab = subTabBtn.dataset.devSubtab || 'updates';
+    ws.activeSubTab = nextTab;
     callbacks.onRerender();
+    if (nextTab === 'scripts' || nextTab === 'overrides') {
+      void refreshDevProjectManifestTools(project.id).then(() => {
+        if (state.devSelectedProjectId === project.id) callbacks.onRerender();
+      });
+    }
     return;
   }
 
@@ -2463,6 +2498,7 @@ export async function handleDevWorkspaceClick(e, callbacks) {
     try {
       const res = await window.electronAPI.restoreDevBackup(project.id, snapId, { runSync: true });
       await refreshDevProjectBackups(project.id);
+      await refreshDevProjectManifestTools(project.id, { resetDraft: true });
       if (res?.scan && (res.scan.success || res.scan.unavailable)) {
         setDevScanResult(project.id, res.scan, { checkedUpdates: Boolean(res.scan.success) });
       }
@@ -2821,6 +2857,14 @@ export async function handleDevWorkspaceClick(e, callbacks) {
     const targetScope = actionBtn.dataset.devTargetScope === 'dev' ? 'dev' : 'prod';
     const currentRange = actionBtn.dataset.devRange || '';
     if (!manager || !packageName) return;
+
+    const currentScope = targetScope === 'dev' ? 'prod' : 'dev';
+    const confirmed = await confirmGuidedScopeSwitchDialog(
+      project,
+      { manager, name: packageName, scope: currentScope },
+      targetScope
+    );
+    if (!confirmed) return;
 
     const ok = await ensureAdminAuthenticated({
       reason: t('dev.authReasonPkgAction', { project: project.name }),

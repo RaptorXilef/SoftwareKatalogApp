@@ -12,6 +12,7 @@ import {
   getSelectedDevProject,
   handleIncomingDevConsoleEvent,
   refreshDevProjectBackups,
+  refreshDevProjectManifestTools,
   refreshDevProjects,
   resetDevWorkspaceForProject,
   setDevScanResult,
@@ -278,6 +279,11 @@ async function scanSingleDevProject(projectId, { useJob = true, checkUpdates = t
     const res = await window.electronAPI.scanDevProject(cleanId, { useJob, checkUpdates });
     if (res && (res.success || res.unavailable)) {
       setDevScanResult(cleanId, res, { checkedUpdates: Boolean(checkUpdates && res.success) });
+      if (res.success && state.devSelectedProjectId === cleanId) {
+        void refreshDevProjectManifestTools(cleanId).then(() => {
+          if (state.devSelectedProjectId === cleanId) renderDevView();
+        });
+      }
       updateNavCounts();
       if (!silent && res.success) {
         const name = res.project?.name || state.devProjects.find((p) => p.id === cleanId)?.name || '';
@@ -672,7 +678,7 @@ export function initDevView() {
         if (projId) {
           resetDevWorkspaceForProject(projId);
           renderDevView();
-          void refreshDevProjectBackups(projId).then(() => {
+          void Promise.all([refreshDevProjectBackups(projId), refreshDevProjectManifestTools(projId)]).then(() => {
             if (state.devSelectedProjectId === projId) renderDevView();
           });
           const proj = getSelectedDevProject();
@@ -742,7 +748,7 @@ export function initDevView() {
       if (!projId) return;
       resetDevWorkspaceForProject(projId);
       renderDevView();
-      void refreshDevProjectBackups(projId).then(() => {
+      void Promise.all([refreshDevProjectBackups(projId), refreshDevProjectManifestTools(projId)]).then(() => {
         if (state.devSelectedProjectId === projId) renderDevView();
       });
       const proj = getSelectedDevProject();
