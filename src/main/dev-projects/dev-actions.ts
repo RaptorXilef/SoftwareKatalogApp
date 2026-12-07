@@ -35,6 +35,7 @@ import {
   buildDevUpdateCommand,
   type DevDirectPackage,
   type DevProjectActionType,
+  type DevProjectIcon,
   detectProjectManagersFromFiles,
   isValidDevPackageName,
   isValidDevVersionSpec,
@@ -86,7 +87,9 @@ export type DevProjectRef = {
   name: string;
   path: string;
   isAvailable: boolean;
-  icon?: string;
+  projectType?: string;
+  icon?: DevProjectIcon | null;
+  iconPath?: string | null;
   notes?: string;
   createdAt?: number;
   updatedAt?: number;

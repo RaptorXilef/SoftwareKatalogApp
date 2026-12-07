@@ -137,7 +137,7 @@ describe('dev-projects-service: Atomare Speicherung, CRUD & Pfad-Verfuegbarkeit'
     const upd = service.updateDevProject('proj-1', { notes: 'Aktualisiert', icon: 'rocket' });
     assert.equal(upd.success, true);
     assert.equal(upd.project.notes, 'Aktualisiert');
-    assert.equal(upd.project.icon, 'rocket');
+    assert.deepEqual(upd.project.icon, { kind: 'preset', value: 'rocket' });
 
     const scanned = service.markDevProjectScanned('proj-1', 99999);
     assert.equal(scanned.success, true);
@@ -154,8 +154,10 @@ describe('dev-projects-service: Atomare Speicherung, CRUD & Pfad-Verfuegbarkeit'
     assert.equal(removed.projects.length, 1);
 
     const diskRaw = JSON.parse(fs.readFileSync(path.join(dataDir, 'dev-projects.json'), 'utf-8'));
-    assert.equal(diskRaw.length, 1);
-    assert.equal(diskRaw[0].id, 'proj-1');
+    assert.equal(Array.isArray(diskRaw.projects), true);
+    assert.equal(diskRaw.projects.length, 1);
+    assert.equal(diskRaw.projects[0].id, 'proj-1');
+    assert.equal(Array.isArray(diskRaw.projectTypes), true);
   });
 
   it('lehnt leere Pfade und Pfade mit Steuerzeichen ab', () => {

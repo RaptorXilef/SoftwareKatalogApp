@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { net, protocol } from 'electron';
-import { isInsideIconCacheDir, isInsideTargetDir } from './config.ts';
+import { isInsideDevProjectIconsDir, isInsideIconCacheDir, isInsideTargetDir } from './config.ts';
 
 const ICON_CACHE_EXT_RE = /\.(png|ico|jpg|jpeg|webp|svg|gif|avif)$/i;
 const IMAGE_MIME_TYPES: Record<string, string> = {
@@ -39,14 +39,17 @@ export function setupMediaProtocolHandler(): void {
 
       const allowedArchive = Boolean(filePath && isInsideTargetDir(filePath));
       const allowedIconCache = Boolean(filePath && isInsideIconCacheDir(filePath) && ICON_CACHE_EXT_RE.test(ext));
+      const allowedDevProjectIcon = Boolean(
+        filePath && isInsideDevProjectIconsDir(filePath) && /\.(png|ico|webp|svg)$/i.test(ext)
+      );
 
-      if (!filePath || (!allowedArchive && !allowedIconCache) || !fs.existsSync(filePath)) {
+      if (!filePath || (!allowedArchive && !allowedIconCache && !allowedDevProjectIcon) || !fs.existsSync(filePath)) {
         return new Response('Not Found', { status: 404 });
       }
 
-      if (allowedIconCache || IMAGE_MIME_TYPES[ext]) {
+      if (allowedIconCache || allowedDevProjectIcon || IMAGE_MIME_TYPES[ext]) {
         const data = await fs.promises.readFile(filePath);
-        const cacheHeader = allowedIconCache ? 'public, max-age=86400' : 'no-cache';
+        const cacheHeader = allowedIconCache || allowedDevProjectIcon ? 'public, max-age=86400' : 'no-cache';
         return new Response(new Uint8Array(data), {
           status: 200,
           headers: {

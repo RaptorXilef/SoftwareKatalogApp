@@ -105,7 +105,23 @@ export interface DevProjectItem {
   id?: string;
   name?: string;
   path?: string;
+  projectType?: string;
   notes?: string;
+  createdAt?: number;
+}
+
+export type DevProjectSortMode = 'name-asc' | 'name-desc' | 'updates-desc' | 'recent';
+
+export const DEFAULT_DEV_PROJECT_SORT_MODE: DevProjectSortMode = 'name-asc';
+export const DEV_PROJECT_TYPE_FILTER_ALL = 'all';
+export const DEV_PROJECT_TYPE_FILTER_NONE = '__none__';
+
+export interface FilterAndSortDevProjectsOptions {
+  query?: string;
+  projectTypeFilter?: string;
+  sortMode?: DevProjectSortMode | string;
+  scanByProjectId?: Record<string, DevProjectScan | null | undefined>;
+  locale?: string;
 }
 
 export interface FilterDevUpdatesOptions {
@@ -223,19 +239,6 @@ export const DEV_SEARCH_MANAGERS: readonly DevSearchManagerId[] = Object.freeze(
   'cargo',
   'dotnet',
   'vcpkg',
-] as const);
-
-export const DEV_PROJECT_EMOJI_PRESETS: readonly string[] = Object.freeze([
-  '🛠️',
-  '⚡',
-  '🌐',
-  '💻',
-  '📦',
-  '🚀',
-  '🐍',
-  '🐘',
-  '🦀',
-  '🎯',
 ] as const);
 
 const DEV_MANAGER_META: Readonly<Record<DevSearchManagerId, DevManagerMeta>> = Object.freeze({
@@ -587,8 +590,61 @@ function matchesAllTerms(haystack: unknown, terms: readonly string[]): boolean {
   return terms.every((term) => lower.includes(term));
 }
 
+const VALID_DEV_PROJECT_SORT_MODES: ReadonlySet<string> = new Set(['name-asc', 'name-desc', 'updates-desc', 'recent']);
+
 /**
- * Filters linked dev projects by name, path, notes, or detected managers.
+ * Normalisiert den Sortiermodus der DEV-Projektliste.
+ */
+export function normalizeDevProjectSortMode(raw: unknown): DevProjectSortMode {
+  const clean = String(raw || '')
+    .trim()
+    .toLowerCase();
+  return VALID_DEV_PROJECT_SORT_MODES.has(clean) ? (clean as DevProjectSortMode) : DEFAULT_DEV_PROJECT_SORT_MODE;
+}
+
+/**
+ * Normalisiert den Projektart-Filter ('all', '__none__' oder konkrete Projektart).
+ */
+export function normalizeDevProjectTypeFilter(raw: unknown): string {
+  const clean = String(raw || '').trim();
+  if (!clean || clean.toLowerCase() === DEV_PROJECT_TYPE_FILTER_ALL) return DEV_PROJECT_TYPE_FILTER_ALL;
+  if (clean === DEV_PROJECT_TYPE_FILTER_NONE) return DEV_PROJECT_TYPE_FILTER_NONE;
+  return clean;
+}
+
+/**
+ * Sammelt alle verfuegbaren Projektarten (gespeicherte Vorlagen + auf Projekten verwendete Arten),
+ * case-insensitiv dedupliziert und natuerlich A-Z sortiert.
+ */
+export function collectDevProjectTypeOptions(
+  projects: readonly DevProjectItem[] = [],
+  storedTypes: readonly string[] = [],
+  locale?: string
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const pushType = (raw: unknown): void => {
+    if (typeof raw !== 'string') return;
+    const clean = raw
+      .replace(/[\r\n\0]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+
+  for (const t of Array.isArray(storedTypes) ? storedTypes : []) pushType(t);
+  for (const p of Array.isArray(projects) ? projects : []) pushType(p?.projectType);
+
+  return out.sort((a, b) => a.localeCompare(b, locale, { numeric: true, sensitivity: 'base' }));
+}
+
+/**
+ * Filters linked dev projects by name, path, projectType, notes, or detected managers.
  */
 export function filterDevProjects<T extends DevProjectItem>(
   projects: T[] = [],
@@ -602,9 +658,88 @@ export function filterDevProjects<T extends DevProjectItem>(
   return list.filter((proj) => {
     const scan = proj?.id ? scanByProjectId?.[proj.id] : null;
     const mgrs = Array.isArray(scan?.managers) ? scan.managers.join(' ') : '';
-    const hay = `${proj?.name || ''} ${proj?.path || ''} ${proj?.notes || ''} ${mgrs}`;
+    const hay = `${proj?.name || ''} ${proj?.path || ''} ${proj?.projectType || ''} ${proj?.notes || ''} ${mgrs}`;
     return matchesAllTerms(hay, terms);
   });
+}
+
+/**
+ * Sortiert DEV-Projekte deterministisch nach dem gewaehlten Sortiermodus.
+ */
+function sortDevProjects<T extends DevProjectItem>(
+  projects: readonly T[] = [],
+  sortMode: DevProjectSortMode | string = DEFAULT_DEV_PROJECT_SORT_MODE,
+  scanByProjectId: Record<string, DevProjectScan | null | undefined> = {},
+  locale?: string
+): T[] {
+  const list = Array.isArray(projects) ? [...projects] : [];
+  const mode = normalizeDevProjectSortMode(sortMode);
+  const cmpName = (a: T, b: T): number =>
+    String(a?.name || '').localeCompare(String(b?.name || ''), locale, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+
+  if (mode === 'name-asc') {
+    return list.sort(cmpName);
+  }
+  if (mode === 'name-desc') {
+    return list.sort((a, b) => cmpName(b, a));
+  }
+  if (mode === 'updates-desc') {
+    const getUpdatesCount = (proj: T): number => {
+      const scan = proj?.id ? scanByProjectId?.[proj.id] : null;
+      return Array.isArray(scan?.updates) ? scan.updates.length : 0;
+    };
+    return list.sort((a, b) => {
+      const diff = getUpdatesCount(b) - getUpdatesCount(a);
+      if (diff !== 0) return diff;
+      return cmpName(a, b);
+    });
+  }
+
+  // 'recent': neueste zuerst (absteigend nach createdAt), stabile Reihenfolge bei gleichem Zeitstempel
+  return list
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const aTs = typeof a.item?.createdAt === 'number' && Number.isFinite(a.item.createdAt) ? a.item.createdAt : 0;
+      const bTs = typeof b.item?.createdAt === 'number' && Number.isFinite(b.item.createdAt) ? b.item.createdAt : 0;
+      if (bTs !== aTs) return bTs - aTs;
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.item);
+}
+
+/**
+ * Filtert DEV-Projekte nach Suchbegriff & Projektart und sortiert sie im Anschluss.
+ */
+export function filterAndSortDevProjects<T extends DevProjectItem>(
+  projects: readonly T[] = [],
+  {
+    query = '',
+    projectTypeFilter = DEV_PROJECT_TYPE_FILTER_ALL,
+    sortMode = DEFAULT_DEV_PROJECT_SORT_MODE,
+    scanByProjectId = {},
+    locale,
+  }: FilterAndSortDevProjectsOptions = {}
+): T[] {
+  const list = Array.isArray(projects) ? [...projects] : [];
+  const cleanTypeFilter = normalizeDevProjectTypeFilter(projectTypeFilter);
+
+  const byType =
+    cleanTypeFilter === DEV_PROJECT_TYPE_FILTER_ALL
+      ? list
+      : cleanTypeFilter === DEV_PROJECT_TYPE_FILTER_NONE
+        ? list.filter((proj) => !String(proj?.projectType || '').trim())
+        : list.filter(
+            (proj) =>
+              String(proj?.projectType || '')
+                .trim()
+                .toLowerCase() === cleanTypeFilter.toLowerCase()
+          );
+
+  const byQuery = filterDevProjects(byType, query, scanByProjectId);
+  return sortDevProjects(byQuery, sortMode, scanByProjectId, locale);
 }
 
 /**

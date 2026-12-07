@@ -19,7 +19,7 @@ import type {
   DevOverrideField,
   DevPackageOverridesSnapshot,
 } from './dev-manifest-logic.ts';
-import type { DevProjectActionType, DevProjectRecord } from './dev-projects-logic.ts';
+import type { DevProjectActionType, DevProjectIcon, DevProjectRecord } from './dev-projects-logic.ts';
 import type {
   OnboardingCandidate,
   OnboardingCompletenessReport,
@@ -375,6 +375,7 @@ export interface AuthStatus {
 
 export interface DevProjectListEntry extends DevProjectRecord {
   isAvailable?: boolean;
+  iconPath?: string | null;
 }
 
 export interface DevScanDependencyEntry {
@@ -637,7 +638,36 @@ export interface DevBundleMutationResult extends DynamicResponse {
 }
 
 export interface DevProjectMutationResult extends DynamicResponse {
-  project?: DevProjectRecord | (Partial<DevProjectRecord> & Record<string, unknown>);
+  project?: DevProjectListEntry | (Partial<DevProjectListEntry> & Record<string, unknown>);
+  projects?: DevProjectListEntry[];
+  projectTypes?: string[];
+}
+
+export interface DevProjectTypesManagePayload {
+  action: 'add' | 'rename' | 'remove';
+  name: string;
+  newName?: string;
+  updateProjects?: boolean;
+}
+
+export interface DevProjectTypesManageResult extends IpcResultBase {
+  projectTypes?: string[];
+  projects?: DevProjectListEntry[];
+  updatedProjectsCount?: number;
+}
+
+export interface DevProjectPickIconPayload {
+  projectId?: string;
+  applyImmediately?: boolean;
+  title?: string;
+}
+
+export interface DevProjectPickIconResult extends IpcResultBase {
+  icon?: DevProjectIcon | null;
+  iconPath?: string | null;
+  project?: DevProjectListEntry;
+  projects?: DevProjectListEntry[];
+  projectTypes?: string[];
 }
 
 export interface DevRunProjectActionPayload {
@@ -669,6 +699,7 @@ export interface DevCreateBackupPayload {
 
 export interface DevBackupListResult extends IpcResultBase {
   snapshots: DevBackupSnapshot[];
+  backupDir?: string;
 }
 
 export interface DevBackupMutationResult extends IpcResultBase {
@@ -862,7 +893,7 @@ export interface ApplyFolderOnboardingResult extends IpcResultBase {
 }
 
 /**
- * Vollstaendige, lueckenlose Zuordnung aller 165 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
+ * Vollstaendige, lueckenlose Zuordnung aller 168 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
  */
 export interface IpcInvokeMap {
   // Multi-Job-Manager (3)
@@ -1018,11 +1049,22 @@ export interface IpcInvokeMap {
     return: DynamicResponse & { completed?: number; skipped?: number; failed?: number };
   };
 
-  // DEV-Projekte & DEV-Buendel (20)
-  'dev-projects-list': { args: []; return: IpcResultBase & { projects?: DevProjectListEntry[] } };
+  // DEV-Projekte & DEV-Buendel (35)
+  'dev-projects-list': {
+    args: [];
+    return: IpcResultBase & { projects?: DevProjectListEntry[]; projectTypes?: string[] };
+  };
   'dev-projects-add': { args: [payload?: DynamicPayload]; return: DevProjectMutationResult };
   'dev-projects-update': { args: [projectId: string, patch?: DynamicPayload]; return: DevProjectMutationResult };
   'dev-projects-remove': { args: [projectId: string]; return: IpcResultBase };
+  'dev-projects-manage-types': {
+    args: [payload: DevProjectTypesManagePayload];
+    return: DevProjectTypesManageResult;
+  };
+  'dev-projects-pick-icon': {
+    args: [opts?: DevProjectPickIconPayload];
+    return: DevProjectPickIconResult;
+  };
   'dev-projects-scan': { args: [projectId: string, opts?: DynamicPayload]; return: DevScanResult };
   'dev-projects-install-package': {
     args: [projectId: string, payload: DynamicPayload, opts?: DynamicPayload];
@@ -1067,6 +1109,7 @@ export interface IpcInvokeMap {
     return: DevRestoreBackupResult;
   };
   'dev-backups-delete': { args: [projectId: string, snapshotId: string]; return: DevBackupMutationResult };
+  'dev-backups-open-folder': { args: [projectId: string]; return: IpcResultBase & { dir?: string } };
   'dev-updates-preview': {
     args: [projectId: string, payload: DevUpdatesPreviewPayload, opts?: DynamicPayload];
     return: DevDryRunPreviewResult;
@@ -1336,6 +1379,8 @@ const ALL_IPC_INVOKE_CHANNEL_MAP: Record<IpcInvokeChannel, true> = {
   'dev-projects-add': true,
   'dev-projects-update': true,
   'dev-projects-remove': true,
+  'dev-projects-manage-types': true,
+  'dev-projects-pick-icon': true,
   'dev-projects-scan': true,
   'dev-projects-install-package': true,
   'dev-projects-update-package': true,
@@ -1350,6 +1395,7 @@ const ALL_IPC_INVOKE_CHANNEL_MAP: Record<IpcInvokeChannel, true> = {
   'dev-backups-create': true,
   'dev-backups-restore': true,
   'dev-backups-delete': true,
+  'dev-backups-open-folder': true,
   'dev-updates-preview': true,
   'dev-updates-apply': true,
   'dev-manifest-read': true,
@@ -1632,6 +1678,8 @@ export interface ElectronAPI {
   addDevProject: IpcInvokeFn<'dev-projects-add'>;
   updateDevProject: IpcInvokeFn<'dev-projects-update'>;
   removeDevProject: IpcInvokeFn<'dev-projects-remove'>;
+  manageDevProjectTypes: IpcInvokeFn<'dev-projects-manage-types'>;
+  pickDevProjectIcon: IpcInvokeFn<'dev-projects-pick-icon'>;
   scanDevProject: IpcInvokeFn<'dev-projects-scan'>;
   devInstallPackage: IpcInvokeFn<'dev-projects-install-package'>;
   devUpdatePackage: IpcInvokeFn<'dev-projects-update-package'>;
@@ -1647,6 +1695,7 @@ export interface ElectronAPI {
   createDevBackup: IpcInvokeFn<'dev-backups-create'>;
   restoreDevBackup: IpcInvokeFn<'dev-backups-restore'>;
   deleteDevBackup: IpcInvokeFn<'dev-backups-delete'>;
+  openDevBackupsFolder: IpcInvokeFn<'dev-backups-open-folder'>;
   devPreviewStagedUpdates: IpcInvokeFn<'dev-updates-preview'>;
   devApplyStagedUpdates: IpcInvokeFn<'dev-updates-apply'>;
   devReadManifestTools: IpcInvokeFn<'dev-manifest-read'>;

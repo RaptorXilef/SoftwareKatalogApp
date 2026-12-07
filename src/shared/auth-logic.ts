@@ -183,6 +183,8 @@ export const PROTECTED_ADMIN_IPC_CHANNELS: ReadonlySet<string> = new Set<string>
   'dev-projects-add',
   'dev-projects-update',
   'dev-projects-remove',
+  'dev-projects-manage-types',
+  'dev-projects-pick-icon',
   'dev-projects-install-package',
   'dev-projects-update-package',
   'dev-projects-uninstall-package',

@@ -4,6 +4,24 @@
  */
 
 export const DEFAULT_MAX_BACKUPS_PER_PROJECT = 15;
+export const DEV_BACKUPS_DIRNAME = 'dev-backups';
+const DEV_BACKUPS_TEMP_DIRNAME = 'SoftwareKatalog-dev-backups';
+
+export interface ResolveSafeDevBackupRootDirOptions {
+  preferredAppDataDir?: string | null;
+  fallbackUserDataDir?: string | null;
+  tempDir?: string | null;
+  projectPath?: string | null;
+  platform?: string;
+}
+
+type DevBackupRootSource = 'preferred' | 'fallback-userdata' | 'temp-fallback';
+
+export interface SafeDevBackupRootResult {
+  backupRootDir: string;
+  source: DevBackupRootSource;
+  avoidedProjectOverlap: boolean;
+}
 
 export type DevBackupReason =
   | 'manual'
@@ -391,4 +409,161 @@ export function buildDevRollbackSyncCommand(
         fallbackDescription: '',
       };
   }
+}
+
+function getDefaultPlatform(): string {
+  const proc = (globalThis as { process?: { platform?: string } }).process;
+  return typeof proc?.platform === 'string' ? proc.platform : 'win32';
+}
+
+function isWindowsStylePath(rawPath: string, platform: string): boolean {
+  return platform === 'win32' || rawPath.includes('\\') || /^[A-Za-z]:/.test(rawPath) || rawPath.startsWith('\\\\');
+}
+
+function normalizeResolvedPath(rawPath: unknown, platform: string): string {
+  const value = String(rawPath || '')
+    .replace(/[\r\n\0]/g, '')
+    .trim();
+  if (!value) return '';
+
+  const isWin = isWindowsStylePath(value, platform);
+  const sep = isWin ? '\\' : '/';
+  const unified = isWin ? value.replace(/\//g, '\\') : value.replace(/\/+/g, '/');
+
+  let root = '';
+  let rest = unified;
+
+  if (isWin) {
+    if (unified.startsWith('\\\\')) {
+      const uncMatch = /^\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/.exec(unified);
+      if (uncMatch) {
+        root = `\\\\${uncMatch[1]}\\${uncMatch[2]}\\`;
+        rest = uncMatch[3] || '';
+      } else {
+        root = '\\\\';
+        rest = unified.replace(/^\\+/, '');
+      }
+    } else if (/^[A-Za-z]:/.test(unified)) {
+      const drive = `${unified[0].toUpperCase()}:`;
+      if (unified[2] === '\\') {
+        root = `${drive}\\`;
+        rest = unified.slice(3);
+      } else {
+        root = drive;
+        rest = unified.slice(2);
+      }
+    } else if (unified.startsWith('\\')) {
+      root = '\\';
+      rest = unified.replace(/^\\+/, '');
+    }
+  } else if (unified.startsWith('/')) {
+    root = '/';
+    rest = unified.replace(/^\/+/, '');
+  }
+
+  const isAbsolute = root.endsWith(sep);
+  const stack: string[] = [];
+  for (const part of rest.split(sep)) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop();
+      } else if (!isAbsolute) {
+        stack.push('..');
+      }
+    } else {
+      stack.push(part);
+    }
+  }
+
+  const joined = stack.join(sep);
+  if (!root && !joined) return '';
+  if (!joined) return root;
+  return `${root}${joined}`;
+}
+
+function joinPathSegment(baseDir: string, segment: string, platform: string): string {
+  const normBase = normalizeResolvedPath(baseDir, platform);
+  if (!normBase) return '';
+  const isWin = isWindowsStylePath(normBase, platform);
+  const sep = isWin ? '\\' : '/';
+  const trimmedBase = normBase.endsWith(sep) ? normBase : `${normBase}${sep}`;
+  return normalizeResolvedPath(`${trimmedBase}${segment}`, platform);
+}
+
+/**
+ * Prueft plattformgerecht (unter Windows case-insensitiv), ob `candidatePath`
+ * gleich `parentDir` ist oder innerhalb von `parentDir` liegt.
+ */
+export function isPathInsideDirectory(
+  candidatePath: string | null | undefined,
+  parentDir: string | null | undefined,
+  platform: string = getDefaultPlatform()
+): boolean {
+  const normCandidate = normalizeResolvedPath(candidatePath, platform);
+  const normParent = normalizeResolvedPath(parentDir, platform);
+  if (!normCandidate || !normParent) return false;
+
+  const isWin = isWindowsStylePath(normCandidate, platform) || isWindowsStylePath(normParent, platform);
+  const sep = isWin ? '\\' : '/';
+  const cmpCandidate = isWin ? normCandidate.toLowerCase() : normCandidate;
+  const cmpParent = isWin ? normParent.toLowerCase() : normParent;
+
+  if (cmpCandidate === cmpParent) return true;
+  const parentPrefix = cmpParent.endsWith(sep) ? cmpParent : `${cmpParent}${sep}`;
+  return cmpCandidate.startsWith(parentPrefix);
+}
+
+function doesBackupRootOverlapProject(candidateBackupRoot: string, projectPath: string, platform: string): boolean {
+  if (!projectPath) return false;
+  return (
+    isPathInsideDirectory(candidateBackupRoot, projectPath, platform) ||
+    isPathInsideDirectory(projectPath, candidateBackupRoot, platform)
+  );
+}
+
+/**
+ * Ermittelt ein garantiert sicheres App-Backup-Wurzelverzeichnis fuer DEV-Projekte.
+ *
+ * Harte Invariante: Das zurueckgegebene Verzeichnis darf NIEMALS innerhalb von `projectPath`
+ * liegen (und umgekehrt darf `projectPath` nicht darin liegen).
+ */
+export function resolveSafeDevBackupRootDir({
+  preferredAppDataDir = '',
+  fallbackUserDataDir = '',
+  tempDir = '',
+  projectPath = '',
+  platform = getDefaultPlatform(),
+}: ResolveSafeDevBackupRootDirOptions = {}): SafeDevBackupRootResult {
+  const normProject = normalizeResolvedPath(projectPath, platform);
+  let avoidedProjectOverlap = false;
+
+  const tryBase = (
+    baseDir: string | null | undefined,
+    segment: string,
+    source: DevBackupRootSource
+  ): SafeDevBackupRootResult | null => {
+    const candidate = joinPathSegment(String(baseDir || ''), segment, platform);
+    if (!candidate) return null;
+    if (doesBackupRootOverlapProject(candidate, normProject, platform)) {
+      avoidedProjectOverlap = true;
+      return null;
+    }
+    return {
+      backupRootDir: candidate,
+      source,
+      avoidedProjectOverlap,
+    };
+  };
+
+  const preferred = tryBase(preferredAppDataDir, DEV_BACKUPS_DIRNAME, 'preferred');
+  if (preferred) return preferred;
+
+  const fallback = tryBase(fallbackUserDataDir, DEV_BACKUPS_DIRNAME, 'fallback-userdata');
+  if (fallback) return fallback;
+
+  const tempFallback = tryBase(tempDir, DEV_BACKUPS_TEMP_DIRNAME, 'temp-fallback');
+  if (tempFallback) return tempFallback;
+
+  throw new Error('Kein sicheres DEV-Backup-Verzeichnis ausserhalb des Projektordners verfuegbar.');
 }

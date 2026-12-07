@@ -10,6 +10,7 @@ import { renderDevBackupsModal } from './dev-backups-modal.ts';
 import { renderDevBundleEditorModal } from './dev-bundle-editor-modal.js';
 import { renderDevBundleRunnerModal } from './dev-bundle-runner-modal.js';
 import { renderDevDryRunModal } from './dev-dryrun-modal.ts';
+import { renderDevProjectMetaModal } from './dev-project-meta-modal.ts';
 import { renderEditModal } from './edit-modal.js';
 import { renderIgnoreListModal } from './ignore-list-modal.js';
 import { ensureAdminAuthenticated } from './login-modal.js';
@@ -68,6 +69,7 @@ const ADMIN_MODAL_KINDS = new Set([
   'cleanup',
   'bundle-editor',
   'dev-bundle-editor',
+  'dev-project-meta',
 ]);
 
 export function closeModal() {
@@ -203,4 +205,9 @@ export function openDevDryRunModal(options) {
 export function openDevBackupsModal(options) {
   state.currentModalKind = 'dev-backups';
   return renderDevBackupsModal(options);
+}
+
+export function openDevProjectMetaModal(options = {}) {
+  state.currentModalKind = 'dev-project-meta';
+  return renderDevProjectMetaModal(options);
 }

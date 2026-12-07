@@ -981,6 +981,19 @@ export function isInsideIconCacheDir(filePath: string): boolean {
 }
 
 /**
+ * Liefert das App-Verzeichnis fuer benutzerdefinierte DEV-Projekt-Icons.
+ */
+function getDevProjectIconsDir(): string {
+  return path.join(getUserDataFolder(), 'dev-project-icons');
+}
+
+export function isInsideDevProjectIconsDir(filePath: string): boolean {
+  if (!filePath) return false;
+  if (isPathInsideBase(filePath, getDevProjectIconsDir())) return true;
+  return isPathInsideBase(filePath, path.join(getDataFolder(), 'dev-project-icons'));
+}
+
+/**
  * Speichert nach einem erfolgreichen Update (Archiv-Setup, Winget/Provider, Queue oder Batch)
  * atomar die verifizierte Zielversion unter allen stabilen Alias-Keys in `state.json`
  * und synchronisiert bei bekanntem Archiv-Eintrag direkt `installedVersions[archiveItemId]`.

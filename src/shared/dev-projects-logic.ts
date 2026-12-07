@@ -25,9 +25,56 @@ type DevEcosystemName = 'node' | 'php' | 'python' | 'rust' | 'dotnet' | 'cpp';
 type DevDependencyScope = 'prod' | 'dev' | 'optional';
 type DevBatchPackageAction = 'install' | 'update';
 
+export type DevProjectIcon = { kind: 'preset'; value: string } | { kind: 'file'; fileName: string };
+
+export interface DevProjectIconPreset {
+  readonly id: string;
+  readonly glyph: string;
+  readonly labelKey: string;
+}
+
+export const DEV_PROJECT_ICON_PRESETS: readonly DevProjectIconPreset[] = Object.freeze([
+  { id: 'tool', glyph: '🛠️', labelKey: 'dev.meta.iconPresetTool' },
+  { id: 'web', glyph: '🌐', labelKey: 'dev.meta.iconPresetWeb' },
+  { id: 'electron', glyph: '⚡', labelKey: 'dev.meta.iconPresetElectron' },
+  { id: 'php', glyph: '🐘', labelKey: 'dev.meta.iconPresetPhp' },
+  { id: 'terminal', glyph: '💻', labelKey: 'dev.meta.iconPresetTerminal' },
+  { id: 'database', glyph: '🗄️', labelKey: 'dev.meta.iconPresetDatabase' },
+  { id: 'package', glyph: '📦', labelKey: 'dev.meta.iconPresetPackage' },
+  { id: 'mobile', glyph: '📱', labelKey: 'dev.meta.iconPresetMobile' },
+  { id: 'cloud', glyph: '☁️', labelKey: 'dev.meta.iconPresetCloud' },
+  { id: 'code', glyph: '🧩', labelKey: 'dev.meta.iconPresetCode' },
+  { id: 'rocket', glyph: '🚀', labelKey: 'dev.meta.iconPresetRocket' },
+  { id: 'python', glyph: '🐍', labelKey: 'dev.meta.iconPresetPython' },
+  { id: 'rust', glyph: '🦀', labelKey: 'dev.meta.iconPresetRust' },
+  { id: 'target', glyph: '🎯', labelKey: 'dev.meta.iconPresetTarget' },
+] as const);
+
+const ALLOWED_DEV_PROJECT_ICON_EXTENSIONS: readonly string[] = Object.freeze([
+  '.png',
+  '.svg',
+  '.ico',
+  '.webp',
+] as const);
+
+export const MAX_DEV_PROJECT_ICON_BYTES = 2 * 1024 * 1024;
+const MAX_DEV_PROJECT_TYPE_LENGTH = 60;
+export const DEV_PROJECTS_STORE_SCHEMA_VERSION = 1;
+
+export const DEFAULT_DEV_PROJECT_TYPES: readonly string[] = Object.freeze([
+  'Webseite',
+  'Web-App',
+  'Electron-Projekt',
+  'PHP Anwendung',
+  'Node.js-Tool',
+  'API / Backend',
+  'Bibliothek / Paket',
+] as const);
+
 export interface DevProjectInput {
   name?: unknown;
   path?: unknown;
+  projectType?: unknown;
   icon?: unknown;
   notes?: unknown;
 }
@@ -37,7 +84,8 @@ export type DevProjectValidationResult =
       valid: true;
       path: string;
       name: string;
-      icon: string;
+      projectType: string;
+      icon: DevProjectIcon | null;
       notes: string;
     }
   | {
@@ -49,12 +97,29 @@ export interface DevProjectRecord {
   id: string;
   name: string;
   path: string;
-  icon: string;
+  projectType?: string;
+  icon?: DevProjectIcon | null;
   notes: string;
   createdAt: number;
   updatedAt: number;
   lastScannedAt: number | null;
 }
+
+export interface DevProjectsStoreData {
+  schemaVersion: number;
+  projectTypes: string[];
+  projects: DevProjectRecord[];
+}
+
+export type DevProjectIconValidationResult =
+  | {
+      valid: true;
+      icon: DevProjectIcon | null;
+    }
+  | {
+      valid: false;
+      error: string;
+    };
 
 export interface NormalizeDevProjectOptions {
   now?: number;
@@ -432,6 +497,239 @@ export function isSameProjectPath(pathA: unknown, pathB: unknown, platform: stri
   return normA === normB;
 }
 
+const ICON_PRESET_BY_ID: ReadonlyMap<string, DevProjectIconPreset> = new Map(
+  DEV_PROJECT_ICON_PRESETS.map((preset) => [preset.id.toLowerCase(), preset])
+);
+const ICON_PRESET_BY_GLYPH: ReadonlyMap<string, DevProjectIconPreset> = new Map(
+  DEV_PROJECT_ICON_PRESETS.map((preset) => [preset.glyph, preset])
+);
+const SAFE_ICON_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(png|svg|ico|webp)$/i;
+
+/**
+ * Prueft, ob eine Dateiendung fuer eigene Projekt-Icons zugelassen ist (.png, .svg, .ico, .webp).
+ */
+export function isAllowedDevProjectIconExtension(fileNameOrPath: unknown): boolean {
+  const clean = String(fileNameOrPath || '')
+    .trim()
+    .toLowerCase();
+  if (!clean) return false;
+  return ALLOWED_DEV_PROJECT_ICON_EXTENSIONS.some((ext) => clean.endsWith(ext));
+}
+
+/**
+ * Prueft, ob ein relativer Icon-Dateiname frei von Pfad-Traversal ist und eine erlaubte Endung besitzt.
+ */
+export function isValidDevProjectIconFileName(fileName: unknown): boolean {
+  if (typeof fileName !== 'string') return false;
+  const clean = fileName.trim();
+  if (!clean || clean !== fileName) return false;
+  if (clean.includes('/') || clean.includes('\\') || clean.includes('..') || clean.includes('\0')) {
+    return false;
+  }
+  return SAFE_ICON_FILENAME_RE.test(clean);
+}
+
+/**
+ * Liefert ein kuratiertes Projekt-Icon-Preset anhand seiner ID (case-insensitiv) oder seines Symbols.
+ */
+export function getDevProjectIconPreset(idOrGlyph: unknown): DevProjectIconPreset | null {
+  if (typeof idOrGlyph !== 'string') return null;
+  const clean = idOrGlyph.replace(/[\r\n\0]/g, '').trim();
+  if (!clean) return null;
+  return ICON_PRESET_BY_ID.get(clean.toLowerCase()) ?? ICON_PRESET_BY_GLYPH.get(clean) ?? null;
+}
+
+/**
+ * Normalisiert beliebige (auch Legacy-String-)Icon-Werte fehlertolerant auf `DevProjectIcon | null`.
+ */
+export function normalizeDevProjectIcon(raw: unknown): DevProjectIcon | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'string') {
+    const preset = getDevProjectIconPreset(raw);
+    return preset ? { kind: 'preset', value: preset.id } : null;
+  }
+  if (!isRecord(raw)) return null;
+  if (raw.kind === 'preset') {
+    const preset = getDevProjectIconPreset(raw.value);
+    return preset ? { kind: 'preset', value: preset.id } : null;
+  }
+  if (raw.kind === 'file') {
+    const fileName = typeof raw.fileName === 'string' ? raw.fileName.trim() : '';
+    return isValidDevProjectIconFileName(fileName) ? { kind: 'file', fileName } : null;
+  }
+  return null;
+}
+
+/**
+ * Validiert Benutzereingaben fuer ein Projekt-Icon strikt (lehnt Traversal, ungueltige Endungen & unbekannte Presets ab).
+ */
+export function validateDevProjectIconInput(raw: unknown): DevProjectIconValidationResult {
+  if (raw === null || raw === undefined || raw === '') {
+    return { valid: true, icon: null };
+  }
+  if (typeof raw === 'string') {
+    const clean = raw.replace(/[\r\n\0]/g, '').trim();
+    if (!clean) return { valid: true, icon: null };
+    const preset = getDevProjectIconPreset(clean);
+    if (preset) {
+      return { valid: true, icon: { kind: 'preset', value: preset.id } };
+    }
+    return { valid: false, error: 'Ungueltiges Projekt-Icon-Preset angegeben.' };
+  }
+  if (!isRecord(raw)) {
+    return { valid: false, error: 'Ungueltiges Projekt-Icon-Format.' };
+  }
+  if (raw.kind === 'preset') {
+    const preset = getDevProjectIconPreset(raw.value);
+    if (!preset) {
+      return { valid: false, error: 'Unbekanntes Projekt-Icon-Preset.' };
+    }
+    return { valid: true, icon: { kind: 'preset', value: preset.id } };
+  }
+  if (raw.kind === 'file') {
+    if (typeof raw.fileName !== 'string' || !isValidDevProjectIconFileName(raw.fileName)) {
+      return { valid: false, error: 'Ungueltiger Dateiname oder nicht erlaubtes Bildformat fuer Projekt-Icon.' };
+    }
+    return { valid: true, icon: { kind: 'file', fileName: raw.fileName } };
+  }
+  return { valid: false, error: 'Unbekannter Icon-Typ.' };
+}
+
+/**
+ * Normalisiert eine Projektart-Bezeichnung (Trim, Mehrfach-Leerzeichen zusammenfassen, max. Laenge).
+ */
+export function normalizeDevProjectType(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(/[\r\n\0]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || hasControlChars(cleaned)) return '';
+  return cleaned.slice(0, MAX_DEV_PROJECT_TYPE_LENGTH).trim();
+}
+
+/**
+ * Fuehrt Projektart-Listen case-insensitiv dedupliziert zusammen.
+ */
+export function mergeDevProjectTypes(
+  baseTypes: readonly unknown[] = [],
+  extraTypes: readonly unknown[] = []
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const list of [baseTypes, extraTypes]) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      const normalized = normalizeDevProjectType(raw);
+      if (!normalized) continue;
+      const key = normalized.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+/**
+ * Fuegt eine neue Projektart case-insensitiv dedupliziert hinzu.
+ */
+export function addDevProjectTypeToList(
+  types: readonly string[] = [],
+  rawName: unknown = ''
+): { types: string[]; added: boolean; normalized: string; error?: string } {
+  const normalized = normalizeDevProjectType(rawName);
+  if (!normalized) {
+    return {
+      types: mergeDevProjectTypes(types),
+      added: false,
+      normalized: '',
+      error: 'Projektart darf nicht leer sein.',
+    };
+  }
+  const cleanTypes = mergeDevProjectTypes(types);
+  const exists = cleanTypes.some((entry) => entry.toLowerCase() === normalized.toLowerCase());
+  if (exists) {
+    const existing = cleanTypes.find((entry) => entry.toLowerCase() === normalized.toLowerCase()) || normalized;
+    return { types: cleanTypes, added: false, normalized: existing };
+  }
+  return { types: [...cleanTypes, normalized], added: true, normalized };
+}
+
+/**
+ * Benennt eine Projektart in der Vorlagenliste um und aktualisiert optional alle zugeordneten Projekte.
+ */
+export function renameDevProjectTypeInStore<T extends { projectType?: string }>(
+  types: readonly string[] = [],
+  projects: readonly T[] = [],
+  oldName: unknown = '',
+  newName: unknown = '',
+  { updateProjects = true }: { updateProjects?: boolean } = {}
+): {
+  types: string[];
+  projects: T[];
+  renamed: boolean;
+  normalizedOld: string;
+  normalizedNew: string;
+  updatedProjectsCount: number;
+  error?: string;
+} {
+  const normalizedOld = normalizeDevProjectType(oldName);
+  const normalizedNew = normalizeDevProjectType(newName);
+  const cleanTypes = mergeDevProjectTypes(types);
+  if (!normalizedOld || !normalizedNew) {
+    return {
+      types: cleanTypes,
+      projects: [...projects],
+      renamed: false,
+      normalizedOld,
+      normalizedNew,
+      updatedProjectsCount: 0,
+      error: 'Alter und neuer Name fuer die Projektart sind erforderlich.',
+    };
+  }
+
+  const oldKey = normalizedOld.toLowerCase();
+  const nextRawTypes = cleanTypes.map((entry) => (entry.toLowerCase() === oldKey ? normalizedNew : entry));
+  const nextTypes = mergeDevProjectTypes(nextRawTypes, [normalizedNew]);
+
+  let updatedProjectsCount = 0;
+  const nextProjects = updateProjects
+    ? projects.map((proj) => {
+        const currentType = normalizeDevProjectType(proj.projectType);
+        if (currentType && currentType.toLowerCase() === oldKey) {
+          updatedProjectsCount += 1;
+          return { ...proj, projectType: normalizedNew };
+        }
+        return proj;
+      })
+    : [...projects];
+
+  return {
+    types: nextTypes,
+    projects: nextProjects,
+    renamed: true,
+    normalizedOld,
+    normalizedNew,
+    updatedProjectsCount,
+  };
+}
+
+/**
+ * Entfernt eine Projektart aus der wiederverwendbaren Vorlagenliste, ohne bestehende Projekte zu veraendern.
+ */
+export function removeDevProjectTypeFromList(
+  types: readonly string[] = [],
+  rawName: unknown = ''
+): { types: string[]; removed: boolean } {
+  const normalized = normalizeDevProjectType(rawName);
+  const cleanTypes = mergeDevProjectTypes(types);
+  if (!normalized) return { types: cleanTypes, removed: false };
+  const targetKey = normalized.toLowerCase();
+  const next = cleanTypes.filter((entry) => entry.toLowerCase() !== targetKey);
+  return { types: next, removed: next.length !== cleanTypes.length };
+}
+
 /**
  * Validiert Eingaben zum Anlegen/Aktualisieren eines Entwicklungsprojekts.
  */
@@ -448,23 +746,32 @@ export function validateDevProjectInput(input: DevProjectInput = {}): DevProject
     return { valid: false, error: 'Ungueltiger Projektpfad angegeben.' };
   }
 
+  const iconCheck = validateDevProjectIconInput(input?.icon);
+  if (!iconCheck.valid) {
+    return {
+      valid: false,
+      error: 'error' in iconCheck ? iconCheck.error : 'Ungueltiges Projekt-Icon.',
+    };
+  }
+
   const rawName = typeof input?.name === 'string' ? input.name.replace(/[\r\n\0]/g, '').trim() : '';
   const fallbackName = getPathBasename(normalizedPath) || normalizedPath;
   const name = rawName || fallbackName;
-  const icon = typeof input?.icon === 'string' ? input.icon.replace(/[\r\n\0]/g, '').trim() : '';
+  const projectType = normalizeDevProjectType(input?.projectType);
   const notes = typeof input?.notes === 'string' ? input.notes.replace(/\0/g, '').trim() : '';
 
   return {
     valid: true,
     path: normalizedPath,
     name,
-    icon,
+    projectType,
+    icon: 'icon' in iconCheck ? iconCheck.icon : null,
     notes,
   };
 }
 
 /**
- * Normalisiert einen gespeicherten Projekt-Datensatz auf das feste Schema.
+ * Normalisiert einen gespeicherten Projekt-Datensatz auf das feste Schema (100 % abwaertskompatibel).
  */
 export function normalizeDevProjectRecord(
   raw: unknown,
@@ -476,7 +783,8 @@ export function normalizeDevProjectRecord(
   const fallbackName = projectPath ? getPathBasename(projectPath) || projectPath : 'Projekt';
   const name =
     typeof src.name === 'string' && src.name.trim() ? src.name.replace(/[\r\n\0]/g, '').trim() : fallbackName;
-  const icon = typeof src.icon === 'string' ? src.icon.replace(/[\r\n\0]/g, '').trim() : '';
+  const projectType = normalizeDevProjectType(src.projectType);
+  const icon = normalizeDevProjectIcon(src.icon);
   const notes = typeof src.notes === 'string' ? src.notes.replace(/\0/g, '') : '';
   const createdAt = Number.isFinite(src.createdAt) ? Number(src.createdAt) : now;
   const updatedAt = Number.isFinite(src.updatedAt) ? Number(src.updatedAt) : createdAt;
@@ -486,11 +794,59 @@ export function normalizeDevProjectRecord(
     id,
     name,
     path: projectPath,
-    icon,
+    ...(projectType ? { projectType } : {}),
+    ...(icon ? { icon } : {}),
     notes,
     createdAt,
     updatedAt,
     lastScannedAt,
+  };
+}
+
+/**
+ * Liest und normalisiert das `dev-projects.json`-Dateiformat abwaertskompatibel:
+ * - Altes Array-Format `[project, ...]` -> migriert nahtlos inkl. Standard-Projektarten
+ * - Neues Objekt-Format `{ schemaVersion, projectTypes, projects }` -> uebernimmt gespeicherte Projektarten
+ */
+export function normalizeDevProjectsStoreData(
+  raw: unknown,
+  opts: NormalizeDevProjectOptions = {}
+): DevProjectsStoreData {
+  if (Array.isArray(raw)) {
+    const projects = raw
+      .map((entry) => normalizeDevProjectRecord(entry, opts))
+      .filter((entry) => Boolean(entry.id && entry.path));
+    const usedTypes = projects.map((p) => p.projectType).filter((t): t is string => Boolean(t));
+    return {
+      schemaVersion: DEV_PROJECTS_STORE_SCHEMA_VERSION,
+      projectTypes: mergeDevProjectTypes(DEFAULT_DEV_PROJECT_TYPES, usedTypes),
+      projects,
+    };
+  }
+
+  if (isRecord(raw)) {
+    const rawProjects = Array.isArray(raw.projects) ? raw.projects : [];
+    const projects = rawProjects
+      .map((entry) => normalizeDevProjectRecord(entry, opts))
+      .filter((entry) => Boolean(entry.id && entry.path));
+    const hasExplicitTypes = Array.isArray(raw.projectTypes);
+    const projectTypes = hasExplicitTypes
+      ? mergeDevProjectTypes(raw.projectTypes as unknown[])
+      : mergeDevProjectTypes(
+          DEFAULT_DEV_PROJECT_TYPES,
+          projects.map((p) => p.projectType).filter((t): t is string => Boolean(t))
+        );
+    return {
+      schemaVersion: DEV_PROJECTS_STORE_SCHEMA_VERSION,
+      projectTypes,
+      projects,
+    };
+  }
+
+  return {
+    schemaVersion: DEV_PROJECTS_STORE_SCHEMA_VERSION,
+    projectTypes: [...DEFAULT_DEV_PROJECT_TYPES],
+    projects: [],
   };
 }
 

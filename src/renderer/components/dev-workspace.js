@@ -42,6 +42,7 @@ import {
   state,
   unstageDevUpdate,
 } from '../state.ts';
+import { renderDevProjectIconHtml, renderDevProjectTypeBadgeHtml } from '../utils/dev-project-icon.ts';
 import { t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
 import { handleDevConsoleChange, handleDevConsoleClick, renderDevConsolePanelHtml } from './dev-console-panel.ts';
@@ -1406,9 +1407,12 @@ export function renderDevWorkspace(container, project) {
         <div class="dev-ws-title-group">
           <button type="button" class="btn btn-ghost btn-xs" data-dev-ws-action="back">← ${escapeHTML(t('dev.workspace.backToProjects'))}</button>
           <div class="dev-ws-identity">
-            <span class="dev-project-icon">${escapeHTML(project.icon || '🛠️')}</span>
+            ${renderDevProjectIconHtml({ icon: project.icon, iconPath: project.iconPath, alt: project.name })}
             <div>
-              <h2>${escapeHTML(project.name)}</h2>
+              <div class="dev-ws-title-line">
+                <h2>${escapeHTML(project.name)}</h2>
+                ${renderDevProjectTypeBadgeHtml(project)}
+              </div>
               <code class="dev-project-path" title="${escapeHTML(project.path)}">${escapeHTML(shortenProjectPath(project.path, 72))}</code>
             </div>
           </div>

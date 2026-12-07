@@ -1,9 +1,15 @@
 import { formatBytes } from '../../shared/archive-cleaner-logic.ts';
 import type { DevBackupReason, DevBackupSnapshot } from '../../shared/dev-backup-logic.ts';
-import { getDevManagerMeta } from '../../shared/dev-ui-logic.ts';
+import { getDevManagerMeta, shortenProjectPath } from '../../shared/dev-ui-logic.ts';
 import type { DevProjectListEntry } from '../../shared/ipc-contract.ts';
 import { showToast } from '../components/toast.ts';
-import { refreshDevProjectBackups, setDevProjectBackups, setDevScanResult, state } from '../state.ts';
+import {
+  getDevProjectBackupDir,
+  refreshDevProjectBackups,
+  setDevProjectBackups,
+  setDevScanResult,
+  state,
+} from '../state.ts';
 import { closestButton, closestEl } from '../utils/dom.ts';
 import { getI18nLocale, t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
@@ -53,8 +59,10 @@ export function renderDevBackupsModal({ project, onUpdated = null }: OpenDevBack
 
   let isLoading = true;
   let isCreating = false;
+  let isOpeningFolder = false;
   let restoringId = '';
   let snapshots: DevBackupSnapshot[] = [];
+  let backupDir = getDevProjectBackupDir(project.id);
   let errorMsg = '';
 
   const locale = getI18nLocale() || 'en';
@@ -162,6 +170,23 @@ export function renderDevBackupsModal({ project, onUpdated = null }: OpenDevBack
     if (!isStillOpen()) return;
     const busy = isLoading || isCreating || Boolean(restoringId);
 
+    const backupDirBarHtml = backupDir
+      ? `
+        <div class="dev-backups-path-bar">
+          <div class="dev-backups-path-info">
+            <span class="muted">${escapeHTML(t('dev.backups.storagePathLabel'))}</span>
+            <code class="dev-project-path" title="${escapeHTML(backupDir)}">${escapeHTML(shortenProjectPath(backupDir, 68))}</code>
+          </div>
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs"
+            data-dev-backup-action="open-folder"
+            ${isOpeningFolder ? 'disabled' : ''}
+          >📂 ${escapeHTML(t('dev.backups.btnOpenFolder'))}</button>
+        </div>
+      `
+      : '';
+
     modal.innerHTML = `
       <div class="modal-header">
         <div>
@@ -172,6 +197,7 @@ export function renderDevBackupsModal({ project, onUpdated = null }: OpenDevBack
       </div>
 
       <div class="modal-body dev-backups-body">
+        ${backupDirBarHtml}
         ${renderSnapshotsHtml()}
       </div>
 
@@ -197,6 +223,7 @@ export function renderDevBackupsModal({ project, onUpdated = null }: OpenDevBack
       const list = await refreshDevProjectBackups(project.id);
       if (!isStillOpen()) return;
       snapshots = list;
+      backupDir = getDevProjectBackupDir(project.id);
       isLoading = false;
       render();
     } catch (err: unknown) {
@@ -216,6 +243,26 @@ export function renderDevBackupsModal({ project, onUpdated = null }: OpenDevBack
 
     if (action === 'close') {
       if (!restoringId) closeModal();
+      return;
+    }
+
+    if (action === 'open-folder') {
+      if (isOpeningFolder || typeof window.electronAPI?.openDevBackupsFolder !== 'function') return;
+      isOpeningFolder = true;
+      render();
+      try {
+        const res = await window.electronAPI.openDevBackupsFolder(project.id);
+        if (res?.dir) {
+          backupDir = res.dir;
+          state.devBackupDirByProjectId[project.id] = res.dir;
+        }
+        if (!res?.success) {
+          showToast(res?.error || t('common.unknownError'), { type: 'error', duration: 5000 });
+        }
+      } finally {
+        isOpeningFolder = false;
+        if (isStillOpen()) render();
+      }
       return;
     }
 

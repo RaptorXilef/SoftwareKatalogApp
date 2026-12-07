@@ -105,6 +105,7 @@ import {
   createProjectBackup,
   deleteProjectBackup,
   listProjectBackups,
+  openProjectBackupsFolder,
   restoreProjectBackup,
 } from './dev-projects/dev-backup-service.ts';
 import {
@@ -131,7 +132,9 @@ import {
   configureDevProjectsService,
   getDevProject,
   listDevProjects,
+  manageDevProjectTypes,
   markDevProjectScanned,
+  pickDevProjectIcon,
   removeDevProject,
   updateDevProject,
 } from './dev-projects/dev-projects-service.ts';
@@ -632,6 +635,8 @@ function registerDevProjectsIpcHandlers(): void {
   handleIpc('dev-projects-add', (_e, payload) => addDevProject(payload || {}));
   handleIpc('dev-projects-update', (_e, projectId, patch) => updateDevProject(projectId, patch || {}));
   handleIpc('dev-projects-remove', (_e, projectId) => removeDevProject(projectId));
+  handleIpc('dev-projects-manage-types', (_e, payload) => manageDevProjectTypes(payload));
+  handleIpc('dev-projects-pick-icon', (_e, opts) => pickDevProjectIcon(opts || {}));
   handleIpc('dev-projects-scan', (_e, projectId, opts) => scanDevProject(projectId, opts || {}));
   handleIpc('dev-projects-install-package', (_e, projectId, payload, opts) =>
     devInstallPackage(projectId, payload || {}, opts || {})
@@ -662,6 +667,7 @@ function registerDevProjectsIpcHandlers(): void {
     restoreProjectBackup(projectId, snapshotId, opts || {})
   );
   handleIpc('dev-backups-delete', (_e, projectId, snapshotId) => deleteProjectBackup(projectId, snapshotId));
+  handleIpc('dev-backups-open-folder', (_e, projectId) => openProjectBackupsFolder(projectId));
   handleIpc('dev-updates-preview', (_e, projectId, payload, opts) =>
     devPreviewStagedUpdates(projectId, payload || {}, opts || {})
   );
@@ -1160,7 +1166,10 @@ if (startedWithQuitArg) {
   migrateUserFileFromLegacy('dev-projects.json', [getDataFolder()]);
   migrateUserFileFromLegacy('dev-bundles.json', [getDataFolder()]);
 
-  configureDevProjectsService({ getDataFolderFn: getUserDataFolder });
+  configureDevProjectsService({
+    getDataFolderFn: getUserDataFolder,
+    showOpenDialogFn: (opts) => showOpenDialogAnchored(opts),
+  });
   configureDevCli({ getConfigFn: getConfig });
   configureDevScanner({
     getProjectFn: getDevProject,
@@ -1168,7 +1177,10 @@ if (startedWithQuitArg) {
     createJobFn: createJob,
   });
   configureDevBackupService({
-    getDataFolderFn: getDataFolder,
+    getDataFolderFn: getUserDataFolder,
+    getFallbackUserDataFolderFn: () => app.getPath('userData'),
+    getLegacyDataFolderFn: getDataFolder,
+    openPathFn: (targetPath) => shell.openPath(targetPath),
     getProjectFn: getDevProject,
     scanProjectFn: scanDevProject,
     createJobFn: createJob,

@@ -9,6 +9,8 @@ import {
   buildDevRollbackSyncCommand,
   detectRollbackManagersFromFiles,
   isDevBackupCandidateFile,
+  isPathInsideDirectory,
+  resolveSafeDevBackupRootDir,
   selectProjectBackupFiles,
   selectSnapshotsToPrune,
   sortDevBackupSnapshots,
@@ -116,6 +118,60 @@ describe('dev-backup-logic: Manifest-Auswahl, Retention & Rollback-Sync-Befehle'
       detectRollbackManagersFromFiles(['package.json', 'package-lock.json', 'composer.json', 'composer.lock']),
       ['npm', 'composer']
     );
+  });
+
+  it('resolveSafeDevBackupRootDir landet niemals innerhalb von projectPath und weicht sauber auf userData/tmp aus', () => {
+    // Case-insensitiver Windows-Containment-Check
+    assert.equal(
+      isPathInsideDirectory('c:\\repo\\softwarekatalogapp\\data\\dev-backups', 'C:\\Repo\\SoftwareKatalogApp', 'win32'),
+      true
+    );
+    assert.equal(
+      isPathInsideDirectory(
+        'C:\\Users\\Alice\\AppData\\Roaming\\SoftwareKatalog\\dev-backups',
+        'C:\\Repo\\SoftwareKatalogApp',
+        'win32'
+      ),
+      false
+    );
+
+    // Fall 1: preferredAppDataDir liegt innerhalb von projectPath (typischer Dev-/Portable-Fall) -> Fallback auf userData
+    const resFallback = resolveSafeDevBackupRootDir({
+      preferredAppDataDir: 'C:\\repo\\SoftwareKatalogApp\\data',
+      fallbackUserDataDir: 'C:\\Users\\Alice\\AppData\\Roaming\\SoftwareKatalog',
+      tempDir: 'C:\\Temp',
+      projectPath: 'c:\\repo\\softwarekatalogapp',
+      platform: 'win32',
+    });
+    assert.equal(resFallback.source, 'fallback-userdata');
+    assert.equal(resFallback.avoidedProjectOverlap, true);
+    assert.equal(resFallback.backupRootDir, 'C:\\Users\\Alice\\AppData\\Roaming\\SoftwareKatalog\\dev-backups');
+    assert.equal(isPathInsideDirectory(resFallback.backupRootDir, 'C:\\repo\\SoftwareKatalogApp', 'win32'), false);
+
+    // Fall 2: Sowohl preferredAppDataDir als auch fallbackUserDataDir kollidieren mit projectPath -> Temp-Fallback
+    const resTemp = resolveSafeDevBackupRootDir({
+      preferredAppDataDir: 'C:\\Work\\Project\\data',
+      fallbackUserDataDir: 'C:\\Work\\Project\\userdata',
+      tempDir: 'C:\\Windows\\Temp',
+      projectPath: 'C:\\Work\\Project',
+      platform: 'win32',
+    });
+    assert.equal(resTemp.source, 'temp-fallback');
+    assert.equal(resTemp.avoidedProjectOverlap, true);
+    assert.equal(resTemp.backupRootDir, 'C:\\Windows\\Temp\\SoftwareKatalog-dev-backups');
+    assert.equal(isPathInsideDirectory(resTemp.backupRootDir, 'C:\\Work\\Project', 'win32'), false);
+
+    // Fall 3: Sauberer App-Ordner ausserhalb des Projekts wird direkt bevorzugt
+    const resPreferred = resolveSafeDevBackupRootDir({
+      preferredAppDataDir: 'C:\\Users\\Alice\\AppData\\Roaming\\SoftwareKatalog',
+      fallbackUserDataDir: 'C:\\Temp\\Fallback',
+      tempDir: 'C:\\Temp',
+      projectPath: 'D:\\Projects\\MyApp',
+      platform: 'win32',
+    });
+    assert.equal(resPreferred.source, 'preferred');
+    assert.equal(resPreferred.avoidedProjectOverlap, false);
+    assert.equal(resPreferred.backupRootDir, 'C:\\Users\\Alice\\AppData\\Roaming\\SoftwareKatalog\\dev-backups');
   });
 });
 
@@ -269,5 +325,104 @@ describe('dev-backup-service: Snapshot-Erstellung, Retention & atomares 1-Klick-
       delOk.snapshots?.some((s) => s.id === snapId),
       false
     );
+  });
+
+  it('schreibt 0 Dateien in projectPath selbst wenn preferredAppDataDir im Projekt liegt, migriert Legacy-Snapshots und oeffnet Backup-Ordner', async () => {
+    const root = makeTempDir();
+    const projectDir = path.join(root, 'SoftwareKatalogApp');
+    const collidingAppDataDir = path.join(projectDir, 'data');
+    const fallbackUserDataDir = path.join(root, 'app-userdata');
+    const storeDir = path.join(root, 'store');
+    fs.mkdirSync(collidingAppDataDir, { recursive: true });
+    fs.mkdirSync(fallbackUserDataDir, { recursive: true });
+    fs.mkdirSync(storeDir, { recursive: true });
+
+    fs.writeFileSync(path.join(projectDir, 'package.json'), JSON.stringify({ name: 'self-app', version: '1.0.0' }));
+    const projectEntriesBefore = fs.readdirSync(projectDir).sort();
+    const collidingDataEntriesBefore = fs.readdirSync(collidingAppDataDir).sort();
+
+    const projSvc = createDevProjectsService({ getDataFolderFn: () => storeDir });
+    const added = projSvc.addDevProject({ name: 'SoftwareKatalogApp', path: projectDir });
+    assert.equal(added.success, true);
+    const projectId = added.project?.id || '';
+
+    const openedPaths: string[] = [];
+    const backupSvc = createDevBackupService({
+      getDataFolderFn: () => collidingAppDataDir,
+      getFallbackUserDataFolderFn: () => fallbackUserDataDir,
+      getProjectFn: projSvc.getDevProject,
+      checkGitStatusFn: async () => ({ isGitRepo: false, dirty: false, dirtyCount: 0 }),
+      openPathFn: async (targetPath) => {
+        openedPaths.push(targetPath);
+        return '';
+      },
+      nowFn: () => 500_000,
+      randomUUIDFn: () => 'safe0001',
+    });
+
+    const created = await backupSvc.createProjectBackup(projectId, { reason: 'manual', label: 'Safe test' });
+    assert.equal(created.success, true);
+
+    // Projektordner und collidingAppDataDir muessen zu 100 % unveraendert sein (0 neue Dateien!)
+    assert.deepEqual(fs.readdirSync(projectDir).sort(), projectEntriesBefore);
+    assert.deepEqual(fs.readdirSync(collidingAppDataDir).sort(), collidingDataEntriesBefore);
+    assert.equal(fs.existsSync(path.join(collidingAppDataDir, 'dev-backups')), false);
+
+    // Snapshots muessen im Fallback-App-Ordner gelandet sein
+    const listed = await backupSvc.listProjectBackups(projectId);
+    assert.equal(listed.success, true);
+    assert.equal(listed.snapshots.length, 1);
+    assert.ok(listed.backupDir);
+    assert.equal(isPathInsideDirectory(listed.backupDir, fallbackUserDataDir, process.platform), true);
+    assert.equal(isPathInsideDirectory(listed.backupDir, projectDir, process.platform), false);
+
+    const openRes = await backupSvc.openProjectBackupsFolder(projectId);
+    assert.equal(openRes.success, true);
+    assert.equal(openedPaths.length, 1);
+    assert.equal(openedPaths[0], listed.backupDir);
+
+    // Einmalige sichere Migration von Legacy-Snapshots (fremde Ordner/Dateien bleiben unberuehrt)
+    const legacyDir = path.join(root, 'legacy-data');
+    const newSafeDir = path.join(root, 'new-appdata');
+    const legacySnapDir = path.join(legacyDir, 'dev-backups', projectId, '20260101-120000-000-leg1');
+    const foreignDir = path.join(legacyDir, 'dev-backups', projectId, 'not-a-snapshot');
+    fs.mkdirSync(path.join(legacySnapDir, 'files'), { recursive: true });
+    fs.mkdirSync(foreignDir, { recursive: true });
+    fs.writeFileSync(path.join(foreignDir, 'keep.txt'), 'foreign-file');
+    fs.writeFileSync(path.join(legacySnapDir, 'files', 'package.json'), '{"name":"legacy"}');
+    fs.writeFileSync(
+      path.join(legacySnapDir, 'snapshot.json'),
+      JSON.stringify({
+        id: '20260101-120000-000-leg1',
+        projectId,
+        projectName: 'SoftwareKatalogApp',
+        projectPath: projectDir,
+        createdAt: 1000,
+        reason: 'manual',
+        manager: 'npm',
+        label: 'Legacy snap',
+        files: [{ name: 'package.json', size: 17, sha256: 'abc' }],
+        gitDirtyWarning: false,
+        gitDirtyCount: 0,
+      })
+    );
+
+    const migratedSvc = createDevBackupService({
+      getDataFolderFn: () => newSafeDir,
+      getLegacyDataFolderFn: () => legacyDir,
+      getProjectFn: projSvc.getDevProject,
+    });
+
+    const migratedList = await migratedSvc.listProjectBackups(projectId);
+    assert.equal(migratedList.success, true);
+    assert.equal(migratedList.snapshots.length, 1);
+    assert.equal(migratedList.snapshots[0].id, '20260101-120000-000-leg1');
+    assert.equal(
+      fs.existsSync(path.join(newSafeDir, 'dev-backups', projectId, '20260101-120000-000-leg1', 'snapshot.json')),
+      true
+    );
+    assert.equal(fs.existsSync(legacySnapDir), false);
+    // Fremde Datei darf niemals angefasst/verschoben werden
+    assert.equal(fs.existsSync(path.join(foreignDir, 'keep.txt')), true);
   });
 });

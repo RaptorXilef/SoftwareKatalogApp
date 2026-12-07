@@ -10,6 +10,14 @@ import {
 } from '../shared/dev-dryrun-logic.ts';
 import type { DevGraphTransform } from '../shared/dev-graph-viewport-logic.ts';
 import type { DevManifestToolsSnapshot, DevOverrideEntry, DevOverrideField } from '../shared/dev-manifest-logic.ts';
+import { DEFAULT_DEV_PROJECT_TYPES } from '../shared/dev-projects-logic.ts';
+import {
+  DEFAULT_DEV_PROJECT_SORT_MODE,
+  DEV_PROJECT_TYPE_FILTER_ALL,
+  type DevProjectSortMode,
+  normalizeDevProjectSortMode,
+  normalizeDevProjectTypeFilter,
+} from '../shared/dev-ui-logic.ts';
 import type { IgnoreEntry } from '../shared/ignore-logic.ts';
 import type {
   AppConfig,
@@ -287,12 +295,15 @@ export interface RendererState {
   isBundleInstallRunning: boolean;
   bundlesIpcUnavailable: boolean;
   devProjects: DevProjectListEntry[];
+  devProjectTypes: string[];
   devProjectsIpcUnavailable: boolean;
   devBundles: DevBundle[];
   devBundlesIpcUnavailable: boolean;
   isDevBundleInstallRunning: boolean;
   devSelectedProjectId: string | null;
   devProjectSearchQuery: string;
+  devProjectSortMode: DevProjectSortMode;
+  devProjectTypeFilter: string;
   devScanByProjectId: Record<string, DevProjectScanState>;
   devManagerFilterByProjectId: Record<string, string>;
   devActionManagerByProjectId: Record<string, string>;
@@ -300,6 +311,7 @@ export interface RendererState {
   devConsoleUiByProjectId: Record<string, DevConsoleUiState>;
   devStagedUpdatesByProjectId: Record<string, DevStagedUpdateItem[]>;
   devBackupsByProjectId: Record<string, DevBackupSnapshot[]>;
+  devBackupDirByProjectId: Record<string, string>;
   devAuditHintsByProjectId: Record<string, DevDryRunAuditHint[]>;
   devManifestToolsByProjectId: Record<string, DevManifestToolsSnapshot>;
   devManifestToolsLoadingIds: Set<string>;
@@ -315,6 +327,19 @@ export interface RendererState {
 
 let providersInitialized = false;
 const knownUsableSearchProviders = new Set<string>();
+const DEV_PROJECT_SORT_STORAGE_KEY = 'sk.dev.projectSortMode';
+
+function loadPersistedDevProjectSortMode(): DevProjectSortMode {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(DEV_PROJECT_SORT_STORAGE_KEY);
+      if (saved) return normalizeDevProjectSortMode(saved);
+    }
+  } catch {
+    // localStorage nicht verfuegbar -> Standard nutzen
+  }
+  return DEFAULT_DEV_PROJECT_SORT_MODE;
+}
 
 function createInitialDevWorkspace(): DevWorkspaceState {
   return {
@@ -414,12 +439,15 @@ export const state: RendererState = {
   isBundleInstallRunning: false,
   bundlesIpcUnavailable: false,
   devProjects: [],
+  devProjectTypes: [...DEFAULT_DEV_PROJECT_TYPES],
   devProjectsIpcUnavailable: false,
   devBundles: [],
   devBundlesIpcUnavailable: false,
   isDevBundleInstallRunning: false,
   devSelectedProjectId: null,
   devProjectSearchQuery: '',
+  devProjectSortMode: loadPersistedDevProjectSortMode(),
+  devProjectTypeFilter: DEV_PROJECT_TYPE_FILTER_ALL,
   devScanByProjectId: {},
   devManagerFilterByProjectId: {},
   devActionManagerByProjectId: {},
@@ -427,6 +455,7 @@ export const state: RendererState = {
   devConsoleUiByProjectId: {},
   devStagedUpdatesByProjectId: {},
   devBackupsByProjectId: {},
+  devBackupDirByProjectId: {},
   devAuditHintsByProjectId: {},
   devManifestToolsByProjectId: {},
   devManifestToolsLoadingIds: new Set<string>(),
@@ -893,6 +922,12 @@ export function getDevProjectBackups(projectId: string | null | undefined): DevB
   return state.devBackupsByProjectId[cleanId] || [];
 }
 
+export function getDevProjectBackupDir(projectId: string | null | undefined): string {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) return '';
+  return state.devBackupDirByProjectId[cleanId] || '';
+}
+
 export function setDevProjectBackups(
   projectId: string | null | undefined,
   snapshots: readonly DevBackupSnapshot[] | null | undefined
@@ -909,13 +944,37 @@ export async function refreshDevProjectBackups(projectId: string | null | undefi
   if (!cleanId || typeof window.electronAPI?.listDevBackups !== 'function') return [];
   try {
     const res = await window.electronAPI.listDevBackups(cleanId);
-    if (res?.success && Array.isArray(res.snapshots)) {
-      return setDevProjectBackups(cleanId, res.snapshots);
+    if (res?.success) {
+      if (typeof res.backupDir === 'string' && res.backupDir.trim()) {
+        state.devBackupDirByProjectId[cleanId] = res.backupDir.trim();
+      }
+      if (Array.isArray(res.snapshots)) {
+        return setDevProjectBackups(cleanId, res.snapshots);
+      }
     }
   } catch {
     // Backup-Ladefehler nicht fatal
   }
   return getDevProjectBackups(cleanId);
+}
+
+export function setDevProjectSortMode(mode: unknown): DevProjectSortMode {
+  const normalized = normalizeDevProjectSortMode(mode);
+  state.devProjectSortMode = normalized;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(DEV_PROJECT_SORT_STORAGE_KEY, normalized);
+    }
+  } catch {
+    // Persistenzfehler ignorieren
+  }
+  return normalized;
+}
+
+export function setDevProjectTypeFilter(filter: unknown): string {
+  const normalized = normalizeDevProjectTypeFilter(filter);
+  state.devProjectTypeFilter = normalized;
+  return normalized;
 }
 
 export function setDevAuditHints(projectId: string | null | undefined, hints: readonly DevDryRunAuditHint[]): void {
@@ -1276,6 +1335,9 @@ export async function refreshDevProjects(): Promise<void> {
         console.error('Fehler beim Laden der DEV-Projekte:', res.error);
       }
       state.devProjects = Array.isArray(res?.projects) ? res.projects : [];
+      if (Array.isArray(res?.projectTypes)) {
+        state.devProjectTypes = [...res.projectTypes];
+      }
       const activeIds = new Set(state.devProjects.map((p) => p.id));
       for (const cachedId of Object.keys(state.devScanByProjectId)) {
         if (!activeIds.has(cachedId)) {

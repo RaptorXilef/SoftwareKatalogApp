@@ -1,12 +1,13 @@
 import {
-  DEV_PROJECT_EMOJI_PRESETS,
-  filterDevProjects,
+  collectDevProjectTypeOptions,
+  DEV_PROJECT_TYPE_FILTER_ALL,
+  DEV_PROJECT_TYPE_FILTER_NONE,
+  filterAndSortDevProjects,
   getDevManagerMeta,
-  getProjectFolderBaseName,
   shortenProjectPath,
   summarizeDevProjectScan,
 } from '../../shared/dev-ui-logic.ts';
-import { openNestedDialog } from '../modals/archive-target-modal.js';
+import { openDevProjectMetaModal } from '../modals/index.js';
 import { ensureAdminAuthenticated } from '../modals/login-modal.js';
 import {
   getSelectedDevProject,
@@ -15,9 +16,12 @@ import {
   refreshDevProjectManifestTools,
   refreshDevProjects,
   resetDevWorkspaceForProject,
+  setDevProjectSortMode,
+  setDevProjectTypeFilter,
   setDevScanResult,
   state,
 } from '../state.ts';
+import { renderDevProjectIconHtml, renderDevProjectTypeBadgeHtml } from '../utils/dev-project-icon.ts';
 import { getI18nLocale, t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
 import { scheduleDevConsolePatch } from './dev-console-panel.ts';
@@ -90,9 +94,12 @@ function renderProjectCardHtml(project) {
     >
       <div class="dev-project-card-head">
         <div class="dev-project-title-row">
-          <span class="dev-project-icon">${escapeHTML(project.icon || '🛠️')}</span>
+          ${renderDevProjectIconHtml({ icon: project.icon, iconPath: project.iconPath, alt: project.name })}
           <div class="dev-project-title-text">
-            <h3>${escapeHTML(project.name)}</h3>
+            <div class="dev-project-name-line">
+              <h3>${escapeHTML(project.name)}</h3>
+              ${renderDevProjectTypeBadgeHtml(project)}
+            </div>
             <code class="dev-project-path" title="${escapeHTML(project.path)}">${escapeHTML(shortenProjectPath(project.path, 48))}</code>
           </div>
         </div>
@@ -161,10 +168,21 @@ function renderProjectCardHtml(project) {
   `;
 }
 
+function getVisibleDevProjects() {
+  const allProjects = state.devProjects || [];
+  const locale = getI18nLocale() || 'en';
+  return filterAndSortDevProjects(allProjects, {
+    query: state.devProjectSearchQuery,
+    projectTypeFilter: state.devProjectTypeFilter,
+    sortMode: state.devProjectSortMode,
+    scanByProjectId: state.devScanByProjectId,
+    locale,
+  });
+}
+
 function renderProjectsGridInnerHtml() {
   const allProjects = state.devProjects || [];
-  const q = state.devProjectSearchQuery.trim();
-  const filtered = filterDevProjects(allProjects, q, state.devScanByProjectId);
+  const filtered = getVisibleDevProjects();
 
   if (allProjects.length === 0) {
     return `
@@ -196,9 +214,35 @@ function renderProjectsGridInnerHtml() {
 
 function renderDevOverview(container) {
   const allProjects = state.devProjects || [];
-  const q = state.devProjectSearchQuery.trim();
-  const filtered = filterDevProjects(allProjects, q, state.devScanByProjectId);
+  const locale = getI18nLocale() || 'en';
+  const typeOptions = collectDevProjectTypeOptions(allProjects, state.devProjectTypes, locale);
+  const currentTypeFilter = state.devProjectTypeFilter || DEV_PROJECT_TYPE_FILTER_ALL;
+  const hasKnownTypeFilter =
+    currentTypeFilter === DEV_PROJECT_TYPE_FILTER_ALL ||
+    currentTypeFilter === DEV_PROJECT_TYPE_FILTER_NONE ||
+    typeOptions.some((typeName) => typeName.toLowerCase() === currentTypeFilter.toLowerCase());
+  if (!hasKnownTypeFilter) {
+    setDevProjectTypeFilter(DEV_PROJECT_TYPE_FILTER_ALL);
+  }
+
+  const filtered = getVisibleDevProjects();
   const hasAvailable = allProjects.some((p) => p.isAvailable !== false);
+
+  const sortOptions = [
+    { id: 'name-asc', label: t('dev.sort.nameAsc') },
+    { id: 'name-desc', label: t('dev.sort.nameDesc') },
+    { id: 'updates-desc', label: t('dev.sort.updatesDesc') },
+    { id: 'recent', label: t('dev.sort.recent') },
+  ];
+
+  const typeFilterOptionsHtml = [
+    `<option value="${DEV_PROJECT_TYPE_FILTER_ALL}" ${state.devProjectTypeFilter === DEV_PROJECT_TYPE_FILTER_ALL ? 'selected' : ''}>${escapeHTML(t('dev.filter.typeAll'))}</option>`,
+    ...typeOptions.map((typeName) => {
+      const selected = state.devProjectTypeFilter.toLowerCase() === typeName.toLowerCase();
+      return `<option value="${escapeHTML(typeName)}" ${selected ? 'selected' : ''}>${escapeHTML(typeName)}</option>`;
+    }),
+    `<option value="${DEV_PROJECT_TYPE_FILTER_NONE}" ${state.devProjectTypeFilter === DEV_PROJECT_TYPE_FILTER_NONE ? 'selected' : ''}>${escapeHTML(t('dev.filter.typeNone'))}</option>`,
+  ].join('');
 
   const ipcNoticeHtml = state.devProjectsIpcUnavailable
     ? `<div class="discover-notice">⚠️ ${escapeHTML(t('dev.ipcUnavailableNotice'))}</div>`
@@ -239,6 +283,33 @@ function renderDevOverview(container) {
             ${state.devProjectSearchQuery ? '' : 'hidden'}
           >✕</button>
         </div>
+
+        <div class="dev-org-controls">
+          <label class="dev-org-select-wrap">
+            <span class="muted">${escapeHTML(t('dev.filter.typeLabel'))}</span>
+            <select
+              id="devProjectTypeFilterSelect"
+              class="dev-org-select"
+              aria-label="${escapeHTML(t('dev.filter.typeAria'))}"
+            >${typeFilterOptionsHtml}</select>
+          </label>
+          <label class="dev-org-select-wrap">
+            <span class="muted">${escapeHTML(t('dev.sort.label'))}</span>
+            <select
+              id="devProjectSortSelect"
+              class="dev-org-select"
+              aria-label="${escapeHTML(t('dev.sort.aria'))}"
+            >
+              ${sortOptions
+                .map(
+                  (opt) =>
+                    `<option value="${escapeHTML(opt.id)}" ${state.devProjectSortMode === opt.id ? 'selected' : ''}>${escapeHTML(opt.label)}</option>`
+                )
+                .join('')}
+            </select>
+          </label>
+        </div>
+
         <span id="devProjectsCountSummary" class="muted">${escapeHTML(t('dev.countSummary', { filtered: filtered.length, total: allProjects.length }))}</span>
         <span class="dev-drop-hint muted">${escapeHTML(t('dev.dragDropHint'))}</span>
       </div>
@@ -349,199 +420,17 @@ async function scanAllDevProjects() {
 }
 
 async function openDevProjectDialog({ project = null, initialPath = '' } = {}) {
-  const isEdit = Boolean(project);
-  const authOk = await ensureAdminAuthenticated({
-    reason: t(isEdit ? 'dev.authReasonEditProject' : 'dev.authReasonAddProject'),
-  });
-  if (!authOk) return null;
-
-  const initPath = isEdit ? project.path || '' : initialPath || '';
-  const defaultFolderName = getProjectFolderBaseName(initPath);
-  const initName = isEdit ? project.name || defaultFolderName : defaultFolderName;
-  const initIcon = isEdit ? project.icon || '🛠️' : '🛠️';
-  const initNotes = isEdit ? project.notes || '' : '';
-
-  const emojiPresetsHtml = DEV_PROJECT_EMOJI_PRESETS.map(
-    (emoji) =>
-      `<button type="button" class="btn btn-ghost btn-xs dev-emoji-preset-btn" data-dev-emoji="${escapeHTML(emoji)}">${escapeHTML(emoji)}</button>`
-  ).join('');
-
-  let nameTouched = Boolean(isEdit && project?.name);
-
-  const dialogPromise = openNestedDialog({
-    defaultAction: 'cancel',
-    html: `
-      <div class="modal-header">
-        <h2>${escapeHTML(isEdit ? t('dev.dialogEditTitle') : t('dev.dialogAddTitle'))}</h2>
-        <button type="button" class="icon-btn" data-dialog-action="cancel" title="${escapeHTML(t('common.cancel'))}" aria-label="${escapeHTML(t('common.cancel'))}">✕</button>
-      </div>
-
-      <div class="modal-body dev-project-dialog-body">
-        <label class="form-field">
-          <span>${escapeHTML(t('dev.fieldFolder'))}</span>
-          <div class="input-action-row">
-            <input
-              type="text"
-              id="devDlgPath"
-              value="${escapeHTML(initPath)}"
-              placeholder="${escapeHTML(t('dev.fieldFolderPlaceholder'))}"
-              autocomplete="off"
-            >
-            <button type="button" class="btn btn-ghost" id="btnDevDlgBrowse">📂 ${escapeHTML(t('dev.chooseFolder'))}</button>
-          </div>
-        </label>
-
-        <div class="form-grid-2">
-          <label class="form-field">
-            <span>${escapeHTML(t('dev.fieldName'))}</span>
-            <input
-              type="text"
-              id="devDlgName"
-              value="${escapeHTML(initName)}"
-              placeholder="${escapeHTML(t('dev.fieldNamePlaceholder'))}"
-              autocomplete="off"
-            >
-          </label>
-          <label class="form-field">
-            <span>${escapeHTML(t('dev.fieldIcon'))}</span>
-            <input type="text" id="devDlgIcon" value="${escapeHTML(initIcon)}" maxlength="8" autocomplete="off">
-          </label>
-        </div>
-
-        <div class="dev-emoji-presets">${emojiPresetsHtml}</div>
-
-        <label class="form-field">
-          <span>${escapeHTML(t('dev.fieldNotes'))}</span>
-          <textarea id="devDlgNotes" rows="3" placeholder="${escapeHTML(t('dev.fieldNotesPlaceholder'))}">${escapeHTML(initNotes)}</textarea>
-        </label>
-      </div>
-
-      <div class="modal-footer">
-        <span></span>
-        <div class="footer-group">
-          <button type="button" class="btn btn-ghost" data-dialog-action="cancel">${escapeHTML(t('common.cancel'))}</button>
-          <button type="button" class="btn btn-primary" data-dialog-action="save">💾 ${escapeHTML(isEdit ? t('dev.btnSaveProject') : t('dev.btnAddProject'))}</button>
-        </div>
-      </div>
-    `,
-    onAction: (action) => {
-      if (action !== 'save') return 'cancel';
-      const dlg = document.getElementById('dialogContent');
-      const pathInp = dlg?.querySelector('#devDlgPath');
-      const nameInp = dlg?.querySelector('#devDlgName');
-      const iconInp = dlg?.querySelector('#devDlgIcon');
-      const notesInp = dlg?.querySelector('#devDlgNotes');
-
-      const projPath = pathInp instanceof HTMLInputElement ? pathInp.value.trim() : '';
-      const projName = nameInp instanceof HTMLInputElement ? nameInp.value.trim() : '';
-      const projIcon = iconInp instanceof HTMLInputElement ? iconInp.value.trim() || '🛠️' : '🛠️';
-      const projNotes = notesInp instanceof HTMLTextAreaElement ? notesInp.value.trim() : '';
-
-      if (!projPath) {
-        showToast(t('dev.validationPathRequired'), { type: 'warn' });
-        if (pathInp instanceof HTMLInputElement) pathInp.focus();
-        return undefined;
+  return openDevProjectMetaModal({
+    project,
+    initialPath,
+    onSaved: (savedProject, isNew) => {
+      updateNavCounts();
+      renderDevView();
+      if (isNew && savedProject?.id) {
+        void scanSingleDevProject(savedProject.id, { useJob: true, checkUpdates: true, silent: true });
       }
-      if (!projName) {
-        showToast(t('dev.validationNameRequired'), { type: 'warn' });
-        if (nameInp instanceof HTMLInputElement) nameInp.focus();
-        return undefined;
-      }
-
-      return {
-        confirmed: true,
-        path: projPath,
-        name: projName,
-        icon: projIcon,
-        notes: projNotes,
-      };
     },
   });
-
-  const dialog = document.getElementById('dialogContent');
-  if (dialog) {
-    const pathInp = dialog.querySelector('#devDlgPath');
-    const nameInp = dialog.querySelector('#devDlgName');
-    const iconInp = dialog.querySelector('#devDlgIcon');
-    const browseBtn = dialog.querySelector('#btnDevDlgBrowse');
-
-    if (nameInp instanceof HTMLInputElement) {
-      nameInp.addEventListener('input', () => {
-        nameTouched = nameInp.value.trim().length > 0;
-      });
-    }
-
-    if (pathInp instanceof HTMLInputElement) {
-      pathInp.addEventListener('input', () => {
-        if (!nameTouched && nameInp instanceof HTMLInputElement) {
-          nameInp.value = getProjectFolderBaseName(pathInp.value);
-        }
-      });
-    }
-
-    if (browseBtn instanceof HTMLButtonElement) {
-      browseBtn.addEventListener('click', async () => {
-        const currentPath = pathInp instanceof HTMLInputElement ? pathInp.value.trim() : '';
-        const picked = await window.electronAPI.selectDir({
-          title: t('dev.selectFolderTitle'),
-          defaultPath: currentPath || undefined,
-        });
-        if (!picked) return;
-        if (pathInp instanceof HTMLInputElement) pathInp.value = picked;
-        if (!nameTouched && nameInp instanceof HTMLInputElement) {
-          nameInp.value = getProjectFolderBaseName(picked);
-        }
-      });
-    }
-
-    dialog.querySelectorAll('[data-dev-emoji]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (!(btn instanceof HTMLElement) || !(iconInp instanceof HTMLInputElement)) return;
-        iconInp.value = btn.dataset.devEmoji || '🛠️';
-      });
-    });
-  }
-
-  const result = await dialogPromise;
-  if (!result || result === 'cancel' || !result.confirmed) return null;
-
-  if (isEdit && project) {
-    const res = await window.electronAPI.updateDevProject(project.id, {
-      name: result.name,
-      path: result.path,
-      icon: result.icon,
-      notes: result.notes,
-    });
-    if (!res?.success) {
-      showToast(res?.error || t('common.unknownError'), { type: 'error', duration: 6000 });
-      return null;
-    }
-    await refreshDevProjects();
-    updateNavCounts();
-    renderDevView();
-    showToast(t('dev.toastProjectUpdated', { name: res.project?.name || result.name }), { type: 'success' });
-    return res.project || null;
-  }
-
-  const res = await window.electronAPI.addDevProject({
-    name: result.name,
-    path: result.path,
-    icon: result.icon,
-    notes: result.notes,
-  });
-  if (!res?.success) {
-    showToast(res?.error || t('common.unknownError'), { type: 'error', duration: 6000 });
-    return null;
-  }
-
-  await refreshDevProjects();
-  updateNavCounts();
-  renderDevView();
-  showToast(t('dev.toastProjectAdded', { name: res.project?.name || result.name }), { type: 'success' });
-  if (res.project?.id) {
-    void scanSingleDevProject(res.project.id, { useJob: true, checkUpdates: true, silent: true });
-  }
-  return res.project || null;
 }
 
 export async function handleDevFolderDrop(folderPath) {
@@ -656,7 +545,7 @@ export function initDevView() {
     }
     const summaryEl = container.querySelector('#devProjectsCountSummary');
     if (summaryEl instanceof HTMLElement) {
-      const filtered = filterDevProjects(state.devProjects, state.devProjectSearchQuery, state.devScanByProjectId);
+      const filtered = getVisibleDevProjects();
       summaryEl.textContent = t('dev.countSummary', {
         filtered: filtered.length,
         total: state.devProjects.length,
@@ -667,6 +556,17 @@ export function initDevView() {
   container.addEventListener('change', (e) => {
     if (getSelectedDevProject()) {
       handleDevWorkspaceChange(e);
+      return;
+    }
+
+    if (e.target instanceof HTMLSelectElement) {
+      if (e.target.id === 'devProjectSortSelect') {
+        setDevProjectSortMode(e.target.value);
+        renderDevView();
+      } else if (e.target.id === 'devProjectTypeFilterSelect') {
+        setDevProjectTypeFilter(e.target.value);
+        renderDevView();
+      }
     }
   });
 
@@ -722,6 +622,7 @@ export function initDevView() {
         await scanAllDevProjects();
       } else if (act === 'clear-search') {
         state.devProjectSearchQuery = '';
+        setDevProjectTypeFilter(DEV_PROJECT_TYPE_FILTER_ALL);
         renderDevView();
       }
       return;

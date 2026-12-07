@@ -2,17 +2,21 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import type fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {
   buildDevRollbackSyncCommand,
   DEFAULT_MAX_BACKUPS_PER_PROJECT,
+  DEV_BACKUPS_DIRNAME,
   type DevBackupFileEntry,
   type DevBackupReason,
   type DevBackupSnapshot,
   detectRollbackManagersFromFiles,
   isDevBackupCandidateFile,
+  isPathInsideDirectory,
   normalizeDevBackupReason,
   normalizeDevBackupSnapshot,
+  resolveSafeDevBackupRootDir,
   sanitizeBackupDirSegment,
   selectProjectBackupFiles,
   selectSnapshotsToPrune,
@@ -26,7 +30,7 @@ import { type RunDevManagerCliOptions, runDevManagerCli } from './dev-cli.ts';
 import { getDevProject } from './dev-projects-service.ts';
 import { type ScanDevProjectOptions, scanDevProject } from './dev-scanner.ts';
 
-const BACKUPS_DIRNAME = 'dev-backups';
+const BACKUPS_DIRNAME = DEV_BACKUPS_DIRNAME;
 const SNAPSHOT_META_FILENAME = 'snapshot.json';
 const SNAPSHOT_FILES_DIRNAME = 'files';
 const GIT_STATUS_TIMEOUT_MS = 2500;
@@ -50,6 +54,10 @@ interface DevBackupGitStatus {
 
 export interface DevBackupServiceDeps {
   getDataFolderFn?: () => string;
+  getFallbackUserDataFolderFn?: () => string;
+  getLegacyDataFolderFn?: (() => string | null) | null;
+  getTempDirFn?: () => string;
+  openPathFn?: ((targetPath: string) => Promise<string>) | null;
   getProjectFn?: (projectId: string) => DevProjectRef | null;
   scanProjectFn?: (projectId: string, opts?: ScanDevProjectOptions) => Promise<DevScanLikeOutput>;
   createJobFn?: ((spec: CreateJobOptions) => JobHandle | null) | null;
@@ -81,6 +89,13 @@ export type DevBackupListResponse = {
   success: boolean;
   notFound?: boolean;
   snapshots: DevBackupSnapshot[];
+  backupDir?: string;
+  error?: string;
+};
+
+export type DevBackupOpenFolderResponse = {
+  success: boolean;
+  dir?: string;
   error?: string;
 };
 
@@ -126,6 +141,7 @@ export interface DevBackupService {
     snapshotId: string,
     opts?: RestoreDevBackupOptions
   ) => Promise<DevBackupRestoreResponse>;
+  openProjectBackupsFolder: (projectId: string) => Promise<DevBackupOpenFolderResponse>;
 }
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -243,7 +259,14 @@ function makeSnapshotId(now: number, randomUUIDFn: () => string): string {
  */
 export function createDevBackupService(deps: DevBackupServiceDeps = {}): DevBackupService {
   let getDataFolderFn: () => string =
-    typeof deps.getDataFolderFn === 'function' ? deps.getDataFolderFn : () => path.join(process.cwd(), 'data');
+    typeof deps.getDataFolderFn === 'function' ? deps.getDataFolderFn : () => path.join(os.tmpdir(), 'SoftwareKatalog');
+  let getFallbackUserDataFolderFn: () => string =
+    typeof deps.getFallbackUserDataFolderFn === 'function' ? deps.getFallbackUserDataFolderFn : () => '';
+  let getLegacyDataFolderFn: (() => string | null) | null =
+    typeof deps.getLegacyDataFolderFn === 'function' ? deps.getLegacyDataFolderFn : null;
+  let getTempDirFn: () => string = typeof deps.getTempDirFn === 'function' ? deps.getTempDirFn : () => os.tmpdir();
+  let openPathFn: ((targetPath: string) => Promise<string>) | null =
+    typeof deps.openPathFn === 'function' ? deps.openPathFn : null;
   let getProjectFn: (projectId: string) => DevProjectRef | null =
     typeof deps.getProjectFn === 'function' ? deps.getProjectFn : getDevProject;
   let scanProjectFn: (projectId: string, opts?: ScanDevProjectOptions) => Promise<DevScanLikeOutput> =
@@ -268,8 +291,28 @@ export function createDevBackupService(deps: DevBackupServiceDeps = {}): DevBack
       ? Math.trunc(deps.maxRetention)
       : DEFAULT_MAX_BACKUPS_PER_PROJECT;
 
+  const migratedLegacyProjects = new Set<string>();
+
   function configure(options: DevBackupServiceDeps = {}): void {
-    if (typeof options.getDataFolderFn === 'function') getDataFolderFn = options.getDataFolderFn;
+    if (typeof options.getDataFolderFn === 'function') {
+      getDataFolderFn = options.getDataFolderFn;
+      migratedLegacyProjects.clear();
+    }
+    if (typeof options.getFallbackUserDataFolderFn === 'function') {
+      getFallbackUserDataFolderFn = options.getFallbackUserDataFolderFn;
+      migratedLegacyProjects.clear();
+    }
+    if (typeof options.getLegacyDataFolderFn === 'function' || options.getLegacyDataFolderFn === null) {
+      getLegacyDataFolderFn = options.getLegacyDataFolderFn;
+      migratedLegacyProjects.clear();
+    }
+    if (typeof options.getTempDirFn === 'function') {
+      getTempDirFn = options.getTempDirFn;
+      migratedLegacyProjects.clear();
+    }
+    if (typeof options.openPathFn === 'function' || options.openPathFn === null) {
+      openPathFn = options.openPathFn;
+    }
     if (typeof options.getProjectFn === 'function') getProjectFn = options.getProjectFn;
     if (typeof options.scanProjectFn === 'function') scanProjectFn = options.scanProjectFn;
     if (typeof options.createJobFn === 'function' || options.createJobFn === null) createJobFn = options.createJobFn;
@@ -297,20 +340,34 @@ export function createDevBackupService(deps: DevBackupServiceDeps = {}): DevBack
     }
   }
 
-  function getBackupsRootDir(): string {
-    return path.join(getDataFolderFn(), BACKUPS_DIRNAME);
+  function getBackupsRootDir(projectPath = ''): string {
+    const resolved = resolveSafeDevBackupRootDir({
+      preferredAppDataDir: getDataFolderFn(),
+      fallbackUserDataDir: getFallbackUserDataFolderFn(),
+      tempDir: getTempDirFn(),
+      projectPath,
+      platform: process.platform,
+    });
+    return resolved.backupRootDir;
   }
 
-  function getProjectBackupsDir(projectId: string): string {
+  function getProjectBackupsDir(projectId: string, projectPath?: string): string {
     const safeProject = sanitizeBackupDirSegment(projectId);
     if (!safeProject) {
       throw new Error('Ungueltige Projekt-ID fuer Backup.');
     }
-    return path.join(getBackupsRootDir(), safeProject);
+    const resolvedProjectPath =
+      typeof projectPath === 'string' ? projectPath : String(getProjectFn(projectId)?.path || '');
+    const rootDir = getBackupsRootDir(resolvedProjectPath);
+    const projectDir = path.join(rootDir, safeProject);
+    if (resolvedProjectPath && isPathInsideDirectory(projectDir, resolvedProjectPath, process.platform)) {
+      throw new Error('Backup-Verzeichnis darf niemals innerhalb des Projektordners liegen.');
+    }
+    return projectDir;
   }
 
-  function getSnapshotDir(projectId: string, snapshotId: string): string {
-    const projectDir = getProjectBackupsDir(projectId);
+  function getSnapshotDir(projectId: string, snapshotId: string, projectPath?: string): string {
+    const projectDir = getProjectBackupsDir(projectId, projectPath);
     const safeSnap = sanitizeBackupDirSegment(snapshotId);
     if (!safeSnap || safeSnap !== snapshotId) {
       throw new Error('Ungueltige Snapshot-ID.');
@@ -322,6 +379,110 @@ export function createDevBackupService(deps: DevBackupServiceDeps = {}): DevBack
     return snapDir;
   }
 
+  async function moveSnapshotDirSafe(srcDir: string, destDir: string): Promise<boolean> {
+    try {
+      await fsp.mkdir(path.dirname(destDir), { recursive: true });
+      try {
+        await fsp.rename(srcDir, destDir);
+        return true;
+      } catch {
+        await fsp.cp(srcDir, destDir, { recursive: true, force: false, errorOnExist: false });
+        await fsp.rm(srcDir, { recursive: true, force: true });
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  async function removeDirIfEmpty(dirPath: string): Promise<void> {
+    try {
+      const remaining = await fsp.readdir(dirPath);
+      if (remaining.length === 0) {
+        await fsp.rmdir(dirPath);
+      }
+    } catch {
+      // Nicht leer oder keine Berechtigung -> unveraendert lassen
+    }
+  }
+
+  async function hasAnyValidSnapshotInDir(projectDir: string): Promise<boolean> {
+    if (!(await pathExistsAsync(projectDir))) return false;
+    try {
+      const entries = await fsp.readdir(projectDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const metaPath = path.join(projectDir, entry.name, SNAPSHOT_META_FILENAME);
+        const readRes = await readJsonWithBackupAsync<unknown>(metaPath, { fallback: null });
+        if (readRes.ok && readRes.data && normalizeDevBackupSnapshot(readRes.data)) {
+          return true;
+        }
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  /**
+   * Migriert einmalig bestehende Snapshots (ausschliesslich validierte snapshot.json-Ordner)
+   * aus dem bisherigen App-data-Ordner in den neuen zentralen App-Backup-Ordner,
+   * falls am neuen Zielort noch keine Snapshots vorliegen.
+   */
+  async function migrateLegacyProjectBackupsIfNeeded(projectId: string, targetProjectDir: string): Promise<void> {
+    if (!getLegacyDataFolderFn) return;
+    const safeProject = sanitizeBackupDirSegment(projectId);
+    if (!safeProject) return;
+    if (migratedLegacyProjects.has(safeProject)) return;
+
+    const legacyBase = String(getLegacyDataFolderFn() || '').trim();
+    if (!legacyBase) {
+      migratedLegacyProjects.add(safeProject);
+      return;
+    }
+
+    const legacyRoot = path.join(legacyBase, BACKUPS_DIRNAME);
+    const legacyProjectDir = path.join(legacyRoot, safeProject);
+    const sameDir =
+      process.platform === 'win32'
+        ? path.resolve(legacyProjectDir).toLowerCase() === path.resolve(targetProjectDir).toLowerCase()
+        : path.resolve(legacyProjectDir) === path.resolve(targetProjectDir);
+    if (sameDir || !(await pathExistsAsync(legacyProjectDir))) {
+      migratedLegacyProjects.add(safeProject);
+      return;
+    }
+
+    if (await hasAnyValidSnapshotInDir(targetProjectDir)) {
+      migratedLegacyProjects.add(safeProject);
+      return;
+    }
+
+    let entries: fs.Dirent[];
+    try {
+      entries = await fsp.readdir(legacyProjectDir, { withFileTypes: true });
+    } catch {
+      migratedLegacyProjects.add(safeProject);
+      return;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const srcSnapDir = path.join(legacyProjectDir, entry.name);
+      const metaPath = path.join(srcSnapDir, SNAPSHOT_META_FILENAME);
+      const readRes = await readJsonWithBackupAsync<unknown>(metaPath, { fallback: null });
+      const normalized = readRes.ok && readRes.data ? normalizeDevBackupSnapshot(readRes.data) : null;
+      if (!normalized || sanitizeBackupDirSegment(normalized.projectId) !== safeProject) continue;
+
+      const destSnapDir = path.join(targetProjectDir, entry.name);
+      if (await pathExistsAsync(destSnapDir)) continue;
+      await moveSnapshotDirSafe(srcSnapDir, destSnapDir);
+    }
+
+    await removeDirIfEmpty(legacyProjectDir);
+    await removeDirIfEmpty(legacyRoot);
+    migratedLegacyProjects.add(safeProject);
+  }
+
   async function readProjectSnapshotsInternal(projectId: string): Promise<DevBackupSnapshot[]> {
     let projectDir: string;
     try {
@@ -329,6 +490,7 @@ export function createDevBackupService(deps: DevBackupServiceDeps = {}): DevBack
     } catch {
       return [];
     }
+    await migrateLegacyProjectBackupsIfNeeded(projectId, projectDir);
     if (!(await pathExistsAsync(projectDir))) return [];
 
     let entries: fs.Dirent[];
@@ -398,8 +560,10 @@ export function createDevBackupService(deps: DevBackupServiceDeps = {}): DevBack
       }
 
       const now = nowFn();
+      const projectBackupDir = getProjectBackupsDir(cleanId, project.path);
+      await migrateLegacyProjectBackupsIfNeeded(cleanId, projectBackupDir);
       const snapshotId = makeSnapshotId(now, randomUUIDFn);
-      const snapDir = getSnapshotDir(cleanId, snapshotId);
+      const snapDir = getSnapshotDir(cleanId, snapshotId, project.path);
       const filesDir = path.join(snapDir, SNAPSHOT_FILES_DIRNAME);
       await fsp.mkdir(filesDir, { recursive: true });
 
@@ -461,13 +625,38 @@ export function createDevBackupService(deps: DevBackupServiceDeps = {}): DevBack
       return { success: false, snapshots: [], error: 'Keine Projekt-ID angegeben.' };
     }
     try {
+      const backupDir = getProjectBackupsDir(cleanId);
       const snapshots = await readProjectSnapshotsInternal(cleanId);
-      return { success: true, snapshots };
+      return { success: true, snapshots, backupDir };
     } catch (err: unknown) {
       return {
         success: false,
         snapshots: [],
         error: getErrorMessage(err, 'Backups konnten nicht geladen werden.'),
+      };
+    }
+  }
+
+  async function openProjectBackupsFolder(projectId: string): Promise<DevBackupOpenFolderResponse> {
+    const cleanId = String(projectId || '').trim();
+    if (!cleanId) {
+      return { success: false, error: 'Keine Projekt-ID angegeben.' };
+    }
+    try {
+      const dir = getProjectBackupsDir(cleanId);
+      await migrateLegacyProjectBackupsIfNeeded(cleanId, dir);
+      await fsp.mkdir(dir, { recursive: true });
+      if (openPathFn) {
+        const openErr = await openPathFn(dir);
+        if (openErr) {
+          return { success: false, dir, error: openErr };
+        }
+      }
+      return { success: true, dir };
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: getErrorMessage(err, 'Backup-Ordner konnte nicht geoeffnet werden.'),
       };
     }
   }
@@ -480,6 +669,8 @@ export function createDevBackupService(deps: DevBackupServiceDeps = {}): DevBack
     }
 
     try {
+      const projectDir = getProjectBackupsDir(cleanProjectId);
+      await migrateLegacyProjectBackupsIfNeeded(cleanProjectId, projectDir);
       const snapDir = getSnapshotDir(cleanProjectId, cleanSnapId);
       if (!(await pathExistsAsync(snapDir))) {
         return { success: false, notFound: true, error: 'Backup-Snapshot nicht gefunden.' };
@@ -750,7 +941,9 @@ export function createDevBackupService(deps: DevBackupServiceDeps = {}): DevBack
 
     let snapDir: string;
     try {
-      snapDir = getSnapshotDir(cleanProjectId, cleanSnapId);
+      const projectDir = getProjectBackupsDir(cleanProjectId, project.path);
+      await migrateLegacyProjectBackupsIfNeeded(cleanProjectId, projectDir);
+      snapDir = getSnapshotDir(cleanProjectId, cleanSnapId, project.path);
     } catch (err: unknown) {
       return { success: false, error: getErrorMessage(err, 'Ungueltige Snapshot-ID.') };
     }
@@ -938,6 +1131,7 @@ export function createDevBackupService(deps: DevBackupServiceDeps = {}): DevBack
     listProjectBackups,
     deleteProjectBackup,
     restoreProjectBackup,
+    openProjectBackupsFolder,
   };
 }
 
@@ -958,3 +1152,5 @@ export const restoreProjectBackup = (
   snapshotId: string,
   opts?: RestoreDevBackupOptions
 ): Promise<DevBackupRestoreResponse> => defaultBackupService.restoreProjectBackup(projectId, snapshotId, opts);
+export const openProjectBackupsFolder = (projectId: string): Promise<DevBackupOpenFolderResponse> =>
+  defaultBackupService.openProjectBackupsFolder(projectId);
