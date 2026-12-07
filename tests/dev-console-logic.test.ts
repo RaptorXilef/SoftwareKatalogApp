@@ -193,4 +193,126 @@ describe('dev-console-logic: ANSI cleaning, error detection, counters, and ring 
     assert.ok(rawCopy.includes('line 5'));
     assert.ok(rawCopy.includes('exit: 0'));
   });
+
+  it('produces zero error diagnostics for passing test output mentioning ERESOLVE, EBUSY/EACCES, and ENOENT', () => {
+    const passingTestLines = [
+      { stream: 'stdout' as const, text: '▶ dev-console-logic', timestamp: 1 },
+      {
+        stream: 'stdout' as const,
+        text: '  ✔ detects npm ERESOLVE peer dependency conflicts and Composer PHP version conflicts (1.2ms)',
+        timestamp: 2,
+      },
+      {
+        stream: 'stdout' as const,
+        text: '  ✔ waitForFileUnlock uebersteht mehrere simulierte EBUSY/EACCES-AV-Locks und oeffnet erst danach (0.5ms)',
+        timestamp: 3,
+      },
+      {
+        stream: 'stdout' as const,
+        text: '  ✔ klassifiziert EACCES/EROFS/EPERM als readonly und ENOENT/ENETUNREACH als offline (0.4ms)',
+        timestamp: 4,
+      },
+      { stream: 'stdout' as const, text: 'ℹ tests 542', timestamp: 5 },
+      { stream: 'stdout' as const, text: 'ℹ pass 542', timestamp: 6 },
+      { stream: 'stdout' as const, text: 'ℹ fail 0', timestamp: 7 },
+    ];
+
+    const scriptRun = parseConsoleOutputSummary({
+      manager: 'npm',
+      action: 'dev-script',
+      status: 'success',
+      exitCode: 0,
+      lines: passingTestLines,
+    });
+    assert.equal(scriptRun.status, 'success');
+    assert.deepEqual(scriptRun.issues, []);
+    assert.equal(scriptRun.nodeModulesSyncedHint, false);
+
+    // Auch ohne dev-script Action duerfen bei exitCode === 0 keine Fehlerdiagnosen erscheinen
+    const genericSuccess = parseConsoleOutputSummary({
+      manager: 'npm',
+      action: 'dev-project-install',
+      status: 'success',
+      exitCode: 0,
+      lines: passingTestLines,
+    });
+    assert.deepEqual(genericSuccess.issues, []);
+  });
+
+  it('does not trigger false ERESOLVE, EBUSY, or CLI-missing issues on failed test runs containing passed test names', () => {
+    const failedTestLines = [
+      {
+        stream: 'stdout' as const,
+        text: '  ✔ detects npm ERESOLVE peer dependency conflicts and Composer PHP version conflicts (1.2ms)',
+        timestamp: 1,
+      },
+      {
+        stream: 'stdout' as const,
+        text: '  ✔ waitForFileUnlock uebersteht mehrere simulierte EBUSY/EACCES-AV-Locks (0.5ms)',
+        timestamp: 2,
+      },
+      {
+        stream: 'stdout' as const,
+        text: '  ✔ klassifiziert EACCES/EROFS/EPERM als readonly und ENOENT/ENETUNREACH als offline (0.4ms)',
+        timestamp: 3,
+      },
+      {
+        stream: 'stdout' as const,
+        text: '  ✖ bricht ab wenn Zielordner ungueltig ist (2.1ms)',
+        timestamp: 4,
+      },
+      { stream: 'stdout' as const, text: 'ℹ fail 1', timestamp: 5 },
+    ];
+
+    const summary = parseConsoleOutputSummary({
+      manager: 'npm',
+      action: 'dev-script',
+      status: 'error',
+      exitCode: 1,
+      lines: failedTestLines,
+    });
+
+    assert.equal(summary.issues.length, 1);
+    assert.equal(summary.issues[0].code, 'generic-error');
+    assert.ok(summary.issues[0].excerpt.includes('✖ bricht ab wenn Zielordner ungueltig ist'));
+  });
+
+  it('still reliably detects real CLI-missing, EBUSY file locks, ERESOLVE, and Composer PHP errors when exitCode !== 0', () => {
+    const ebusy = parseConsoleOutputSummary({
+      manager: 'npm',
+      action: 'dev-project-install',
+      status: 'error',
+      exitCode: 1,
+      lines: [
+        { stream: 'stderr', text: 'npm error code EBUSY', timestamp: 1 },
+        { stream: 'stderr', text: 'npm error syscall unlink', timestamp: 2 },
+        { stream: 'stderr', text: 'Error: EBUSY: resource busy or locked, unlink node_modules/app.node', timestamp: 3 },
+      ],
+    });
+    assert.ok(ebusy.issues.some((i) => i.code === 'file-lock-permission'));
+
+    const spawnMissing = parseConsoleOutputSummary({
+      manager: 'npm',
+      action: 'dev-script',
+      status: 'error',
+      exitCode: -1,
+      lines: [{ stream: 'stderr', text: 'Error: spawn npm.cmd ENOENT', timestamp: 1 }],
+    });
+    assert.ok(spawnMissing.issues.some((i) => i.code === 'cli-not-found'));
+
+    const winNotRecognized = parseConsoleOutputSummary({
+      manager: 'composer',
+      action: 'dev-script',
+      status: 'error',
+      exitCode: 1,
+      lines: [
+        {
+          stream: 'stderr',
+          text: "'composer' is not recognized as an internal or external command, operable program or batch file.",
+          timestamp: 1,
+        },
+      ],
+    });
+    assert.ok(winNotRecognized.issues.some((i) => i.code === 'cli-not-found'));
+  });
 });

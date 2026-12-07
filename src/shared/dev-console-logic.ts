@@ -188,7 +188,15 @@ interface IssueRule {
   titleKey: string;
   hintKey: string;
   pattern: RegExp;
+  stderrOnly?: boolean;
+  packageManagerOnly?: boolean;
 }
+
+const IGNORABLE_DIAGNOSTIC_LINE_RE =
+  /^\s*(?:[✔✓▶ℹ•]|PASS\b|SKIP\b|TODO\b|ok(?:\s+\d+|\s+-\s|\s*$)|#\s*(?:tests|pass|fail|cancelled|skipped|todo|suites|subtest|duration_ms)\b)/;
+
+const SCRIPT_FAILURE_LINE_RE =
+  /^\s*(?:[✖✗×]|FAIL\b|ERROR\b|ERR!|npm\s+(?:ERR!|error)\b|AssertionError\b|TypeError\b|ReferenceError\b|SyntaxError\b|Error:|TS\d{4}:)/i;
 
 const ISSUE_RULES: readonly IssueRule[] = [
   {
@@ -196,40 +204,45 @@ const ISSUE_RULES: readonly IssueRule[] = [
     severity: 'error',
     titleKey: 'dev.console.issuePeerConflictTitle',
     hintKey: 'dev.console.issuePeerConflictHint',
+    packageManagerOnly: true,
     pattern:
-      /\bERESOLVE\b|unable to resolve dependency tree|conflicting peer dependency|could not resolve dependency|ERR_PNPM_PEER_DEP_ISSUES/i,
+      /(?:npm\s+(?:ERR!|error)\s+(?:code\s+)?ERESOLVE\b|\bERESOLVE\s+(?:unable to resolve|could not resolve|overriding peer dependency)\b|\bERR_PNPM_PEER_DEP_ISSUES\b|(?:^|\s)(?:unable to resolve dependency tree|conflicting peer dependency|could not resolve dependency)\b)/i,
   },
   {
     code: 'php-platform-conflict',
     severity: 'error',
     titleKey: 'dev.console.issuePhpConflictTitle',
     hintKey: 'dev.console.issuePhpConflictHint',
+    packageManagerOnly: true,
     pattern:
-      /requires php\s+[^\n]+|your php version\s*\([^)]+\)\s*does not satisfy|requires ext-[a-z0-9_-]+|your requirements could not be resolved to an installable set/i,
+      /requires php\s+(?:>=?|<=?|\^|~|\d)[^\n]+|your php version\s*\([^)]+\)\s*does not satisfy|requires ext-[a-z0-9_-]+\s+\S|your requirements could not be resolved to an installable set/i,
   },
   {
     code: 'package-not-found',
     severity: 'error',
     titleKey: 'dev.console.issueNotFoundTitle',
     hintKey: 'dev.console.issueNotFoundHint',
+    packageManagerOnly: true,
     pattern:
-      /\bE404\b|404 Not Found|is not in this registry|could not find package|no matching distribution found|ERR_PNPM_FETCH_404/i,
+      /(?:npm\s+(?:ERR!|error)\s+(?:code\s+)?E404\b|\bERR_PNPM_FETCH_404\b|404 Not Found\s*-\s*(?:GET|PUT|POST)|is not in this registry|could not find package\b|no matching distribution found\b)/i,
   },
   {
     code: 'network-error',
     severity: 'error',
     titleKey: 'dev.console.issueNetworkTitle',
     hintKey: 'dev.console.issueNetworkHint',
+    packageManagerOnly: true,
     pattern:
-      /\b(?:ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN)\b|network request failed|cURL error \d+|could not resolve host|getaddrinfo/i,
+      /(?:(?:Error:|npm\s+(?:ERR!|error)\s+(?:code\s+)?|errno\s+-?\d+[^\n]*|request to [^\n]+ failed[^\n]*)\b(?:ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN)\b|getaddrinfo\s+(?:ENOTFOUND|EAI_AGAIN)|network request failed|cURL error \d+|could not resolve host)/i,
   },
   {
     code: 'lockfile-error',
     severity: 'error',
     titleKey: 'dev.console.issueLockfileTitle',
     hintKey: 'dev.console.issueLockfileHint',
+    packageManagerOnly: true,
     pattern:
-      /composer\.lock is not up to date|ERR_PNPM_OUTDATED_LOCKFILE|frozen-lockfile|lockfile.*(?:out of date|corrupt|mismatch)|integrity checksum failed|\bEINTEGRITY\b/i,
+      /composer\.lock is not up to date|\bERR_PNPM_OUTDATED_LOCKFILE\b|npm\s+(?:ERR!|error)\s+(?:code\s+)?EINTEGRITY\b|integrity checksum failed|cannot install with "?frozen-lockfile"?|your lockfile needs to be updated|lockfile.*(?:out of date|corrupt|mismatch)/i,
   },
   {
     code: 'file-lock-permission',
@@ -237,31 +250,56 @@ const ISSUE_RULES: readonly IssueRule[] = [
     titleKey: 'dev.console.issueFileLockTitle',
     hintKey: 'dev.console.issueFileLockHint',
     pattern:
-      /\b(?:EPERM|EACCES|EBUSY)\b|access is denied|permission denied|being used by another process|failed to open stream/i,
+      /(?:(?:Error:|npm\s+(?:ERR!|error)\s+(?:code\s+)?|syscall\s+(?:open|unlink|rename|mkdir|rmdir|lstat|stat)\b|errno\s+-?\d+)[^\n]*\b(?:EPERM|EACCES|EBUSY)\b|\b(?:EPERM|EACCES|EBUSY):\s*(?:operation not permitted|permission denied|resource busy or locked)|(?:^|\s)(?:access is denied|zugriff verweigert|permission denied|being used by another process|failed to open stream)\b)/i,
   },
   {
     code: 'cli-not-found',
     severity: 'error',
     titleKey: 'dev.console.issueCliMissingTitle',
     hintKey: 'dev.console.issueCliMissingHint',
-    pattern: /\bENOENT\b|ist auf diesem PC nicht verfuegbar|not recognized as an internal or external command/i,
+    pattern:
+      /\bspawn\s+\S+\s+ENOENT\b|ist auf diesem PC nicht verfuegbar|not recognized as an internal or external command|wird nicht als interner oder externer Befehl|command not found\b|executable not found\b|\bENOENT\b[^\n]*(?:spawn|not found in PATH)/i,
   },
   {
     code: 'timeout',
     severity: 'error',
     titleKey: 'dev.console.issueTimeoutTitle',
     hintKey: 'dev.console.issueTimeoutHint',
-    pattern: /\bETIMEDOUT\b|zeitueberschreitung|zeitüberschreitung|timed out/i,
+    pattern:
+      /(?:(?:Error:|npm\s+(?:ERR!|error)\s+(?:code\s+)?)ETIMEDOUT\b|zeitueberschreitung|zeitüberschreitung|command timed out|operation timed out|request timed out)/i,
   },
 ];
 
-function findExcerptForPattern(lines: readonly DevConsoleLine[], pattern: RegExp): string {
+function isIgnorableDiagnosticLine(line: DevConsoleLine): boolean {
+  const trimmed = line.text.trim();
+  if (!trimmed) return true;
+  return IGNORABLE_DIAGNOSTIC_LINE_RE.test(trimmed);
+}
+
+function findMatchingDiagnosticLine(lines: readonly DevConsoleLine[], rule: IssueRule): string {
   for (const line of lines) {
-    if (pattern.test(line.text)) {
+    if (rule.stderrOnly && line.stream !== 'stderr') continue;
+    if (rule.pattern.test(line.text)) {
       return line.text.trim().slice(0, 220);
     }
   }
   return '';
+}
+
+function pickGenericErrorExcerpt(lines: readonly DevConsoleLine[], exitCode: number | null): string {
+  const firstExplicitFailure = lines.find((l) => !isIgnorableDiagnosticLine(l) && SCRIPT_FAILURE_LINE_RE.test(l.text));
+  if (firstExplicitFailure) {
+    return firstExplicitFailure.text.trim().slice(0, 220);
+  }
+  const lastStderr = [...lines].reverse().find((l) => l.stream === 'stderr' && !isIgnorableDiagnosticLine(l));
+  if (lastStderr) {
+    return lastStderr.text.trim().slice(0, 220);
+  }
+  const lastMeaningful = [...lines].reverse().find((l) => !isIgnorableDiagnosticLine(l));
+  if (lastMeaningful) {
+    return lastMeaningful.text.trim().slice(0, 220);
+  }
+  return `Exit code ${exitCode ?? -1}`;
 }
 
 function parsePackageCounters(manager: string, fullText: string): DevConsoleCounters {
@@ -358,25 +396,35 @@ export function parseConsoleOutputSummary(params: {
 }): DevConsoleParsedSummary {
   const { manager, action = '', lines, status, exitCode = null, cancelled = false } = params;
   const mgr = String(manager || '').toLowerCase();
-  const fullText = lines.map((l) => l.text).join('\n');
-  const counters = parsePackageCounters(mgr, fullText);
+  const isAuditAction = action === 'dev-audit' || action === 'audit';
+  const isScriptAction = action === 'dev-script';
+  const diagnosticLines = lines.filter((line) => !isIgnorableDiagnosticLine(line));
+  const fullText = diagnosticLines.map((l) => l.text).join('\n');
+  const counters = isScriptAction ? createEmptyCounters() : parsePackageCounters(mgr, fullText);
   const issues: DevConsoleDetectedIssue[] = [];
   const seenCodes = new Set<DevConsoleIssueCode>();
 
-  for (const rule of ISSUE_RULES) {
-    if (rule.pattern.test(fullText) && !seenCodes.has(rule.code)) {
-      seenCodes.add(rule.code);
-      issues.push({
-        code: rule.code,
-        severity: rule.severity,
-        titleKey: rule.titleKey,
-        hintKey: rule.hintKey,
-        excerpt: findExcerptForPattern(lines, rule.pattern),
-      });
+  // Fatal-Fehlerdiagnosen nur bei echtem Fehlschlag (niemals bei exitCode === 0, Abbruch oder laufendem Stream)
+  const isFailedRun = !cancelled && status === 'error' && exitCode !== 0;
+  if (isFailedRun) {
+    for (const rule of ISSUE_RULES) {
+      if (isScriptAction && rule.packageManagerOnly) continue;
+      if (seenCodes.has(rule.code)) continue;
+      const excerpt = findMatchingDiagnosticLine(diagnosticLines, rule);
+      if (excerpt) {
+        seenCodes.add(rule.code);
+        issues.push({
+          code: rule.code,
+          severity: rule.severity,
+          titleKey: rule.titleKey,
+          hintKey: rule.hintKey,
+          excerpt,
+        });
+      }
     }
   }
 
-  if (counters.vulnerabilities > 0 && !seenCodes.has('audit-vulnerabilities')) {
+  if (!isScriptAction && counters.vulnerabilities > 0 && !seenCodes.has('audit-vulnerabilities')) {
     seenCodes.add('audit-vulnerabilities');
     issues.push({
       code: 'audit-vulnerabilities',
@@ -387,21 +435,18 @@ export function parseConsoleOutputSummary(params: {
     });
   }
 
-  const isAuditAction = action === 'dev-audit' || action === 'audit';
-  if (status === 'error' && issues.length === 0 && !isAuditAction) {
-    const lastErrLine =
-      [...lines].reverse().find((l) => l.stream === 'stderr' && l.text.trim()) ||
-      [...lines].reverse().find((l) => l.text.trim());
+  if (isFailedRun && issues.length === 0 && !isAuditAction) {
     issues.push({
       code: 'generic-error',
       severity: 'error',
       titleKey: 'dev.console.issueGenericTitle',
       hintKey: 'dev.console.issueGenericHint',
-      excerpt: lastErrLine ? lastErrLine.text.trim().slice(0, 220) : `Exit code ${exitCode ?? -1}`,
+      excerpt: pickGenericErrorExcerpt(lines, exitCode),
     });
   }
 
   const vendorSyncedHint =
+    !isScriptAction &&
     mgr === 'composer' &&
     status === 'success' &&
     (/-\s*(?:Installing|Upgrading|Downgrading|Removing)\s+|Generating (?:optimized )?autoload files|Nothing to install, update or remove|vendor\/ synced/i.test(
@@ -412,6 +457,7 @@ export function parseConsoleOutputSummary(params: {
       counters.removed > 0);
 
   const nodeModulesSyncedHint =
+    !isScriptAction &&
     (mgr === 'npm' || mgr === 'pnpm' || mgr === 'yarn' || mgr === 'bun') &&
     status === 'success' &&
     (/\b(?:added|changed|removed)\s+\d+\s+packages?\b|\bup to date\b|Done in \d|packages? installed|node_modules\/ synced/i.test(
