@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.42.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.41.0...v1.42.0) (2026-12-07)
+
+### 🚀 Features
+
+* **dev-graph:** add 600% cursor zoom, fullscreen overlay, and synchronized SVG legend ([a97e9ed](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/a97e9ed7df65aeea23a9229ee600a2bda8589016))
+* **dev:** add automatic manifest backups, 1-click rollback, update staging cart, and dry-run preview ([eaedb77](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/eaedb77feaf4861e1ab9cb0102bbf62b2167e36e))
+* **dev:** add live console, manager filter, project actions, and Composer vendor sync audit ([d23e985](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/d23e985f258e88eba33efff707c6965abafea692))
+* **dev:** add manifest scripts runner, overrides editor, and scope advisor ([a067e85](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/a067e858095295c41074c681021752ae857fc26e))
+
+### 🐛 Bug Fixes
+
+* **dev-console:** prevent false-positive error diagnostics on test and script output ([ad6bca7](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/ad6bca7362b60b2e5f7395a59d181ce1db9d8dbd))
+
+### 🧹 Chore / Maintenance
+
+* update some node.js packages ([0ab28a5](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/0ab28a5a5b4c567b2527a9ac25b02a0ba798785c))
+
 ## [1.41.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.40.3...v1.41.0) (2026-12-06)
 
 ### 🚀 Features
