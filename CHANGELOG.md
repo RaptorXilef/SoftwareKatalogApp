@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.43.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.42.0...v1.43.0) (2026-12-07)
+
+### 🚀 Features
+
+* **dev:** relocate backups to safe app folder and add project sorting, icons, and reusable types ([74b0342](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/74b0342fb16bd3d075c3a3f1da7d68d1e55a5a13))
+
 ## [1.42.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.41.0...v1.42.0) (2026-12-07)
 
 ### 🚀 Features
