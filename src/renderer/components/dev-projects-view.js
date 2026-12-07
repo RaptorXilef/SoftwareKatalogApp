@@ -21,6 +21,7 @@ import {
 import { getI18nLocale, t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
 import { scheduleDevConsolePatch } from './dev-console-panel.ts';
+import { closeDevGraphFullscreenIfOpen, syncDevGraphAfterRender } from './dev-graph-view.ts';
 import {
   handleDevWorkspaceChange,
   handleDevWorkspaceClick,
@@ -614,7 +615,9 @@ export function renderDevView() {
     renderDevWorkspace(container, selectedProject);
   } else {
     state.devSelectedProjectId = null;
+    closeDevGraphFullscreenIfOpen();
     renderDevOverview(container);
+    syncDevGraphAfterRender();
   }
 }
 
@@ -633,7 +636,9 @@ export function initDevView() {
   const container = document.getElementById('devView');
   if (!container) return;
 
-  setupDevWorkspaceGraphInteractions(container);
+  setupDevWorkspaceGraphInteractions(container, () => {
+    renderDevView();
+  });
 
   container.addEventListener('input', (e) => {
     if (getSelectedDevProject()) {

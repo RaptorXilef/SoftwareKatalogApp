@@ -157,7 +157,7 @@ export interface BuildDevDependencyGraphOptions extends FilterDevDependenciesOpt
   maxNodes?: number;
 }
 
-interface DevDependencyGraphNode {
+export interface DevDependencyGraphNode {
   id: string;
   kind: 'project' | 'package';
   name: string;
@@ -175,7 +175,7 @@ interface DevDependencyGraphNode {
   requires: string[];
 }
 
-interface DevDependencyGraphEdge {
+export interface DevDependencyGraphEdge {
   from: string;
   to: string;
   cyclic: boolean;

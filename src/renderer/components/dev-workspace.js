@@ -6,7 +6,6 @@ import {
 } from '../../shared/dev-bundles-logic.ts';
 import { buildDevProjectCommand } from '../../shared/dev-projects-logic.ts';
 import {
-  buildDevDependencyGraph,
   buildDevDependencyTree,
   buildDevManagerFilterOptions,
   buildDevUpdateKey,
@@ -47,6 +46,16 @@ import { t } from '../utils/i18n.ts';
 import { escapeHTML } from '../utils/sanitize.ts';
 import { handleDevConsoleChange, handleDevConsoleClick, renderDevConsolePanelHtml } from './dev-console-panel.ts';
 import {
+  closeDevGraphFullscreenIfOpen,
+  handleDevGraphChange,
+  handleDevGraphClick,
+  handleDevGraphInput,
+  markDevGraphNeedsAutoFit,
+  renderDevGraphHtml,
+  setupDevGraphInteractions,
+  syncDevGraphAfterRender,
+} from './dev-graph-view.ts';
+import {
   confirmGuidedScopeSwitchDialog,
   getScopeToggleButtonLabel,
   getVisibleManifestScripts,
@@ -68,7 +77,6 @@ import {
 import { showToast } from './toast.ts';
 
 let discoverSearchSeq = 0;
-let suppressNextGraphClick = false;
 
 function getSemverTierOptions(upd) {
   const opts = upd?.semverOptions;
@@ -781,337 +789,22 @@ function renderDependenciesTreeHtml(project, scan) {
   `;
 }
 
-function applyGraphTransformDom() {
-  const g = document.getElementById('devGraphTransformGroup');
-  if (!g) return;
-  const tr = state.devWorkspace.depsGraphTransform || { x: 0, y: 0, scale: 1 };
-  g.setAttribute('transform', `translate(${tr.x} ${tr.y}) scale(${tr.scale})`);
+export function setupDevWorkspaceGraphInteractions(container, onExitFullscreen) {
+  setupDevGraphInteractions(container, onExitFullscreen);
 }
 
-function applyGraphNodeHighlightDom(activeId) {
-  const svg = document.getElementById('devGraphSvg');
-  if (!svg) return;
-  const cleanId = String(activeId || '').trim();
-  const pinnedId = state.devWorkspace.depsGraphSelectedId || '';
-  const related = new Set();
-
-  if (cleanId) {
-    related.add(cleanId);
-    for (const edge of svg.querySelectorAll('.dev-graph-edge')) {
-      const from = edge.getAttribute('data-from') || '';
-      const to = edge.getAttribute('data-to') || '';
-      if (from === cleanId) related.add(to);
-      if (to === cleanId) related.add(from);
-    }
+function rerenderDepsListHost(project, scan) {
+  const listHost = document.getElementById('devWsListHost');
+  if (listHost) {
+    listHost.innerHTML = renderDependenciesContentHtml(project, scan);
   }
-
-  for (const edge of svg.querySelectorAll('.dev-graph-edge')) {
-    const from = edge.getAttribute('data-from') || '';
-    const to = edge.getAttribute('data-to') || '';
-    const active = Boolean(cleanId && (from === cleanId || to === cleanId));
-    edge.classList.toggle('is-highlighted', active);
-    edge.classList.toggle('is-dimmed', Boolean(cleanId && !active));
-    edge.setAttribute('marker-end', active ? 'url(#devGraphArrowActive)' : 'url(#devGraphArrow)');
-  }
-
-  let activeNodeEl = null;
-  for (const nodeEl of svg.querySelectorAll('.dev-graph-node')) {
-    const nid = nodeEl.getAttribute('data-graph-node-id') || '';
-    if (nid === cleanId) activeNodeEl = nodeEl;
-    nodeEl.classList.toggle('is-selected', Boolean(pinnedId && nid === pinnedId));
-    nodeEl.classList.toggle('is-highlighted', Boolean(cleanId && related.has(nid)));
-    nodeEl.classList.toggle('is-dimmed', Boolean(cleanId && !related.has(nid)));
-  }
-
-  const infoBar = document.getElementById('devGraphInfoBar');
-  if (infoBar) {
-    if (activeNodeEl) {
-      infoBar.innerHTML = buildGraphNodeInfoHtml({
-        id: cleanId,
-        kind: activeNodeEl.getAttribute('data-graph-node-kind') || 'package',
-        name: activeNodeEl.getAttribute('data-graph-node-name') || cleanId,
-        version: activeNodeEl.getAttribute('data-graph-node-ver') || '',
-        manager: activeNodeEl.getAttribute('data-graph-node-mgr') || '',
-        license: activeNodeEl.getAttribute('data-graph-node-lic') || '',
-        requiredBy: Array(Number(activeNodeEl.getAttribute('data-graph-reqby-count') || 0)),
-        requires: Array(Number(activeNodeEl.getAttribute('data-graph-req-count') || 0)),
-      });
-    } else {
-      infoBar.innerHTML = buildGraphNodeInfoHtml(null);
-    }
-  }
-}
-
-export function setupDevWorkspaceGraphInteractions(container) {
-  if (!(container instanceof HTMLElement)) return;
-  let dragState = null;
-
-  container.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || !(e.target instanceof Element)) return;
-    const viewport = e.target.closest('.dev-graph-viewport');
-    if (!(viewport instanceof HTMLElement)) return;
-    const tr = state.devWorkspace.depsGraphTransform || { x: 0, y: 0, scale: 1 };
-    dragState = {
-      viewport,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: tr.x,
-      origY: tr.y,
-      moved: false,
-    };
-  });
-
-  window.addEventListener('mousemove', (e) => {
-    if (!dragState) return;
-    const dx = e.clientX - dragState.startX;
-    const dy = e.clientY - dragState.startY;
-    if (!dragState.moved && Math.hypot(dx, dy) > 3) {
-      dragState.moved = true;
-      dragState.viewport.classList.add('is-panning');
-    }
-    if (!dragState.moved) return;
-    const svg = document.getElementById('devGraphSvg');
-    let ratio = 1;
-    if (svg instanceof SVGSVGElement) {
-      const rect = svg.getBoundingClientRect();
-      const vb = svg.viewBox?.baseVal;
-      if (vb?.width && rect.width) {
-        ratio = Math.max(vb.width / rect.width, vb.height / rect.height);
-      }
-    }
-    const prev = state.devWorkspace.depsGraphTransform || { x: 0, y: 0, scale: 1 };
-    state.devWorkspace.depsGraphTransform = {
-      ...prev,
-      x: Math.round(dragState.origX + dx * ratio),
-      y: Math.round(dragState.origY + dy * ratio),
-    };
-    applyGraphTransformDom();
-  });
-
-  window.addEventListener('mouseup', () => {
-    if (!dragState) return;
-    dragState.viewport.classList.remove('is-panning');
-    if (dragState.moved) {
-      suppressNextGraphClick = true;
-      setTimeout(() => {
-        suppressNextGraphClick = false;
-      }, 0);
-    }
-    dragState = null;
-  });
-
-  container.addEventListener(
-    'wheel',
-    (e) => {
-      if (!(e.target instanceof Element)) return;
-      const viewport = e.target.closest('.dev-graph-viewport');
-      if (!(viewport instanceof HTMLElement)) return;
-      e.preventDefault();
-      const prev = state.devWorkspace.depsGraphTransform || { x: 0, y: 0, scale: 1 };
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      const nextScale = Math.max(0.25, Math.min(3, Number((prev.scale * factor).toFixed(3))));
-      state.devWorkspace.depsGraphTransform = { ...prev, scale: nextScale };
-      applyGraphTransformDom();
-    },
-    { passive: false }
-  );
-
-  container.addEventListener('mouseover', (e) => {
-    if (!(e.target instanceof Element)) return;
-    const nodeEl = e.target.closest('[data-graph-node-id]');
-    if (!nodeEl || !e.target.closest('.dev-graph-viewport')) return;
-    const nid = nodeEl.getAttribute('data-graph-node-id') || '';
-    if (nid) applyGraphNodeHighlightDom(nid);
-  });
-
-  container.addEventListener('mouseout', (e) => {
-    if (!(e.target instanceof Element)) return;
-    const nodeEl = e.target.closest('[data-graph-node-id]');
-    if (!nodeEl || !e.target.closest('.dev-graph-viewport')) return;
-    const related = e.relatedTarget instanceof Element ? e.relatedTarget.closest('[data-graph-node-id]') : null;
-    if (related === nodeEl) return;
-    applyGraphNodeHighlightDom(state.devWorkspace.depsGraphSelectedId || '');
-  });
-}
-
-function buildGraphNodeInfoHtml(node) {
-  if (!node) {
-    return `<span class="muted">${escapeHTML(t('dev.workspace.graphInfoHint'))}</span>`;
-  }
-  const mgrMeta = node.manager ? getDevManagerMeta(node.manager) : null;
-  const reqByCount = Array.isArray(node.requiredBy) ? node.requiredBy.length : 0;
-  const reqCount = Array.isArray(node.requires) ? node.requires.length : 0;
-  return `
-    <div class="dev-graph-info-meta">
-      <strong>${escapeHTML(node.name)}</strong>
-      ${node.version ? `<span class="card-chip">v${escapeHTML(node.version)}</span>` : ''}
-      ${mgrMeta ? `<span class="provider-badge ${escapeHTML(mgrMeta.badgeClass)}">${escapeHTML(mgrMeta.label)}</span>` : ''}
-      ${node.license ? `<span class="dev-license-badge">${escapeHTML(node.license)}</span>` : ''}
-    </div>
-    <span class="muted">
-      ${
-        node.kind === 'project'
-          ? escapeHTML(t('dev.workspace.graphProjectRoot'))
-          : escapeHTML(t('dev.workspace.graphNodeRelations', { requiredBy: reqByCount, requires: reqCount }))
-      }
-    </span>
-  `;
-}
-
-function truncateGraphText(text, maxLen = 22) {
-  const s = String(text || '');
-  return s.length > maxLen ? `${s.slice(0, maxLen - 3)}...` : s;
-}
-
-function renderDependenciesGraphHtml(project, scan) {
-  const ws = state.devWorkspace;
-  const managerFilter = getEffectiveManagerFilter(scan);
-  const allDeps = Array.isArray(scan?.dependencies) ? scan.dependencies : [];
-
-  if (allDeps.length === 0) {
-    return `
-      <div class="dev-empty">
-        <h3>${escapeHTML(t('dev.workspace.depsEmptyTitle'))}</h3>
-        <p class="muted">${escapeHTML(t('dev.workspace.depsEmptyDesc'))}</p>
-      </div>
-    `;
-  }
-
-  const graph = buildDevDependencyGraph(allDeps, {
-    projectName: project.name,
-    managerFilter,
-    directFilter: ws.depsDirectFilter,
-    query: ws.depsQuery,
-    focusNodeKey: ws.depsGraphFocusKey,
-    maxNodes: 80,
-  });
-
-  if (graph.nodes.length <= 1) {
-    return `<div class="dev-empty"><p class="muted">${escapeHTML(t('dev.workspace.depsNoMatches'))}</p></div>`;
-  }
-
-  const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
-  const selectedId = ws.depsGraphSelectedId && nodeMap.has(ws.depsGraphSelectedId) ? ws.depsGraphSelectedId : '';
-  const selectedNode = selectedId ? nodeMap.get(selectedId) : null;
-
-  const relatedIds = new Set();
-  if (selectedId) {
-    relatedIds.add(selectedId);
-    for (const edge of graph.edges) {
-      if (edge.from === selectedId) relatedIds.add(edge.to);
-      if (edge.to === selectedId) relatedIds.add(edge.from);
-    }
-  }
-
-  const tr = ws.depsGraphTransform || { x: 0, y: 0, scale: 1 };
-  const edgesSvg = graph.edges
-    .map((edge) => {
-      const fromNode = nodeMap.get(edge.from);
-      const toNode = nodeMap.get(edge.to);
-      if (!fromNode || !toNode) return '';
-      const x1 = fromNode.x + fromNode.w;
-      const y1 = fromNode.y + Math.round(fromNode.h / 2);
-      const x2 = toNode.x;
-      const y2 = toNode.y + Math.round(toNode.h / 2);
-      const dx = Math.max(40, Math.abs(x2 - x1) * 0.5);
-      const pathD = edge.cyclic
-        ? `M ${x1} ${y1} C ${x1 + 50} ${y1 - 60}, ${x2 - 50} ${y2 - 60}, ${x2} ${y2}`
-        : `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-
-      const isEdgeActive = selectedId && (edge.from === selectedId || edge.to === selectedId);
-      const cls = ['dev-graph-edge', edge.cyclic ? 'is-cyclic' : ''];
-      if (selectedId) cls.push(isEdgeActive ? 'is-highlighted' : 'is-dimmed');
-
-      return `<path class="${cls.filter(Boolean).join(' ')}" data-from="${escapeHTML(edge.from)}" data-to="${escapeHTML(edge.to)}" d="${pathD}" marker-end="${isEdgeActive ? 'url(#devGraphArrowActive)' : 'url(#devGraphArrow)'}"></path>`;
-    })
-    .join('');
-
-  const nodesSvg = graph.nodes
-    .map((node) => {
-      const cls = ['dev-graph-node', `is-${node.kind}`, node.direct ? 'is-direct' : ''];
-      if (selectedId) {
-        if (node.id === selectedId) cls.push('is-selected', 'is-highlighted');
-        else if (relatedIds.has(node.id)) cls.push('is-highlighted');
-        else cls.push('is-dimmed');
-      }
-      const subtitle =
-        node.kind === 'project'
-          ? t('dev.workspace.graphProjectRoot')
-          : `${node.version ? `v${node.version}` : ''}${node.manager ? ` · ${node.manager}` : ''}`;
-
-      return `
-        <g
-          class="${cls.filter(Boolean).join(' ')}"
-          data-graph-node-id="${escapeHTML(node.id)}"
-          data-graph-node-name="${escapeHTML(node.name)}"
-          data-graph-node-ver="${escapeHTML(node.version || '')}"
-          data-graph-node-mgr="${escapeHTML(node.manager || '')}"
-          data-graph-node-lic="${escapeHTML(node.license || '')}"
-          data-graph-node-kind="${escapeHTML(node.kind)}"
-          data-graph-reqby-count="${String(node.requiredBy.length)}"
-          data-graph-req-count="${String(node.requires.length)}"
-          transform="translate(${node.x}, ${node.y})"
-        >
-          <title>${escapeHTML(`${node.name}${node.version ? ` v${node.version}` : ''}${node.license ? ` (${node.license})` : ''}`)}</title>
-          <rect width="${node.w}" height="${node.h}" rx="8"></rect>
-          <text class="dev-graph-node-title" x="10" y="20">${escapeHTML(truncateGraphText(node.name, 22))}</text>
-          <text class="dev-graph-node-sub" x="10" y="36">${escapeHTML(truncateGraphText(subtitle, 26))}</text>
-        </g>
-      `;
-    })
-    .join('');
-
-  const focusOptionsHtml = [
-    `<option value="">${escapeHTML(t('dev.workspace.graphFocusAll'))}</option>`,
-    ...graph.focusOptions.map(
-      (opt) =>
-        `<option value="${escapeHTML(opt.nodeKey)}" ${graph.focusNodeKey === opt.nodeKey ? 'selected' : ''}>${escapeHTML(opt.name)}${opt.version ? ` (v${escapeHTML(opt.version)})` : ''}</option>`
-    ),
-  ].join('');
-
-  return `
-    <div class="dev-graph-wrap">
-      <div class="dev-graph-toolbar">
-        <div class="dev-graph-focus-group">
-          <label for="devGraphFocusSelect">${escapeHTML(t('dev.workspace.graphFocusLabel'))}:</label>
-          <select id="devGraphFocusSelect" class="dev-graph-focus-select">${focusOptionsHtml}</select>
-          ${
-            graph.truncated
-              ? `<span class="muted">${escapeHTML(t('dev.workspace.graphTruncatedHint', { shown: graph.nodes.length - 1, total: graph.totalFilteredCount }))}</span>`
-              : ''
-          }
-        </div>
-        <div class="dev-graph-zoom-group">
-          <button type="button" class="btn btn-ghost btn-xs" data-dev-ws-action="graph-zoom-out" title="${escapeHTML(t('dev.workspace.graphZoomOut'))}">-</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-dev-ws-action="graph-zoom-in" title="${escapeHTML(t('dev.workspace.graphZoomIn'))}">+</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-dev-ws-action="graph-zoom-reset">${escapeHTML(t('dev.workspace.graphZoomReset'))}</button>
-        </div>
-      </div>
-      <div class="dev-graph-viewport" id="devGraphViewport">
-        <svg class="dev-graph-svg" id="devGraphSvg" viewBox="0 0 ${graph.width} ${graph.height}" role="img" aria-label="${escapeHTML(t('dev.workspace.graphAriaLabel'))}">
-          <defs>
-            <marker id="devGraphArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" opacity="0.55"></path>
-            </marker>
-            <marker id="devGraphArrowActive" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"></path>
-            </marker>
-          </defs>
-          <g id="devGraphTransformGroup" transform="translate(${tr.x} ${tr.y}) scale(${tr.scale})">
-            <g class="dev-graph-edges">${edgesSvg}</g>
-            <g class="dev-graph-nodes">${nodesSvg}</g>
-          </g>
-        </svg>
-      </div>
-      <div class="dev-graph-info-bar" id="devGraphInfoBar">${buildGraphNodeInfoHtml(selectedNode)}</div>
-    </div>
-  `;
+  syncDevGraphAfterRender();
 }
 
 function renderDependenciesContentHtml(project, scan) {
   const mode = state.devWorkspace.depsViewMode || 'list';
   if (mode === 'tree') return renderDependenciesTreeHtml(project, scan);
-  if (mode === 'graph') return renderDependenciesGraphHtml(project, scan);
+  if (mode === 'graph') return renderDevGraphHtml(project, scan, getEffectiveManagerFilter(scan));
   return renderDependenciesListHtml(scan, mode);
 }
 
@@ -1784,6 +1477,8 @@ export function renderDevWorkspace(container, project) {
 
     <div class="dev-ws-body">${activeBodyHtml}</div>
   `;
+
+  syncDevGraphAfterRender();
 }
 
 async function runDiscoverSearch(project, { onRerender }) {
@@ -1933,6 +1628,14 @@ export function handleDevWorkspaceInput(e) {
   if (handleDevManifestToolsInput(e, project, getEffectiveManagerFilter(scan), projectBusy)) return;
   const ws = state.devWorkspace;
   const target = e.target;
+  if (
+    handleDevGraphInput(target, {
+      onRerenderGraphOnly: () => rerenderDepsListHost(project, scan),
+      onRerenderWorkspace: () => {},
+    })
+  ) {
+    return;
+  }
   if (!(target instanceof HTMLInputElement)) return;
 
   const listHost = document.getElementById('devWsListHost');
@@ -1960,9 +1663,10 @@ export function handleDevWorkspaceInput(e) {
   } else if (target.id === 'devDepsSearchInput') {
     ws.depsQuery = target.value;
     ws.depsRenderLimit = 150;
+    markDevGraphNeedsAutoFit();
     const clr = document.getElementById('clearDevDepsSearchBtn');
     if (clr) clr.hidden = ws.depsQuery.length === 0;
-    if (listHost) listHost.innerHTML = renderDependenciesContentHtml(project, scan);
+    rerenderDepsListHost(project, scan);
     const countEl = document.getElementById('devDepsCountEl');
     if (countEl) {
       const allDeps = Array.isArray(scan?.dependencies) ? scan.dependencies : [];
@@ -2026,12 +1730,12 @@ export function handleDevWorkspaceChange(e) {
       if (listHost) listHost.innerHTML = renderUpdatesListHtml(project, scan);
       return;
     }
-    if (target.id === 'devGraphFocusSelect') {
-      ws.depsGraphFocusKey = target.value || '';
-      ws.depsGraphSelectedId = ws.depsGraphFocusKey;
-      ws.depsGraphTransform = { x: 0, y: 0, scale: 1 };
-      const listHost = document.getElementById('devWsListHost');
-      if (listHost) listHost.innerHTML = renderDependenciesContentHtml(project, scan);
+    if (
+      handleDevGraphChange(target, {
+        onRerenderGraphOnly: () => rerenderDepsListHost(project, scan),
+        onRerenderWorkspace: () => {},
+      })
+    ) {
       return;
     }
     return;
@@ -2244,6 +1948,7 @@ export async function handleDevWorkspaceClick(e, callbacks) {
   if (target.id === 'clearDevDepsSearchBtn') {
     ws.depsQuery = '';
     ws.depsRenderLimit = 150;
+    markDevGraphNeedsAutoFit();
     callbacks.onRerender();
     document.getElementById('devDepsSearchInput')?.focus();
     return;
@@ -2275,6 +1980,7 @@ export async function handleDevWorkspaceClick(e, callbacks) {
       ws.depsGraphFocusKey = '';
       ws.depsGraphSelectedId = '';
     }
+    markDevGraphNeedsAutoFit();
     callbacks.onRerender();
     return;
   }
@@ -2283,6 +1989,11 @@ export async function handleDevWorkspaceClick(e, callbacks) {
   if (subTabBtn instanceof HTMLElement) {
     const nextTab = subTabBtn.dataset.devSubtab || 'updates';
     ws.activeSubTab = nextTab;
+    if (nextTab !== 'dependencies') {
+      closeDevGraphFullscreenIfOpen();
+    } else if (ws.depsViewMode === 'graph') {
+      markDevGraphNeedsAutoFit();
+    }
     callbacks.onRerender();
     if (nextTab === 'scripts' || nextTab === 'overrides') {
       void refreshDevProjectManifestTools(project.id).then(() => {
@@ -2303,6 +2014,7 @@ export async function handleDevWorkspaceClick(e, callbacks) {
   if (directChip instanceof HTMLElement) {
     ws.depsDirectFilter = directChip.dataset.devDepsDirect || 'all';
     ws.depsRenderLimit = 150;
+    markDevGraphNeedsAutoFit();
     callbacks.onRerender();
     return;
   }
@@ -2313,6 +2025,11 @@ export async function handleDevWorkspaceClick(e, callbacks) {
     if (nextView !== ws.depsViewMode) {
       ws.depsViewMode = nextView;
       ws.depsHighlightPkg = '';
+      if (nextView === 'graph') {
+        markDevGraphNeedsAutoFit();
+      } else {
+        closeDevGraphFullscreenIfOpen();
+      }
       callbacks.onRerender();
     }
     return;
@@ -2363,15 +2080,12 @@ export async function handleDevWorkspaceClick(e, callbacks) {
     return;
   }
 
-  if (target.closest('.dev-graph-viewport')) {
-    if (suppressNextGraphClick) {
-      suppressNextGraphClick = false;
-      return;
-    }
-    const graphNodeEl = target.closest('[data-graph-node-id]');
-    const nextSelectedId = graphNodeEl instanceof Element ? graphNodeEl.getAttribute('data-graph-node-id') || '' : '';
-    ws.depsGraphSelectedId = nextSelectedId === ws.depsGraphSelectedId ? '' : nextSelectedId;
-    applyGraphNodeHighlightDom(ws.depsGraphSelectedId);
+  if (
+    handleDevGraphClick(target, project, {
+      onRerenderGraphOnly: () => rerenderDepsListHost(project, scan),
+      onRerenderWorkspace: () => callbacks.onRerender(),
+    })
+  ) {
     return;
   }
 
@@ -2799,17 +2513,6 @@ export async function handleDevWorkspaceClick(e, callbacks) {
     ws.depsTreeExpanded.clear();
     const listHost = document.getElementById('devWsListHost');
     if (listHost) listHost.innerHTML = renderDependenciesContentHtml(project, scan);
-  } else if (action === 'graph-zoom-in') {
-    const tr = ws.depsGraphTransform || { x: 0, y: 0, scale: 1 };
-    ws.depsGraphTransform = { ...tr, scale: Math.min(3, Number((tr.scale * 1.2).toFixed(3))) };
-    applyGraphTransformDom();
-  } else if (action === 'graph-zoom-out') {
-    const tr = ws.depsGraphTransform || { x: 0, y: 0, scale: 1 };
-    ws.depsGraphTransform = { ...tr, scale: Math.max(0.25, Number((tr.scale / 1.2).toFixed(3))) };
-    applyGraphTransformDom();
-  } else if (action === 'graph-zoom-reset') {
-    ws.depsGraphTransform = { x: 0, y: 0, scale: 1 };
-    applyGraphTransformDom();
   } else if (action === 'discover-search') {
     await runDiscoverSearch(project, callbacks);
   } else if (action === 'batch-update-compatible') {

@@ -8,6 +8,7 @@ import {
   type DevStagedUpdateItem,
   normalizeStagedUpdates,
 } from '../shared/dev-dryrun-logic.ts';
+import type { DevGraphTransform } from '../shared/dev-graph-viewport-logic.ts';
 import type { DevManifestToolsSnapshot, DevOverrideEntry, DevOverrideField } from '../shared/dev-manifest-logic.ts';
 import type { IgnoreEntry } from '../shared/ignore-logic.ts';
 import type {
@@ -113,12 +114,6 @@ interface AvailableAppUpdate {
   isPortable: boolean;
 }
 
-interface DevGraphTransform {
-  x: number;
-  y: number;
-  scale: number;
-}
-
 type DevConsoleViewMode = 'formatted' | 'raw';
 
 export interface DevConsoleUiState {
@@ -153,6 +148,10 @@ interface DevWorkspaceState {
   depsGraphFocusKey: string;
   depsGraphSelectedId: string;
   depsGraphTransform: DevGraphTransform;
+  depsGraphNeedsAutoFit: boolean;
+  depsGraphFullscreen: boolean;
+  depsGraphLegendInlineOpen: boolean;
+  depsGraphLegendFullscreenOpen: boolean;
   bundlesShowAllManagers: boolean;
   bundlesQuery: string;
   scriptsQuery: string;
@@ -336,6 +335,10 @@ function createInitialDevWorkspace(): DevWorkspaceState {
     depsGraphFocusKey: '',
     depsGraphSelectedId: '',
     depsGraphTransform: { x: 0, y: 0, scale: 1 },
+    depsGraphNeedsAutoFit: true,
+    depsGraphFullscreen: false,
+    depsGraphLegendInlineOpen: false,
+    depsGraphLegendFullscreenOpen: true,
     bundlesShowAllManagers: false,
     bundlesQuery: '',
     scriptsQuery: '',
