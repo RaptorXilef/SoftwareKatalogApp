@@ -14,6 +14,15 @@
     "url": "https://github.com/RaptorXilef/SoftwareKatalogApp/issues"
   },
   "scripts": {
+    "// NVM": "",
+    "nvm-list-new": "nvm list releases",
+    "nvm-list": "nvm list",
+    "nvm-install": "nvm install lst",
+    "nvm-use": "nvm use lst",
+    "// NVM TRUST": "",
+    "nvm-trust": "nvm firewall trust module npm",
+    "nvm-reshim": "nvm reshim",
+    "// DEV": "",
     "postinstall": "install-electron",
     "predev": "install-electron",
     "dev": "electron-vite dev --watch",
@@ -153,5 +162,21 @@
     "minimatch": "^11.0.9",
     "tar": "^8.0.2",
     "glob": "^14.0.6"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": ">=26.15.0",
+      "onFail": "warn"
+    },
+    "packageManager": {
+      "name": "npm",
+      "version": "11.21.3",
+      "onFail": "warn"
+    }
   }
 }
