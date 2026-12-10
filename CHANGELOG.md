@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.43.1](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.43.0...v1.43.1) (2026-12-10)
+
+### 🐛 Bug Fixes
+
+* **installer:** prevent inherited-handle hangs and add progress bar recovery controls ([10f0091](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/10f00915a80d700fc68a7c213f750099907a95b9))
+
+### 🧹 Chore / Maintenance
+
+* **deps:** specify Node.js and npm engine requirements ([330a943](https://github.com/RaptorXilef/SoftwareKatalogApp/commit/330a9431f972d12e0949efc1fcafc9019f5098db))
+
 ## [1.43.0](https://github.com/RaptorXilef/SoftwareKatalogApp/compare/v1.42.0...v1.43.0) (2026-12-07)
 
 ### 🚀 Features
