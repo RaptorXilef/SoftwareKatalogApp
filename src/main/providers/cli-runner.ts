@@ -9,6 +9,7 @@ import {
   runCommandElevated,
   runPowerShellElevated,
 } from '../elevated-helper.ts';
+import { waitForChildProcessExit } from '../process-exit-watcher.ts';
 
 const DEFAULT_CLI_TIMEOUT_MS = 45000;
 
@@ -18,6 +19,7 @@ export interface CliResult {
   stderr: string;
   timedOut: boolean;
   aborted: boolean;
+  releasedManually?: boolean;
   notFound: boolean;
   error: string | null;
   errorCode: string | null;
@@ -25,6 +27,7 @@ export interface CliResult {
 
 export interface RunCliOptions {
   signal?: AbortSignal | null;
+  releaseSignal?: AbortSignal | null;
   timeoutMs?: number;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -43,6 +46,7 @@ export interface FindBinaryPathOptions {
 
 export interface RunPowerShellScriptOptions {
   signal?: AbortSignal | null;
+  releaseSignal?: AbortSignal | null;
   timeoutMs?: number;
   asTempFile?: boolean;
   cwd?: string;
@@ -113,6 +117,7 @@ export async function runCli(
   args: readonly string[] = [],
   {
     signal = null,
+    releaseSignal = null,
     timeoutMs = DEFAULT_CLI_TIMEOUT_MS,
     cwd = undefined,
     env = undefined,
@@ -150,11 +155,26 @@ export async function runCli(
     };
   }
 
+  if (releaseSignal?.aborted) {
+    return {
+      code: 0,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+      aborted: false,
+      releasedManually: true,
+      notFound: false,
+      error: null,
+      errorCode: null,
+    };
+  }
+
   const normalizedArgs = Array.isArray(args) ? [...args] : [];
   const wantsCmdWrapper = Boolean(shell) || (process.platform === 'win32' && isWindowsBatchCommand(cleanCommand));
   if (preferElevated === true && isAdminSessionActive() && !(await isProcessElevated())) {
     const elevatedRes = await runCommandElevated(cleanCommand, normalizedArgs, {
       signal,
+      releaseSignal,
       timeoutMs,
       cwd,
       windowsHide,
@@ -169,6 +189,7 @@ export async function runCli(
         stderr: stripBom(elevatedRes.stderr ?? ''),
         timedOut: Boolean(elevatedRes.timedOut),
         aborted: Boolean(elevatedRes.aborted),
+        releasedManually: Boolean(elevatedRes.releasedManually),
         notFound: Boolean(elevatedRes.notFound),
         error: elevatedRes.error || null,
         errorCode: elevatedRes.errorCode || null,
@@ -176,116 +197,52 @@ export async function runCli(
     }
   }
 
-  return new Promise((resolve) => {
-    const spawnSpec = buildSafeSpawnSpec(cleanCommand, normalizedArgs, {
-      platform: process.platform,
-      shell: Boolean(shell),
-    });
-    let child: ChildProcess | null = null;
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    let timedOut = false;
-    let aborted = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const finish = (payload: Partial<CliResult>): void => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', onAbort);
-      resolve({
-        code: payload.code ?? -1,
-        stdout: stripBom(payload.stdout ?? stdout),
-        stderr: stripBom(payload.stderr ?? stderr),
-        timedOut: Boolean(payload.timedOut),
-        aborted: Boolean(payload.aborted),
-        notFound: Boolean(payload.notFound),
-        error: payload.error || null,
-        errorCode: payload.errorCode || null,
-      });
-    };
-
-    const onAbort = (): void => {
-      aborted = true;
-      killProcessTree(child);
-      finish({
-        code: -1,
-        aborted: true,
-        error: 'Vorgang abgebrochen.',
-        errorCode: 'ABORT_ERR',
-      });
-    };
-
-    try {
-      child = spawn(spawnSpec.command, spawnSpec.args, {
-        windowsHide,
-        cwd,
-        env,
-        ...spawnSpec.spawnOptions,
-      });
-    } catch (err: unknown) {
-      const errCode = getErrnoCode(err);
-      finish({
-        code: -1,
-        notFound: errCode === 'ENOENT',
-        error: getErrorMessage(err, 'Prozess konnte nicht gestartet werden.'),
-        errorCode: errCode,
-      });
-      return;
-    }
-
-    if (timeoutMs > 0) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        killProcessTree(child);
-        finish({
-          code: -1,
-          timedOut: true,
-          stderr: stderr || `Zeitüberschreitung nach ${timeoutMs} ms.`,
-          error: `Zeitüberschreitung nach ${timeoutMs} ms.`,
-          errorCode: 'ETIMEDOUT',
-        });
-      }, timeoutMs);
-    }
-
-    if (signal) {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      stdout += text;
-      if (typeof onStdout === 'function') onStdout(text);
-    });
-
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      stderr += text;
-      if (typeof onStderr === 'function') onStderr(text);
-    });
-
-    child.on('error', (err: Error) => {
-      const errCode = getErrnoCode(err);
-      finish({
-        code: -1,
-        notFound: errCode === 'ENOENT',
-        stderr: stderr || err?.message || '',
-        error: err?.message || 'Prozessfehler.',
-        errorCode: errCode,
-      });
-    });
-
-    // 'close' garantiert vollstaendig geleerte stdout/stderr-Streams
-    child.on('close', (code: number | null) => {
-      finish({
-        code: code ?? -1,
-        timedOut,
-        aborted,
-        error: code === 0 ? null : (stderr || '').trim() || null,
-      });
-    });
+  const spawnSpec = buildSafeSpawnSpec(cleanCommand, normalizedArgs, {
+    platform: process.platform,
+    shell: Boolean(shell),
   });
+  let child: ChildProcess;
+  try {
+    child = spawn(spawnSpec.command, spawnSpec.args, {
+      windowsHide,
+      cwd,
+      env,
+      ...spawnSpec.spawnOptions,
+    });
+  } catch (err: unknown) {
+    const errCode = getErrnoCode(err);
+    return {
+      code: -1,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+      aborted: false,
+      notFound: errCode === 'ENOENT',
+      error: getErrorMessage(err, 'Prozess konnte nicht gestartet werden.'),
+      errorCode: errCode,
+    };
+  }
+
+  const outcome = await waitForChildProcessExit(child, {
+    signal,
+    releaseSignal,
+    timeoutMs,
+    onStdout,
+    onStderr,
+    onAbortKill: () => killProcessTree(child),
+    onTimeoutKill: () => killProcessTree(child),
+  });
+  return {
+    code: outcome.code,
+    stdout: outcome.stdout,
+    stderr: outcome.stderr,
+    timedOut: outcome.timedOut,
+    aborted: outcome.aborted,
+    releasedManually: outcome.releasedManually,
+    notFound: outcome.notFound,
+    error: outcome.error,
+    errorCode: outcome.errorCode,
+  };
 }
 
 /**
@@ -344,6 +301,7 @@ export async function runPowerShellScript(
   script: string,
   {
     signal = null,
+    releaseSignal = null,
     timeoutMs = DEFAULT_CLI_TIMEOUT_MS,
     asTempFile = false,
     cwd = undefined,
@@ -362,6 +320,7 @@ export async function runPowerShellScript(
     const encoded = Buffer.from(fullScript, 'utf16le').toString('base64');
     return runCli('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
       signal,
+      releaseSignal,
       timeoutMs,
       cwd,
       env,
@@ -378,6 +337,7 @@ export async function runPowerShellScript(
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tempFile],
       {
         signal,
+        releaseSignal,
         timeoutMs,
         cwd,
         env,

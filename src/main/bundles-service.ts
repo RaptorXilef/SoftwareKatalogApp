@@ -634,11 +634,13 @@ export async function runBundleInstall(
           sourcePath: setupFile,
           targetVersion: targetVersion || catItem.webVersion || null,
           useJob: false,
+          signal: job.signal,
+          confirmFinishedSignal: job.confirmFinishedSignal,
           allowSilent: entry.willRunSilent || Boolean(entry.policySilentOnly),
           silent: entry.policySilentOnly ? true : null,
           action: entry.action === 'update' ? 'update' : 'install',
-          onProgress: (_pct, detail) => {
-            job.update(basePct + stepSpan * 0.6, `${prefix}: ${detail}`);
+          onProgress: (_pct, detail, meta) => {
+            job.update(basePct + stepSpan * 0.6, `${prefix}: ${detail}`, meta);
           },
         });
 

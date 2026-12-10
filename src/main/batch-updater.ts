@@ -549,10 +549,13 @@ export async function batchUpdatePackages(
               sourcePath: setupFile,
               targetVersion: targetVersion || catItem.webVersion || null,
               useJob: false,
+              signal: job.signal,
+              confirmFinishedSignal: job.confirmFinishedSignal,
               allowSilent: forceSilent || Boolean(allowSilent),
               silent: forceSilent ? true : null,
               action: 'update',
-              onProgress: (_pct, detail) => job.update(basePct + 50 / allowedEntries.length, `${prefix}: ${detail}`),
+              onProgress: (_pct, detail, meta) =>
+                job.update(basePct + 50 / allowedEntries.length, `${prefix}: ${detail}`, meta),
             });
           }
 

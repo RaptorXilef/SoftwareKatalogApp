@@ -97,14 +97,21 @@ function formatMsiExecArgumentString(args: readonly string[]): string {
 
 async function runMsiExec(
   args: readonly string[],
-  { signal = null, timeoutMs = INSTALL_TIMEOUT_MS }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+  {
+    signal = null,
+    releaseSignal = null,
+    timeoutMs = INSTALL_TIMEOUT_MS,
+  }: { signal?: AbortSignal | null; releaseSignal?: AbortSignal | null; timeoutMs?: number } = {}
 ): Promise<MsiExecResult> {
   const argString = formatMsiExecArgumentString(args);
   if (isAdminSessionActive()) {
-    const elevRes = await runStartProcessElevated('msiexec.exe', argString, { signal, timeoutMs });
+    const elevRes = await runStartProcessElevated('msiexec.exe', argString, { signal, releaseSignal, timeoutMs });
     if (!elevRes.notElevated) {
       if (elevRes.aborted) {
         return { success: false, canceled: true, exitCode: -1 };
+      }
+      if (elevRes.releasedManually) {
+        return { success: true, manualVerify: true, exitCode: 0 };
       }
       if (elevRes.timedOut) {
         return { success: false, exitCode: -1, error: elevRes.error || 'Zeitüberschreitung bei msiexec.exe.' };
@@ -133,14 +140,22 @@ async function runMsiExec(
   const psScript = `
     $ErrorActionPreference = 'Stop'
     try {
-      $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList '${escapeSingleQuotedPs(argString)}' -Wait -PassThru
-      Write-Output "EXIT:$($p.ExitCode)"
+      $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList '${escapeSingleQuotedPs(argString)}' -PassThru
+      if ($null -ne $p) {
+        $p.WaitForExit()
+        Write-Output "EXIT:$($p.ExitCode)"
+      } else {
+        Write-Output "EXIT:0"
+      }
     } catch {
       Write-Output "ERR:$($_.Exception.Message)"
     }
   `;
 
-  const res = await runPowerShellScript(psScript, { signal, timeoutMs, asTempFile: true });
+  const res = await runPowerShellScript(psScript, { signal, releaseSignal, timeoutMs, asTempFile: true });
+  if (res.releasedManually || releaseSignal?.aborted) {
+    return { success: true, manualVerify: true, exitCode: 0 };
+  }
   if (res.aborted) {
     return { success: false, canceled: true, exitCode: -1 };
   }
@@ -499,7 +514,13 @@ export const msiProvider = {
 
   async install(
     msiFilePath: string,
-    { silent = false, itemName = '', signal = null, useJob = true }: ProviderInstallOptions = {}
+    {
+      silent = false,
+      itemName = '',
+      signal = null,
+      confirmFinishedSignal = null,
+      useJob = true,
+    }: ProviderInstallOptions = {}
   ): Promise<MsiExecResult> {
     const cleanPath = String(msiFilePath || '').trim();
     const args = buildMsiInstallArgs(cleanPath, { silent: Boolean(silent) });
@@ -509,35 +530,64 @@ export const msiProvider = {
 
     const displayName = itemName || path.basename(cleanPath);
     let job: JobHandle | null = null;
+    let jobFinished = false;
+    const finishJobOnce = (status: 'done' | 'error' | 'canceled', detail: string, autoRemoveMs = 4000): void => {
+      if (!job || jobFinished) return;
+      jobFinished = true;
+      job.finish(status, detail, { autoRemoveMs });
+    };
+
     if (useJob) {
       job = createJob({
         type: 'msi-install',
         title: `MSI-Installation: ${displayName}`,
         dedupeKey: `msi-install:${cleanPath.toLowerCase()}`,
-        cancelable: false,
+        cancelable: true,
       });
       if (!job) return { success: false, alreadyRunning: true, error: 'MSI-Installation läuft bereits.' };
       job.update(
         null,
-        silent ? `Installiere ${displayName} still (msiexec /qn)...` : `Starte MSI-Assistent für ${displayName}...`
+        silent ? `Installiere ${displayName} still (msiexec /qn)...` : `Starte MSI-Assistent für ${displayName}...`,
+        silent
+          ? undefined
+          : {
+              waitingForInstaller: true,
+              canVerifyManually: true,
+              stalledHint: false,
+              installerWaitingSince: Date.now(),
+            }
       );
     }
 
-    const res = await runMsiExec(args, { signal });
-    if (res.canceled) {
-      job?.finish('canceled', 'MSI-Installation abgebrochen.', { autoRemoveMs: 3500 });
-      return res;
-    }
-    if (res.success) {
-      job?.finish('done', res.rebootRequired ? 'Installiert (Neustart empfohlen).' : 'MSI erfolgreich installiert.', {
-        autoRemoveMs: 4000,
-      });
-      return res;
-    }
+    const activeSignal = job ? job.signal : signal;
+    const activeConfirmSignal = job ? job.confirmFinishedSignal : confirmFinishedSignal;
+    try {
+      const res = await runMsiExec(args, { signal: activeSignal, releaseSignal: activeConfirmSignal });
+      if (res.canceled || activeSignal?.aborted) {
+        finishJobOnce('canceled', 'MSI-Installation abgebrochen.', 3500);
+        return { ...res, success: false, canceled: true };
+      }
+      if (res.success) {
+        finishJobOnce(
+          'done',
+          res.rebootRequired ? 'Installiert (Neustart empfohlen).' : 'MSI erfolgreich installiert.',
+          4000
+        );
+        return res;
+      }
 
-    const errMsg = res.error || 'MSI-Installation fehlgeschlagen.';
-    job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
-    return res;
+      const errMsg = res.error || 'MSI-Installation fehlgeschlagen.';
+      finishJobOnce('error', errMsg.slice(0, 180), 6000);
+      return res;
+    } finally {
+      if (job && !jobFinished) {
+        finishJobOnce(
+          activeSignal?.aborted ? 'canceled' : 'done',
+          activeSignal?.aborted ? 'Abgebrochen' : 'Beendet',
+          2500
+        );
+      }
+    }
   },
 
   async uninstall(
@@ -552,35 +602,51 @@ export const msiProvider = {
 
     const displayName = itemName || normalizedCode;
     let job: JobHandle | null = null;
+    let jobFinished = false;
+    const finishJobOnce = (status: 'done' | 'error' | 'canceled', detail: string, autoRemoveMs = 4000): void => {
+      if (!job || jobFinished) return;
+      jobFinished = true;
+      job.finish(status, detail, { autoRemoveMs });
+    };
+
     if (useJob) {
       job = createJob({
         type: 'msi-uninstall',
         title: `MSI-Deinstallation: ${displayName}`,
         dedupeKey: `msi-uninstall:${normalizedCode.toLowerCase()}`,
-        cancelable: false,
+        cancelable: true,
       });
       if (!job) return { success: false, alreadyRunning: true, error: 'MSI-Deinstallation läuft bereits.' };
       job.update(null, `Deinstalliere MSI-Paket ${displayName}...`);
     }
 
-    const res = await runMsiExec(args, { signal });
-    if (res.canceled) {
-      job?.finish('canceled', 'MSI-Deinstallation abgebrochen.', { autoRemoveMs: 3500 });
-      return res;
-    }
-    if (res.success) {
-      job?.finish(
-        'done',
-        res.rebootRequired ? 'Deinstalliert (Neustart empfohlen).' : 'MSI erfolgreich deinstalliert.',
-        {
-          autoRemoveMs: 4000,
-        }
-      );
-      return res;
-    }
+    const activeSignal = job ? job.signal : signal;
+    try {
+      const res = await runMsiExec(args, { signal: activeSignal });
+      if (res.canceled || activeSignal?.aborted) {
+        finishJobOnce('canceled', 'MSI-Deinstallation abgebrochen.', 3500);
+        return { ...res, success: false, canceled: true };
+      }
+      if (res.success) {
+        finishJobOnce(
+          'done',
+          res.rebootRequired ? 'Deinstalliert (Neustart empfohlen).' : 'MSI erfolgreich deinstalliert.',
+          4000
+        );
+        return res;
+      }
 
-    const errMsg = res.error || 'MSI-Deinstallation fehlgeschlagen.';
-    job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
-    return res;
+      const errMsg = res.error || 'MSI-Deinstallation fehlgeschlagen.';
+      finishJobOnce('error', errMsg.slice(0, 180), 6000);
+      return res;
+    } finally {
+      if (job && !jobFinished) {
+        finishJobOnce(
+          activeSignal?.aborted ? 'canceled' : 'done',
+          activeSignal?.aborted ? 'Abgebrochen' : 'Beendet',
+          2500
+        );
+      }
+    }
   },
 } satisfies PackageProvider;

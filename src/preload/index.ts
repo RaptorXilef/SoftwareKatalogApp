@@ -41,6 +41,7 @@ const electronAPI: ElectronAPI = {
   getJobs: () => invoke('get-jobs'),
   cancelJob: (jobId) => invoke('cancel-job', jobId),
   dismissJob: (jobId) => invoke('dismiss-job', jobId),
+  confirmJobInstallerFinished: (jobId) => invoke('confirm-job-installer-finished', jobId),
   onJobsUpdated: (cb) => onEvent('jobs-updated', cb),
 
   // Sequentielle Update-Warteschlange
@@ -48,6 +49,7 @@ const electronAPI: ElectronAPI = {
   reorderQueue: (fromIndex, toIndex) => invoke('queue-reorder', fromIndex, toIndex),
   cancelQueueItem: (queueId) => invoke('queue-cancel-item', queueId),
   cancelAllQueue: () => invoke('queue-cancel-all'),
+  confirmQueueInstallerFinished: (queueId) => invoke('queue-confirm-installer-finished', queueId),
   getQueueState: () => invoke('queue-get-state'),
   onQueueUpdated: (cb) => onEvent('queue-updated', cb),
 

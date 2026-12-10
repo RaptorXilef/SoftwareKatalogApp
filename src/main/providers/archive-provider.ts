@@ -228,7 +228,15 @@ export const archiveProvider = {
 
   async install(
     packageId: string,
-    { filePath = '', allowSilent = false, silent }: ProviderInstallOptions = {}
+    {
+      filePath = '',
+      allowSilent = false,
+      silent,
+      signal = null,
+      confirmFinishedSignal = null,
+      onProgress = null,
+      useJob = true,
+    }: ProviderInstallOptions = {}
   ): Promise<ProviderActionResult> {
     const items = loadCatalogWithLiveStatus();
     const item = items.find((i) => i.id === packageId);
@@ -248,6 +256,10 @@ export const archiveProvider = {
       itemName: item.name,
       sourcePath,
       targetVersion,
+      useJob,
+      signal,
+      confirmFinishedSignal,
+      onProgress,
       allowSilent: Boolean(allowSilent || forceSilent),
       silent: forceSilent ? true : null,
     });

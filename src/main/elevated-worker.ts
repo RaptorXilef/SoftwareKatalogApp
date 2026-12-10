@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const CMD_METACHAR_RE = /[&|<>^()]/;
+const STDIO_EXIT_DRAIN_MS = 300;
 
 interface WorkerConfig {
   pipeName?: unknown;
@@ -195,6 +196,83 @@ function killProcessTree(child: ChildProcess | null): void {
   }
 }
 
+function killSingleProcess(child: ChildProcess | null): void {
+  if (!child) return;
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      spawn('taskkill', ['/PID', String(child.pid), '/F'], {
+        shell: false,
+        windowsHide: true,
+      });
+    } catch {
+      // Ignorieren
+    }
+  }
+  if (!child.killed) {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // Ignorieren
+    }
+  }
+}
+
+function destroyChildStreams(child: ChildProcess | null): void {
+  if (!child) return;
+  try {
+    child.stdout?.destroy();
+  } catch {
+    // Ignorieren
+  }
+  try {
+    child.stderr?.destroy();
+  } catch {
+    // Ignorieren
+  }
+}
+
+function splitWindowsArgString(rawArgs: string): string[] {
+  const input = String(rawArgs || '').trim();
+  if (!input) return [];
+  const args: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let hasToken = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      hasToken = true;
+      continue;
+    }
+    if (!inQuotes && /\s/.test(ch)) {
+      if (hasToken) {
+        args.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+
+  if (hasToken) {
+    args.push(current);
+  }
+  return args;
+}
+
+function isDirectSpawnableExecutable(filePath: string): boolean {
+  const clean = String(filePath || '')
+    .trim()
+    .toLowerCase();
+  if (!clean) return false;
+  if (clean === 'msiexec' || clean === 'msiexec.exe') return true;
+  return clean.endsWith('.exe');
+}
+
 const configPath = String(process.argv[2] || '').trim();
 if (!configPath || !fs.existsSync(configPath)) {
   process.exit(2);
@@ -301,13 +379,16 @@ function runExec(req: WorkerRequest): Promise<WorkerResponse> {
     let settled = false;
     let timedOut = false;
     let aborted = false;
+    let exitedCode: number | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let drainTimer: ReturnType<typeof setTimeout> | null = null;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
 
     const finish = (payload: Partial<WorkerResponse>): void => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (drainTimer) clearTimeout(drainTimer);
       if (pollTimer) clearInterval(pollTimer);
       if (child) activeChildren.delete(child);
       resolve({
@@ -401,8 +482,40 @@ function runExec(req: WorkerRequest): Promise<WorkerResponse> {
         error: errMsg,
       });
     });
+    child.on('exit', (code) => {
+      if (settled) return;
+      exitedCode = code ?? -1;
+      if (!child?.stdout && !child?.stderr) {
+        finish({
+          ok: exitedCode === 0,
+          code: exitedCode,
+          timedOut,
+          aborted,
+          canceled: aborted,
+          error: exitedCode === 0 ? null : (stderr || '').trim() || null,
+        });
+        return;
+      }
+      if (!drainTimer) {
+        drainTimer = setTimeout(() => {
+          drainTimer = null;
+          if (settled) return;
+          destroyChildStreams(child);
+          const finalCode = exitedCode ?? -1;
+          finish({
+            ok: finalCode === 0,
+            code: finalCode,
+            timedOut,
+            aborted,
+            canceled: aborted,
+            error: finalCode === 0 ? null : (stderr || '').trim() || null,
+          });
+        }, STDIO_EXIT_DRAIN_MS);
+        drainTimer.unref?.();
+      }
+    });
     child.on('close', (code) => {
-      const exitCode = code ?? -1;
+      const exitCode = code ?? exitedCode ?? -1;
       finish({
         ok: exitCode === 0,
         code: exitCode,
@@ -449,6 +562,140 @@ async function runPowerShell(req: WorkerRequest): Promise<WorkerResponse> {
   }
 }
 
+function runDirectInstallerProcess(
+  reqId: string,
+  filePath: string,
+  argumentList: string,
+  cwd: string | undefined,
+  timeoutMs: number
+): Promise<WorkerResponse | null> {
+  if (!isDirectSpawnableExecutable(filePath)) {
+    return Promise.resolve(null);
+  }
+
+  return new Promise((resolve) => {
+    const cancelFile = getCancelFlagPath(reqId);
+    const parsedArgs = splitWindowsArgString(argumentList);
+    let child: ChildProcess | null = null;
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+    const finish = (response: WorkerResponse | null): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (pollTimer) clearInterval(pollTimer);
+      if (child) activeChildren.delete(child);
+      resolve(response);
+    };
+
+    try {
+      // stdio: 'ignore' prevents launched target apps (e.g. HWiNFO64.exe) from holding pipe handles open
+      child = spawn(filePath, parsedArgs, {
+        shell: false,
+        windowsHide: false,
+        stdio: 'ignore',
+        cwd: cwd && fs.existsSync(cwd) ? cwd : undefined,
+      });
+      activeChildren.add(child);
+    } catch {
+      finish(null);
+      return;
+    }
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        killSingleProcess(child);
+        finish({
+          id: reqId,
+          ok: false,
+          code: -1,
+          stdout: '',
+          stderr: `Zeitueberschreitung nach ${timeoutMs} ms.`,
+          timedOut: true,
+          aborted: false,
+          canceled: false,
+          error: `Zeitueberschreitung nach ${timeoutMs} ms.`,
+        });
+      }, timeoutMs);
+    }
+
+    pollTimer = setInterval(() => {
+      if (!isParentAlive(parentPid)) {
+        killSingleProcess(child);
+        shutdownWorker(0);
+        return;
+      }
+      try {
+        if (fs.existsSync(cancelFile)) {
+          aborted = true;
+          try {
+            fs.unlinkSync(cancelFile);
+          } catch {
+            // Ignorieren
+          }
+          // Only terminate the tracked setup process itself, never a target app like HWiNFO64.exe
+          killSingleProcess(child);
+          finish({
+            id: reqId,
+            ok: false,
+            code: -1,
+            stdout: '',
+            stderr: '',
+            timedOut: false,
+            aborted: true,
+            canceled: true,
+            error: 'Vorgang abgebrochen.',
+          });
+        }
+      } catch {
+        // Ignorieren
+      }
+    }, 150);
+
+    child.on('error', (err: unknown) => {
+      const errCode = getErrorCode(err);
+      if (errCode === 'ENOENT' || errCode === 'EACCES') {
+        finish(null);
+        return;
+      }
+      const errMsg = getErrorMessage(err, 'Prozessfehler.');
+      finish({
+        id: reqId,
+        ok: false,
+        code: -1,
+        stdout: '',
+        stderr: errMsg,
+        timedOut,
+        aborted,
+        canceled: aborted,
+        error: errMsg,
+      });
+    });
+
+    child.on('exit', (code) => {
+      const exitCode = code ?? -1;
+      const isCanceled = aborted || exitCode === 1602 || exitCode === 1223;
+      const isSuccess = exitCode === 0 || exitCode === 3010 || exitCode === 1641;
+      finish({
+        id: reqId,
+        ok: isSuccess,
+        code: exitCode,
+        stdout: `EXIT:${exitCode}`,
+        stderr: '',
+        timedOut,
+        aborted,
+        canceled: isCanceled,
+        error: isSuccess ? null : `ExitCode ${exitCode}`,
+      });
+    });
+  });
+}
+
 async function runStartProcess(req: WorkerRequest): Promise<WorkerResponse> {
   const reqId = String(req?.id || '');
   const filePath = String(req?.filePath || '').trim();
@@ -470,14 +717,24 @@ async function runStartProcess(req: WorkerRequest): Promise<WorkerResponse> {
     };
   }
 
+  const directRes = await runDirectInstallerProcess(reqId, filePath, argumentList, cwd, timeoutMs);
+  if (directRes) {
+    return directRes;
+  }
+
   const safeFile = escapeSingleQuotedPs(filePath);
   const safeArgs = escapeSingleQuotedPs(argumentList);
   const argClause = safeArgs ? `-ArgumentList '${safeArgs}'` : '';
   const psScript = `
     $ErrorActionPreference = 'Stop'
     try {
-      $p = Start-Process -FilePath '${safeFile}' ${argClause} -Wait -PassThru
-      Write-Output "EXIT:$($p.ExitCode)"
+      $p = Start-Process -FilePath '${safeFile}' ${argClause} -PassThru
+      if ($null -ne $p) {
+        $p.WaitForExit()
+        Write-Output "EXIT:$($p.ExitCode)"
+      } else {
+        Write-Output "EXIT:0"
+      }
     } catch {
       Write-Output "ERR:$($_.Exception.Message)"
     }

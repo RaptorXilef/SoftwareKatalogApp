@@ -2,6 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import { classifyInstallerExitCode } from '../../shared/installer-logic.ts';
+import {
+  evaluateInstallerWatchState,
+  INSTALLER_WATCH_STALLED_MS,
+  type InstallerWatchMeta,
+} from '../../shared/installer-watch-logic.ts';
 import { createProviderCache, type ProviderCache } from '../../shared/provider-cache.ts';
 import { normalizeProviderVersion } from '../../shared/provider-lifecycle-logic.ts';
 import {
@@ -76,11 +81,17 @@ function runWinget(
   args: readonly string[],
   {
     signal = null,
+    releaseSignal = null,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     preferElevated = false,
-  }: { signal?: AbortSignal | null; timeoutMs?: number; preferElevated?: boolean } = {}
+  }: {
+    signal?: AbortSignal | null;
+    releaseSignal?: AbortSignal | null;
+    timeoutMs?: number;
+    preferElevated?: boolean;
+  } = {}
 ): Promise<CliResult> {
-  return runCli('winget', args, { signal, timeoutMs, windowsHide: true, preferElevated });
+  return runCli('winget', args, { signal, releaseSignal, timeoutMs, windowsHide: true, preferElevated });
 }
 
 async function runWingetWithUacFallback(
@@ -443,6 +454,8 @@ export const wingetProvider = {
       scope = '',
       itemName = '',
       signal = null,
+      confirmFinishedSignal = null,
+      onProgress = null,
       useJob = true,
     }: ProviderInstallOptions = {}
   ): Promise<ProviderActionResult> {
@@ -467,6 +480,13 @@ export const wingetProvider = {
     if (scope === 'user' || scope === 'machine') args.push('--scope', scope);
 
     let job: JobHandle | null = null;
+    let jobFinished = false;
+    const finishJobOnce = (status: 'done' | 'error' | 'canceled', detail: string, autoRemoveMs = 4000): void => {
+      if (!job || jobFinished) return;
+      jobFinished = true;
+      job.finish(status, detail, { autoRemoveMs });
+    };
+
     if (useJob) {
       job = createJob({
         type: upgrade ? 'winget-upgrade' : 'winget-install',
@@ -475,45 +495,132 @@ export const wingetProvider = {
         cancelable: true,
       });
       if (!job) return { success: false, alreadyRunning: true, error: 'Installation läuft bereits.' };
-      job.update(null, silent ? 'Installiere still via Winget...' : 'Starte interaktiven Winget-Installer...');
     }
 
     const activeSignal = job ? job.signal : signal;
-    const { code, stdout, stderr } = await runWinget(args, {
-      signal: activeSignal,
-      timeoutMs: INSTALL_TIMEOUT_MS,
-      preferElevated: true,
+    const activeConfirmSignal = job ? job.confirmFinishedSignal : confirmFinishedSignal;
+    const isInteractive = silent !== true;
+    const startDetail = silent
+      ? 'Installiere still via Winget...'
+      : 'Installer läuft - bitte Setup-Assistent abschließen...';
+    const waitStartedAt = Date.now();
+    const initialWatch = evaluateInstallerWatchState({
+      waitingForInstaller: isInteractive,
+      startedAt: waitStartedAt,
+      now: waitStartedAt,
+      stalledAfterMs: INSTALLER_WATCH_STALLED_MS,
     });
 
-    if (activeSignal?.aborted) {
-      return { success: false, canceled: true, exitCode: code };
+    const emitProgress = (pct: number | null, detail: string, watchMeta?: Partial<InstallerWatchMeta>): void => {
+      job?.update(pct, detail, watchMeta);
+      onProgress?.(pct, detail, watchMeta);
+    };
+
+    emitProgress(null, startDetail, {
+      waitingForInstaller: initialWatch.waitingForInstaller,
+      canVerifyManually: initialWatch.canVerifyManually,
+      stalledHint: initialWatch.stalledHint,
+      installerWaitingSince: initialWatch.installerWaitingSince,
+    });
+
+    let watchTimer: ReturnType<typeof setInterval> | null = null;
+    if (isInteractive) {
+      let lastStalled = false;
+      watchTimer = setInterval(() => {
+        if (activeSignal?.aborted || activeConfirmSignal?.aborted) return;
+        const evalNow = evaluateInstallerWatchState({
+          waitingForInstaller: true,
+          startedAt: waitStartedAt,
+          now: Date.now(),
+          stalledAfterMs: INSTALLER_WATCH_STALLED_MS,
+        });
+        if (evalNow.stalledHint !== lastStalled) {
+          lastStalled = evalNow.stalledHint;
+          emitProgress(null, startDetail, {
+            waitingForInstaller: true,
+            canVerifyManually: true,
+            stalledHint: evalNow.stalledHint,
+            installerWaitingSince: evalNow.installerWaitingSince,
+          });
+        }
+      }, 15_000);
+      watchTimer.unref?.();
     }
 
-    const classified = classifyInstallerExitCode(code);
-    if (classified.ok) {
-      const msg = classified.alreadyUpToDate
-        ? 'Bereits auf dem neuesten Stand.'
-        : classified.rebootRequired
-          ? `Installiert (${classified.rebootHint || 'Neustart empfohlen'}).`
-          : 'Erfolgreich über Winget installiert.';
-      job?.finish('done', msg, { autoRemoveMs: 4000 });
-      return {
-        success: true,
-        exitCode: classified.exitCode,
-        rebootRequired: classified.rebootRequired,
-        rebootInitiated: classified.rebootInitiated,
-        alreadyUpToDate: classified.alreadyUpToDate,
+    try {
+      const { code, stdout, stderr, releasedManually } = await runWinget(args, {
+        signal: activeSignal,
+        releaseSignal: activeConfirmSignal,
+        timeoutMs: INSTALL_TIMEOUT_MS,
+        preferElevated: true,
+      });
+
+      if (activeSignal?.aborted) {
+        finishJobOnce('canceled', 'Installation wurde abgebrochen.', 3500);
+        return { success: false, canceled: true, exitCode: code };
+      }
+
+      if (releasedManually || activeConfirmSignal?.aborted) {
+        const msg = 'Warten beendet - Status wird aktualisiert.';
+        finishJobOnce('done', msg, 4000);
+        return {
+          success: true,
+          manualVerify: true,
+          detail: msg,
+          exitCode: 0,
+        };
+      }
+
+      const classified = classifyInstallerExitCode(code);
+      if (classified.ok) {
+        const msg = classified.alreadyUpToDate
+          ? 'Bereits auf dem neuesten Stand.'
+          : classified.rebootRequired
+            ? `Installiert (${classified.rebootHint || 'Neustart empfohlen'}).`
+            : 'Erfolgreich über Winget installiert.';
+        finishJobOnce('done', msg, 4000);
+        return {
+          success: true,
+          exitCode: classified.exitCode,
+          rebootRequired: classified.rebootRequired,
+          rebootInitiated: classified.rebootInitiated,
+          alreadyUpToDate: classified.alreadyUpToDate,
+        };
+      }
+
+      if (classified.canceled) {
+        finishJobOnce('canceled', 'Installation wurde abgebrochen.', 3500);
+        return { success: false, canceled: true, exitCode: code };
+      }
+
+      const errMsg = (stderr || stdout || `Winget-Fehlercode ${code}`).trim();
+      finishJobOnce('error', errMsg.slice(0, 180), 6000);
+      return { success: false, exitCode: code, error: errMsg };
+    } catch (err: unknown) {
+      const errMsg = getErrorMessage(err, 'Winget-Installation fehlgeschlagen.');
+      finishJobOnce('error', errMsg.slice(0, 180), 6000);
+      return { success: false, error: errMsg };
+    } finally {
+      if (watchTimer) {
+        clearInterval(watchTimer);
+        watchTimer = null;
+      }
+      const clearedMeta: InstallerWatchMeta = {
+        waitingForInstaller: false,
+        canVerifyManually: false,
+        stalledHint: false,
+        installerWaitingSince: null,
       };
+      job?.setInstallerWatchState?.(clearedMeta);
+      onProgress?.(null, '', clearedMeta);
+      if (job && !jobFinished) {
+        finishJobOnce(
+          activeSignal?.aborted ? 'canceled' : 'done',
+          activeSignal?.aborted ? 'Abgebrochen' : 'Beendet',
+          2500
+        );
+      }
     }
-
-    if (classified.canceled) {
-      job?.finish('canceled', 'Installation wurde abgebrochen.', { autoRemoveMs: 3500 });
-      return { success: false, canceled: true, exitCode: code };
-    }
-
-    const errMsg = (stderr || stdout || `Winget-Fehlercode ${code}`).trim();
-    job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
-    return { success: false, exitCode: code, error: errMsg };
   },
 
   async upgrade(packageId: string, opts: ProviderInstallOptions = {}): Promise<ProviderActionResult> {
@@ -538,39 +645,64 @@ export const wingetProvider = {
     ];
 
     let job: JobHandle | null = null;
+    let jobFinished = false;
+    const finishJobOnce = (status: 'done' | 'error' | 'canceled', detail: string, autoRemoveMs = 4000): void => {
+      if (!job || jobFinished) return;
+      jobFinished = true;
+      job.finish(status, detail, { autoRemoveMs });
+    };
+
     if (useJob) {
       job = createJob({
         type: 'winget-uninstall',
         title: `Deinstallation: ${itemName || cleanId}`,
         dedupeKey: `winget-uninstall:${cleanId.toLowerCase()}`,
-        cancelable: false,
+        cancelable: true,
       });
       if (!job) return { success: false, alreadyRunning: true, error: 'Deinstallation läuft bereits.' };
       job.update(null, 'Deinstalliere über Winget...');
     }
 
-    const { code, stdout, stderr } = await runWinget(args, {
-      signal,
-      timeoutMs: INSTALL_TIMEOUT_MS,
-      preferElevated: true,
-    });
-
-    if (code === 0 || code === 3010) {
-      const rebootRequired = code === 3010;
-      job?.finish('done', rebootRequired ? 'Deinstalliert (Neustart empfohlen).' : 'Erfolgreich deinstalliert.', {
-        autoRemoveMs: 4000,
+    const activeSignal = job ? job.signal : signal;
+    try {
+      const { code, stdout, stderr } = await runWinget(args, {
+        signal: activeSignal,
+        timeoutMs: INSTALL_TIMEOUT_MS,
+        preferElevated: true,
       });
-      return { success: true, exitCode: code, rebootRequired };
-    }
 
-    if (code === 1602 || code === 1223) {
-      job?.finish('canceled', 'Deinstallation abgebrochen.', { autoRemoveMs: 3500 });
-      return { success: false, canceled: true, exitCode: code };
-    }
+      if (activeSignal?.aborted) {
+        finishJobOnce('canceled', 'Deinstallation abgebrochen.', 3500);
+        return { success: false, canceled: true, exitCode: code };
+      }
 
-    const errMsg = (stderr || stdout || `Winget-Fehlercode ${code}`).trim();
-    job?.finish('error', errMsg.slice(0, 180), { autoRemoveMs: 6000 });
-    return { success: false, exitCode: code, error: errMsg };
+      if (code === 0 || code === 3010) {
+        const rebootRequired = code === 3010;
+        finishJobOnce(
+          'done',
+          rebootRequired ? 'Deinstalliert (Neustart empfohlen).' : 'Erfolgreich deinstalliert.',
+          4000
+        );
+        return { success: true, exitCode: code, rebootRequired };
+      }
+
+      if (code === 1602 || code === 1223) {
+        finishJobOnce('canceled', 'Deinstallation abgebrochen.', 3500);
+        return { success: false, canceled: true, exitCode: code };
+      }
+
+      const errMsg = (stderr || stdout || `Winget-Fehlercode ${code}`).trim();
+      finishJobOnce('error', errMsg.slice(0, 180), 6000);
+      return { success: false, exitCode: code, error: errMsg };
+    } finally {
+      if (job && !jobFinished) {
+        finishJobOnce(
+          activeSignal?.aborted ? 'canceled' : 'done',
+          activeSignal?.aborted ? 'Abgebrochen' : 'Beendet',
+          2500
+        );
+      }
+    }
   },
 
   async listSources({ signal = null }: { signal?: AbortSignal | null } = {}): Promise<ProviderSourcesResponse> {

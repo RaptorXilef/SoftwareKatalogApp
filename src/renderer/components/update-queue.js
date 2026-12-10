@@ -2,6 +2,8 @@ import { state } from '../state.ts';
 import { t } from '../utils/i18n.ts';
 import { escapeHTML, toMediaUrl } from '../utils/sanitize.ts';
 
+const QUEUE_ACTION_FALLBACK_MS = 3000;
+
 let queueState = {
   queue: [],
   history: [],
@@ -17,6 +19,64 @@ let callbacks = {};
 let dragFromIndex = -1;
 let prevCompletedCount = 0;
 let wasRunning = false;
+let pendingCancelAllTimer = 0;
+let pendingCancelAll = false;
+
+/** @type {Map<string, { action: 'cancel' | 'verify', timerId: number }>} */
+const pendingQueueActions = new Map();
+
+function clearPendingQueueAction(queueId) {
+  const existing = pendingQueueActions.get(queueId);
+  if (!existing) return;
+  window.clearTimeout(existing.timerId);
+  pendingQueueActions.delete(queueId);
+}
+
+function setPendingQueueAction(queueId, action) {
+  clearPendingQueueAction(queueId);
+  const timerId = window.setTimeout(async () => {
+    pendingQueueActions.delete(queueId);
+    try {
+      if (typeof window.electronAPI?.getQueueState === 'function') {
+        const snapshot = await window.electronAPI.getQueueState();
+        handleQueueSnapshot(snapshot);
+        return;
+      }
+    } catch {
+      // Fallback rerender below
+    }
+    renderUpdateQueue();
+  }, QUEUE_ACTION_FALLBACK_MS);
+  pendingQueueActions.set(queueId, { action, timerId });
+  renderUpdateQueue();
+}
+
+function clearPendingCancelAll() {
+  if (pendingCancelAllTimer) {
+    window.clearTimeout(pendingCancelAllTimer);
+    pendingCancelAllTimer = 0;
+  }
+  pendingCancelAll = false;
+}
+
+function setPendingCancelAll() {
+  clearPendingCancelAll();
+  pendingCancelAll = true;
+  pendingCancelAllTimer = window.setTimeout(async () => {
+    clearPendingCancelAll();
+    try {
+      if (typeof window.electronAPI?.getQueueState === 'function') {
+        const snapshot = await window.electronAPI.getQueueState();
+        handleQueueSnapshot(snapshot);
+        return;
+      }
+    } catch {
+      // Fallback rerender below
+    }
+    renderUpdateQueue();
+  }, QUEUE_ACTION_FALLBACK_MS);
+  renderUpdateQueue();
+}
 
 function getModeBadgeHtml(item) {
   const reinstallBadge =
@@ -54,6 +114,16 @@ export function renderUpdateQueue() {
   if (!panel) return;
 
   const list = Array.isArray(queueState.queue) ? queueState.queue : [];
+  const activeIds = new Set(list.map((item) => item.queueId));
+  for (const queueId of [...pendingQueueActions.keys()]) {
+    if (!activeIds.has(queueId)) {
+      clearPendingQueueAction(queueId);
+    }
+  }
+  if (list.length === 0) {
+    clearPendingCancelAll();
+  }
+
   if (state.activeTab !== 'updates' || list.length === 0) {
     panel.hidden = true;
     panel.innerHTML = '';
@@ -71,10 +141,36 @@ export function renderUpdateQueue() {
       const versionText = getVersionText(item);
       const modeBadge = getModeBadgeHtml(item);
       const iconHtml = getItemIconHtml(item);
+      const pending = pendingQueueActions.get(item.queueId) || null;
 
       if (isActive) {
+        const isStalled = Boolean(item.stalledHint);
+        const showVerifyBtn = Boolean(item.waitingForInstaller || item.canVerifyManually);
+        const verifyBtnHtml = showVerifyBtn
+          ? `
+            <button
+              type="button"
+              class="btn btn-xs update-queue-verify-btn ${isStalled ? 'is-highlighted' : ''}"
+              data-queue-confirm-finished="${escapeHTML(item.queueId)}"
+              title="${escapeHTML(t('queue.confirmFinishedTitle'))}"
+              ${pending || pendingCancelAll ? 'disabled' : ''}
+            >
+              ✓ ${escapeHTML(pending?.action === 'verify' ? t('common.checking') : t('queue.confirmFinished'))}
+            </button>
+          `
+          : '';
+        const cancelLabel =
+          pending?.action === 'cancel' || pendingCancelAll
+            ? t('queue.statusCanceling')
+            : isStalled
+              ? t('queue.removeActive')
+              : t('queue.cancelActive');
+        const stalledHintHtml = isStalled
+          ? `<div class="update-queue-stalled-hint">${escapeHTML(t('queue.stalledHint'))}</div>`
+          : '';
+
         return `
-          <li class="update-queue-item is-active" draggable="false" data-queue-index="0" data-queue-id="${escapeHTML(item.queueId)}">
+          <li class="update-queue-item is-active ${isStalled ? 'is-stalled' : ''}" draggable="false" data-queue-index="0" data-queue-id="${escapeHTML(item.queueId)}">
             <span class="update-queue-pos is-running" title="${escapeHTML(t('queue.runningSlotTitle'))}">▶ #1</span>
             ${iconHtml}
             <div class="update-queue-item-main">
@@ -84,18 +180,23 @@ export function renderUpdateQueue() {
                 ${modeBadge}
               </div>
               <div class="update-queue-item-detail">${escapeHTML(item.detail || t('queue.updatingDefault'))}</div>
+              ${stalledHintHtml}
               <div class="update-queue-progress-track">
                 <div class="update-queue-progress-fill"></div>
               </div>
             </div>
-            <button
-              type="button"
-              class="btn btn-danger btn-xs"
-              data-queue-cancel="${escapeHTML(item.queueId)}"
-              title="${escapeHTML(t('queue.cancelActiveTitle'))}"
-            >
-              ✕ ${escapeHTML(t('queue.cancelActive'))}
-            </button>
+            <div class="update-queue-item-actions">
+              ${verifyBtnHtml}
+              <button
+                type="button"
+                class="btn btn-danger btn-xs"
+                data-queue-cancel="${escapeHTML(item.queueId)}"
+                title="${escapeHTML(t('queue.cancelActiveTitle'))}"
+                ${pending || pendingCancelAll ? 'disabled' : ''}
+              >
+                ✕ ${escapeHTML(cancelLabel)}
+              </button>
+            </div>
           </li>
         `;
       }
@@ -119,6 +220,7 @@ export function renderUpdateQueue() {
             data-queue-cancel="${escapeHTML(item.queueId)}"
             title="${escapeHTML(t('queue.removeTitle'))}"
             aria-label="${escapeHTML(t('queue.removeAria'))}"
+            ${pending || pendingCancelAll ? 'disabled' : ''}
           >
             ✕
           </button>
@@ -133,8 +235,8 @@ export function renderUpdateQueue() {
         <strong>📦 ${escapeHTML(t('queue.title'))}</strong>
         <span class="update-queue-counts">${escapeHTML(t('queue.counts', { active: activeCount, pending: pendingCount }))}</span>
       </div>
-      <button type="button" class="btn btn-danger btn-xs" data-queue-action="cancel-all">
-        🛑 ${escapeHTML(t('queue.cancelAll'))}
+      <button type="button" class="btn btn-danger btn-xs" data-queue-action="cancel-all" ${pendingCancelAll ? 'disabled' : ''}>
+        🛑 ${escapeHTML(pendingCancelAll ? t('queue.statusCanceling') : t('queue.cancelAll'))}
       </button>
     </div>
     <ul class="update-queue-list" id="updateQueueList">
@@ -180,17 +282,42 @@ export function initUpdateQueue(opts = {}) {
 
     const cancelAllBtn = target.closest('[data-queue-action="cancel-all"]');
     if (cancelAllBtn instanceof HTMLButtonElement) {
-      cancelAllBtn.disabled = true;
-      await window.electronAPI.cancelAllQueue();
+      if (pendingCancelAll) return;
+      setPendingCancelAll();
+      try {
+        await window.electronAPI.cancelAllQueue();
+      } catch {
+        clearPendingCancelAll();
+        renderUpdateQueue();
+      }
+      return;
+    }
+
+    const confirmBtn = target.closest('[data-queue-confirm-finished]');
+    if (confirmBtn instanceof HTMLButtonElement) {
+      const queueId = confirmBtn.dataset.queueConfirmFinished || '';
+      if (!queueId || pendingQueueActions.has(queueId)) return;
+      setPendingQueueAction(queueId, 'verify');
+      try {
+        await window.electronAPI.confirmQueueInstallerFinished(queueId);
+      } catch {
+        clearPendingQueueAction(queueId);
+        renderUpdateQueue();
+      }
       return;
     }
 
     const cancelItemBtn = target.closest('[data-queue-cancel]');
     if (cancelItemBtn instanceof HTMLButtonElement) {
-      const queueId = cancelItemBtn.dataset.queueCancel;
-      if (queueId) {
-        cancelItemBtn.disabled = true;
-        await window.electronAPI.cancelQueueItem(queueId);
+      const queueId = cancelItemBtn.dataset.queueCancel || '';
+      if (queueId && !pendingQueueActions.has(queueId)) {
+        setPendingQueueAction(queueId, 'cancel');
+        try {
+          await window.electronAPI.cancelQueueItem(queueId);
+        } catch {
+          clearPendingQueueAction(queueId);
+          renderUpdateQueue();
+        }
       }
     }
   });

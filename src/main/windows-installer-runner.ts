@@ -9,6 +9,11 @@ import {
   sanitizeInnoInfFileName,
   sanitizeSilentArgs,
 } from '../shared/installer-logic.ts';
+import {
+  evaluateInstallerWatchState,
+  INSTALLER_WATCH_STALLED_MS,
+  type InstallerWatchMeta,
+} from '../shared/installer-watch-logic.ts';
 import type { CatalogItem } from '../shared/ipc-contract.ts';
 import { compareVersions, extractVersion } from '../shared/version.ts';
 import {
@@ -36,8 +41,9 @@ export interface ExecuteInstallerParams {
   sourcePath: string;
   targetVersion?: string | null;
   useJob?: boolean;
-  onProgress?: ((pct: number | null, detail: string) => void) | null;
+  onProgress?: ((pct: number | null, detail: string, meta?: Partial<InstallerWatchMeta>) => void) | null;
   signal?: AbortSignal | null;
+  confirmFinishedSignal?: AbortSignal | null;
   allowSilent?: boolean;
   silent?: boolean | null;
   installMode?: string | null;
@@ -51,6 +57,8 @@ export interface ExecuteInstallerResult {
   success: boolean;
   status?: string;
   verified?: boolean;
+  manualVerify?: boolean;
+  detail?: string;
   newVersion?: string | null;
   exitCode?: number;
   rebootRequired?: boolean;
@@ -139,6 +147,33 @@ async function cleanupTempFiles(paths: readonly string[]): Promise<void> {
   }
 }
 
+function createLinkedSignalController(signals: ReadonlyArray<AbortSignal | null | undefined>): {
+  controller: AbortController;
+  dispose: () => void;
+} {
+  const controller = new AbortController();
+  const cleanups: Array<() => void> = [];
+  for (const sig of signals) {
+    if (!sig) continue;
+    if (sig.aborted) {
+      controller.abort();
+      break;
+    }
+    const onAbort = (): void => controller.abort();
+    sig.addEventListener('abort', onAbort, { once: true });
+    cleanups.push(() => sig.removeEventListener('abort', onAbort));
+  }
+  return {
+    controller,
+    dispose: () => {
+      for (const fn of cleanups) {
+        fn();
+      }
+      cleanups.length = 0;
+    },
+  };
+}
+
 /**
  * Kopiert das Setup lokal ins Temp-Verzeichnis, prueft SHA-256 & Authenticode gegen NAS-TOCTOU,
  * wartet auf den Abschluss, wertet den Windows-ExitCode aus und verifiziert anschliessend die installierte Version.
@@ -152,6 +187,7 @@ export async function executeAndVerifyInstaller({
   useJob = true,
   onProgress = null,
   signal = null,
+  confirmFinishedSignal = null,
   allowSilent = false,
   silent = null,
   installMode = null,
@@ -270,19 +306,51 @@ export async function executeAndVerifyInstaller({
       type: 'install',
       title: jobTitle,
       dedupeKey: `install:${itemId}`,
-      cancelable: false,
+      cancelable: true,
     });
     if (!job) return { success: false, alreadyRunning: true };
   }
 
-  const reportProgress = (pct: number | null, detail: string): void => {
-    job?.update(pct, detail);
-    onProgress?.(pct, detail);
+  let jobFinished = false;
+  const finishJobOnce = (
+    status: 'done' | 'error' | 'canceled',
+    detail: string,
+    opts?: { autoRemoveMs?: number; action?: { label: string; type: string; itemId?: string } | null }
+  ): void => {
+    if (!job || jobFinished) return;
+    jobFinished = true;
+    job.finish(status, detail, opts);
+  };
+
+  const reportProgress = (pct: number | null, detail: string, watchMeta?: Partial<InstallerWatchMeta>): void => {
+    job?.update(pct, detail, watchMeta);
+    onProgress?.(pct, detail, watchMeta);
+  };
+
+  const linkedCancel = createLinkedSignalController([signal, job?.signal]);
+  const linkedConfirm = createLinkedSignalController([confirmFinishedSignal, job?.confirmFinishedSignal]);
+  const activeSignal = linkedCancel.controller.signal;
+  const activeConfirmSignal = linkedConfirm.controller.signal;
+  let watchTimer: ReturnType<typeof setInterval> | null = null;
+
+  const stopInstallerWatch = (): void => {
+    if (watchTimer) {
+      clearInterval(watchTimer);
+      watchTimer = null;
+    }
+    const clearedMeta: InstallerWatchMeta = {
+      waitingForInstaller: false,
+      canVerifyManually: false,
+      stalledHint: false,
+      installerWaitingSince: null,
+    };
+    job?.setInstallerWatchState?.(clearedMeta);
+    onProgress?.(null, '', clearedMeta);
   };
 
   try {
-    if (signal?.aborted) {
-      job?.finish('canceled', 'Installation abgebrochen.', { autoRemoveMs: 3500 });
+    if (activeSignal.aborted) {
+      finishJobOnce('canceled', 'Installation abgebrochen.', { autoRemoveMs: 3500 });
       return { success: false, canceled: true };
     }
 
@@ -292,9 +360,9 @@ export async function executeAndVerifyInstaller({
       await fs.promises.copyFile(sourceInfPath, tempInfPath);
     }
 
-    if (signal?.aborted) {
+    if (activeSignal.aborted) {
       await cleanupTempFiles([tempPath, tempInfPath]);
-      job?.finish('canceled', 'Installation abgebrochen.', { autoRemoveMs: 3500 });
+      finishJobOnce('canceled', 'Installation abgebrochen.', { autoRemoveMs: 3500 });
       return { success: false, canceled: true };
     }
 
@@ -307,7 +375,7 @@ export async function executeAndVerifyInstaller({
       expectedSha256,
       requestedSilent: plan.effectiveSilent,
       policySilentOnly: policyDecision.silentOnly,
-      signal,
+      signal: activeSignal,
     });
 
     if (!integrityRes.allowed) {
@@ -316,7 +384,7 @@ export async function executeAndVerifyInstaller({
         meta: { reason: integrityRes.reason, signatureStatus: integrityRes.signature?.status || '' },
       });
       await cleanupTempFiles([tempPath, tempInfPath]);
-      job?.finish('error', integrityRes.error || 'Integritätsprüfung fehlgeschlagen.', { autoRemoveMs: 7000 });
+      finishJobOnce('error', integrityRes.error || 'Integritätsprüfung fehlgeschlagen.', { autoRemoveMs: 7000 });
       return {
         success: false,
         integrityBlocked: true,
@@ -348,18 +416,69 @@ export async function executeAndVerifyInstaller({
     }
 
     const adminHint = isAdminSessionActive() ? ' (Admin-Sitzung)' : '';
-    reportProgress(null, `${effectivePlan.bannerHint}${adminHint}`);
+    const waitStartedAt = Date.now();
+    const isInteractiveWait = !effectivePlan.effectiveSilent;
+    const initialWatch = evaluateInstallerWatchState({
+      waitingForInstaller: isInteractiveWait,
+      startedAt: waitStartedAt,
+      now: waitStartedAt,
+      stalledAfterMs: INSTALLER_WATCH_STALLED_MS,
+    });
+    const bannerText = `${effectivePlan.bannerHint}${adminHint}`;
+    reportProgress(null, bannerText, {
+      waitingForInstaller: initialWatch.waitingForInstaller,
+      canVerifyManually: initialWatch.canVerifyManually,
+      stalledHint: initialWatch.stalledHint,
+      installerWaitingSince: initialWatch.installerWaitingSince,
+    });
+
+    if (isInteractiveWait) {
+      let lastStalledHint = false;
+      watchTimer = setInterval(() => {
+        if (activeSignal.aborted || activeConfirmSignal.aborted) return;
+        const evalNow = evaluateInstallerWatchState({
+          waitingForInstaller: true,
+          startedAt: waitStartedAt,
+          now: Date.now(),
+          stalledAfterMs: INSTALLER_WATCH_STALLED_MS,
+        });
+        if (evalNow.stalledHint !== lastStalledHint) {
+          lastStalledHint = evalNow.stalledHint;
+          reportProgress(null, bannerText, {
+            waitingForInstaller: true,
+            canVerifyManually: true,
+            stalledHint: evalNow.stalledHint,
+            installerWaitingSince: evalNow.installerWaitingSince,
+          });
+        }
+      }, 15_000);
+      watchTimer.unref?.();
+    }
+
     const msiArgs = effectivePlan.extraArgs ? `/i "${tempPath}" ${effectivePlan.extraArgs}` : `/i "${tempPath}"`;
-    const procRes =
-      ext === '.msi'
-        ? await runProcessAndGetExitCode('msiexec.exe', msiArgs, { signal })
-        : await runProcessAndGetExitCode(tempPath, effectivePlan.extraArgs || '', { signal });
+    let procRes: Awaited<ReturnType<typeof runProcessAndGetExitCode>>;
+    try {
+      procRes =
+        ext === '.msi'
+          ? await runProcessAndGetExitCode('msiexec.exe', msiArgs, {
+              signal: activeSignal,
+              releaseSignal: activeConfirmSignal,
+              interactive: isInteractiveWait,
+            })
+          : await runProcessAndGetExitCode(tempPath, effectivePlan.extraArgs || '', {
+              signal: activeSignal,
+              releaseSignal: activeConfirmSignal,
+              interactive: isInteractiveWait,
+            });
+    } finally {
+      stopInstallerWatch();
+    }
 
     // Temp-Dateien aufraeumen
     await cleanupTempFiles([tempPath, tempInfPath]);
 
-    if (signal?.aborted || procRes.aborted) {
-      job?.finish('canceled', 'Installation abgebrochen.', { autoRemoveMs: 3500 });
+    if (activeSignal.aborted || procRes.aborted) {
+      finishJobOnce('canceled', 'Installation abgebrochen.', { autoRemoveMs: 3500 });
       return {
         success: false,
         canceled: true,
@@ -371,12 +490,18 @@ export async function executeAndVerifyInstaller({
       };
     }
 
-    if (procRes.error) {
+    const manualVerify = Boolean(procRes.releasedManually || activeConfirmSignal.aborted);
+
+    if (!manualVerify && procRes.error) {
       const msg = procRes.error;
       const wasCanceled = /abgebrochen|canceled|cancelled|1223/i.test(msg);
-      job?.finish(wasCanceled ? 'canceled' : 'error', wasCanceled ? 'Installation durch Benutzer abgebrochen.' : msg, {
-        autoRemoveMs: 4000,
-      });
+      finishJobOnce(
+        wasCanceled ? 'canceled' : 'error',
+        wasCanceled ? 'Installation durch Benutzer abgebrochen.' : msg,
+        {
+          autoRemoveMs: 4000,
+        }
+      );
       return {
         success: false,
         canceled: wasCanceled,
@@ -389,11 +514,11 @@ export async function executeAndVerifyInstaller({
       };
     }
 
-    const exitCode = procRes.exitCode;
+    const exitCode = manualVerify ? 0 : procRes.exitCode;
 
     const classified = classifyInstallerExitCode(exitCode);
-    if (classified.canceled) {
-      job?.finish('canceled', 'Installation wurde abgebrochen.', { autoRemoveMs: 3500 });
+    if (!manualVerify && classified.canceled) {
+      finishJobOnce('canceled', 'Installation wurde abgebrochen.', { autoRemoveMs: 3500 });
       return {
         success: false,
         canceled: true,
@@ -408,7 +533,7 @@ export async function executeAndVerifyInstaller({
 
     // Kurz warten (Windows-Registry braucht manchmal ~1 Sekunde zum Flushen)
     reportProgress(85, 'Prüfe installierte Version auf diesem PC...');
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, manualVerify ? 400 : 1500));
 
     const verifyRes = itemId ? await scanLocalVersions({ itemIds: [itemId], silent: true }) : { success: false };
     const newVersion = itemId && verifyRes.versions ? verifyRes.versions[itemId] || null : null;
@@ -441,12 +566,17 @@ export async function executeAndVerifyInstaller({
       });
       if (record) {
         const rebootSuffix = classified.rebootRequired ? ` (${classified.rebootHint || 'Neustart erforderlich'})` : '';
-        job?.finish('done', `Erfolgreich installiert (v${record.verifiedVersion})${rebootSuffix}`, {
+        const doneDetail = manualVerify
+          ? `Update bestätigt: v${record.verifiedVersion}${rebootSuffix}`
+          : `Erfolgreich installiert (v${record.verifiedVersion})${rebootSuffix}`;
+        finishJobOnce('done', doneDetail, {
           autoRemoveMs: 4000,
         });
         return {
           success: true,
           verified: true,
+          manualVerify,
+          detail: doneDetail,
           newVersion: record.verifiedVersion,
           exitCode,
           rebootRequired: classified.rebootRequired,
@@ -462,10 +592,15 @@ export async function executeAndVerifyInstaller({
 
     if (reachedTarget || bumpedVersion) {
       const rebootSuffix = classified.rebootRequired ? ` (${classified.rebootHint || 'Neustart erforderlich'})` : '';
-      job?.finish('done', `Erfolgreich installiert (v${newVersion})${rebootSuffix}`, { autoRemoveMs: 4000 });
+      const doneDetail = manualVerify
+        ? `Update bestätigt: v${newVersion}${rebootSuffix}`
+        : `Erfolgreich installiert (v${newVersion})${rebootSuffix}`;
+      finishJobOnce('done', doneDetail, { autoRemoveMs: 4000 });
       return {
         success: true,
         verified: true,
+        manualVerify,
+        detail: doneDetail,
         newVersion,
         exitCode,
         rebootRequired: classified.rebootRequired,
@@ -478,12 +613,36 @@ export async function executeAndVerifyInstaller({
       };
     }
 
+    if (manualVerify) {
+      const unverifiedDetail = 'Keine neue Version erkannt - Vorgang entfernt';
+      finishJobOnce('done', unverifiedDetail, { autoRemoveMs: 4500 });
+      return {
+        success: true,
+        verified: false,
+        manualVerify: true,
+        detail: unverifiedDetail,
+        newVersion,
+        exitCode,
+        rebootRequired: false,
+        rebootInitiated: false,
+        effectiveSilent: effectivePlan.effectiveSilent,
+        adwareProtected: effectivePlan.adwareProtected,
+        usedInf: effectivePlan.usedInf,
+        integrityDowngraded,
+        integrityWarning: integrityRes.warning || '',
+      };
+    }
+
     if (classified.ok) {
       const rebootHint = classified.rebootRequired ? ` (${classified.rebootHint || 'Neustart empfohlen'})` : '';
-      job?.finish('done', `Setup beendet${rebootHint} - neue Version noch nicht erkannt (läuft ggf. im Hintergrund).`, {
-        autoRemoveMs: 0, // Bleibt sichtbar mit Aktion!
-        action: { label: 'Status erneut prüfen', type: 'recheck-local', itemId },
-      });
+      finishJobOnce(
+        'done',
+        `Setup beendet${rebootHint} - neue Version noch nicht erkannt (läuft ggf. im Hintergrund).`,
+        {
+          autoRemoveMs: 0, // Bleibt sichtbar mit Aktion!
+          action: { label: 'Status erneut prüfen', type: 'recheck-local', itemId },
+        }
+      );
       return {
         success: true,
         verified: false,
@@ -499,7 +658,7 @@ export async function executeAndVerifyInstaller({
       };
     }
 
-    job?.finish('error', `Installer meldete Fehlercode ${exitCode}.`, { autoRemoveMs: 6000 });
+    finishJobOnce('error', `Installer meldete Fehlercode ${exitCode}.`, { autoRemoveMs: 6000 });
     return {
       success: false,
       exitCode,
@@ -511,7 +670,7 @@ export async function executeAndVerifyInstaller({
   } catch (err: unknown) {
     const errMsg = getErrorMessage(err, 'Installation fehlgeschlagen.');
     await cleanupTempFiles([tempPath, tempInfPath]);
-    job?.finish('error', errMsg, { autoRemoveMs: 5000 });
+    finishJobOnce('error', errMsg, { autoRemoveMs: 5000 });
     return {
       success: false,
       error: errMsg,
@@ -519,6 +678,18 @@ export async function executeAndVerifyInstaller({
       adwareProtected: plan.adwareProtected,
       usedInf: plan.usedInf,
     };
+  } finally {
+    if (watchTimer) {
+      clearInterval(watchTimer);
+      watchTimer = null;
+    }
+    linkedCancel.dispose();
+    linkedConfirm.dispose();
+    if (job && !jobFinished) {
+      finishJobOnce(activeSignal.aborted ? 'canceled' : 'done', activeSignal.aborted ? 'Abgebrochen' : 'Beendet', {
+        autoRemoveMs: 2500,
+      });
+    }
   }
 }
 
@@ -545,7 +716,7 @@ export async function recordInnoInfFile({
     type: 'inno-record',
     title: `Antwortdatei (.inf) aufzeichnen: ${itemName || path.basename(sourcePath)}`,
     dedupeKey: `install:${itemId || itemPath}`,
-    cancelable: false,
+    cancelable: true,
   });
   if (!job) {
     return { success: false, alreadyRunning: true, error: 'Für dieses Programm läuft bereits eine Installation.' };
@@ -561,9 +732,22 @@ export async function recordInnoInfFile({
     await fs.promises.copyFile(sourcePath, tempExePath);
 
     const plan = resolveInstallExecutionPlan({ recordInfPath: tempInfPath, ext: '.exe' });
-    job.update(null, plan.bannerHint);
+    job.update(null, plan.bannerHint, {
+      waitingForInstaller: true,
+      canVerifyManually: true,
+      stalledHint: false,
+      installerWaitingSince: Date.now(),
+    });
 
-    const procRes = await runProcessAndGetExitCode(tempExePath, plan.extraArgs || '');
+    const procRes = await runProcessAndGetExitCode(tempExePath, plan.extraArgs || '', {
+      signal: job.signal,
+      releaseSignal: job.confirmFinishedSignal,
+      interactive: true,
+    });
+    if (job.signal.aborted || procRes.aborted) {
+      job.finish('canceled', 'Aufzeichnung abgebrochen.', { autoRemoveMs: 3500 });
+      return { success: false, canceled: true };
+    }
 
     if (procRes.error) {
       const msg = procRes.error;
@@ -770,7 +954,7 @@ export async function uninstallSoftware({
       type: 'uninstall',
       title: `Deinstallation: ${displayTitle}`,
       dedupeKey: `uninstall:${packageId || displayTitle}`,
-      cancelable: false,
+      cancelable: true,
     });
     if (!job) return { success: false, alreadyRunning: true, error: 'Deinstallation läuft bereits.' };
   }

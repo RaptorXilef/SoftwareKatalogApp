@@ -172,7 +172,7 @@ import {
   createTypedIpcRegistrar,
   sendIpcEvent,
 } from './ipc-typed.ts';
-import { cancelJob, createJob, dismissJob, getJobsSnapshot, onJobsIdle } from './jobs.ts';
+import { cancelJob, confirmJobInstallerFinished, createJob, dismissJob, getJobsSnapshot, onJobsIdle } from './jobs.ts';
 import { appLog, flushAppLogsSync } from './logger.ts';
 import { registerMediaScheme, setupMediaProtocolHandler } from './media-protocol.ts';
 import { clearPeVersionCache } from './pe-version-refiner.ts';
@@ -211,6 +211,7 @@ import {
 import {
   cancelAllQueue,
   cancelQueueItem,
+  confirmQueueInstallerFinished,
   enqueueUpdates,
   getQueueState,
   onQueueIdle,
@@ -752,12 +753,14 @@ function registerIpcHandlers(): void {
   handleIpc('get-jobs', () => getJobsSnapshot());
   handleIpc('cancel-job', (_e, jobId) => cancelJob(jobId));
   handleIpc('dismiss-job', (_e, jobId) => dismissJob(jobId));
+  handleIpc('confirm-job-installer-finished', (_e, jobId) => confirmJobInstallerFinished(jobId));
 
   // Update-Warteschlange (streng sequentiell)
   handleIpc('queue-enqueue', (_e, items, opts) => enqueueUpdates(items, opts || {}));
   handleIpc('queue-reorder', (_e, fromIndex, toIndex) => reorderQueue(fromIndex, toIndex));
   handleIpc('queue-cancel-item', (_e, queueId) => cancelQueueItem(queueId));
   handleIpc('queue-cancel-all', () => cancelAllQueue());
+  handleIpc('queue-confirm-installer-finished', (_e, queueId) => confirmQueueInstallerFinished(queueId));
   handleIpc('queue-get-state', () => getQueueState());
 
   // Ignorierliste fuer Updates (Persoenlich in %APPDATA% + Global/Admin in data/)

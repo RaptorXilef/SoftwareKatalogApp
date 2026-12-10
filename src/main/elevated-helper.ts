@@ -5,6 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { buildSafeSpawnSpec } from '../shared/cli-spawn-logic.ts';
+import { waitForChildProcessExit } from './process-exit-watcher.ts';
 
 export const PIPE_PREFIX = 'SoftwareKatalog_Elev_';
 
@@ -76,6 +77,7 @@ export type ParsedPipeMessageResult =
 
 export interface DirectExecOptions {
   signal?: AbortSignal | null;
+  releaseSignal?: AbortSignal | null;
   timeoutMs?: number;
   cwd?: string;
   windowsHide?: boolean;
@@ -88,6 +90,7 @@ export interface DirectExecResult {
   stderr: string;
   timedOut: boolean;
   aborted: boolean;
+  releasedManually?: boolean;
   notFound: boolean;
   notElevated?: boolean;
   error: string | null;
@@ -96,6 +99,7 @@ export interface DirectExecResult {
 
 export interface DirectPowerShellOptions {
   signal?: AbortSignal | null;
+  releaseSignal?: AbortSignal | null;
   timeoutMs?: number;
   cwd?: string;
   tempDir?: string;
@@ -108,6 +112,7 @@ export interface ElevatedPowerShellResult {
   timedOut: boolean;
   aborted: boolean;
   canceled?: boolean;
+  releasedManually?: boolean;
   notFound?: boolean;
   notElevated?: boolean;
   error: string | null;
@@ -121,6 +126,7 @@ export interface ElevatedStartProcessResult {
   timedOut: boolean;
   aborted: boolean;
   canceled: boolean;
+  releasedManually?: boolean;
   notElevated?: boolean;
   error: string | null;
 }
@@ -178,6 +184,7 @@ interface PipeRequestResult {
   timedOut: boolean;
   aborted: boolean;
   canceled: boolean;
+  releasedManually?: boolean;
   notFound: boolean;
   notElevated?: boolean;
   pid?: number | null;
@@ -222,7 +229,7 @@ export interface ElevatedHelperService {
   stopSession: () => Promise<StopAdminSessionResult>;
   sendRequest: (
     payloadParams: ElevatedCommandPayloadParams,
-    opts?: { signal?: AbortSignal | null; timeoutMs?: number }
+    opts?: { signal?: AbortSignal | null; releaseSignal?: AbortSignal | null; timeoutMs?: number }
   ) => Promise<PipeRequestResult>;
   runCommandElevated: (command: string, args?: string[], opts?: DirectExecOptions) => Promise<DirectExecResult>;
   runPowerShellElevated: (script: string, opts?: DirectPowerShellOptions) => Promise<ElevatedPowerShellResult>;
@@ -323,6 +330,66 @@ function killProcessTree(child: ChildProcess | null): void {
       // Ignorieren
     }
   }
+}
+
+function killSingleProcess(child: ChildProcess | null): void {
+  if (!child) return;
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      spawn('taskkill', ['/PID', String(child.pid), '/F'], { shell: false, windowsHide: true });
+    } catch {
+      // Ignorieren
+    }
+  }
+  if (!child.killed) {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // Ignorieren
+    }
+  }
+}
+
+function splitWindowsArgString(rawArgs: string): string[] {
+  const input = String(rawArgs || '').trim();
+  if (!input) return [];
+  const args: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let hasToken = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      hasToken = true;
+      continue;
+    }
+    if (!inQuotes && /\s/.test(ch)) {
+      if (hasToken) {
+        args.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+
+  if (hasToken) {
+    args.push(current);
+  }
+  return args;
+}
+
+function isDirectSpawnableExecutable(filePath: string): boolean {
+  const clean = String(filePath || '')
+    .trim()
+    .toLowerCase();
+  if (!clean) return false;
+  if (clean === 'msiexec' || clean === 'msiexec.exe') return true;
+  return clean.endsWith('.exe');
 }
 
 /**
@@ -502,14 +569,21 @@ function defaultCheckElevation(platform: string): Promise<boolean> {
   });
 }
 
-function defaultDirectExec(
+async function defaultDirectExec(
   command: string,
   args: string[] = [],
-  { signal = null, timeoutMs = 45000, cwd = undefined, windowsHide = true, shell = undefined }: DirectExecOptions = {}
+  {
+    signal = null,
+    releaseSignal = null,
+    timeoutMs = 45000,
+    cwd = undefined,
+    windowsHide = true,
+    shell = undefined,
+  }: DirectExecOptions = {}
 ): Promise<DirectExecResult> {
   const cleanCommand = String(command || '').trim();
   if (!cleanCommand) {
-    return Promise.resolve({
+    return {
       code: -1,
       stdout: '',
       stderr: '',
@@ -518,10 +592,10 @@ function defaultDirectExec(
       notFound: true,
       error: 'Kein Kommando angegeben.',
       errorCode: 'EINVAL',
-    });
+    };
   }
   if (signal?.aborted) {
-    return Promise.resolve({
+    return {
       code: -1,
       stdout: '',
       stderr: '',
@@ -530,109 +604,76 @@ function defaultDirectExec(
       notFound: false,
       error: 'Abgebrochen.',
       errorCode: 'ABORT_ERR',
-    });
+    };
+  }
+  if (releaseSignal?.aborted) {
+    return {
+      code: 0,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+      aborted: false,
+      releasedManually: true,
+      notFound: false,
+      error: null,
+      errorCode: null,
+    };
   }
 
-  return new Promise((resolve) => {
-    const spec = buildSafeSpawnSpec(cleanCommand, Array.isArray(args) ? args : [], {
-      platform: process.platform,
-      shell: Boolean(shell),
-    });
-    let child: ChildProcess | null = null;
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    let timedOut = false;
-    let aborted = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const finish = (payload: Partial<DirectExecResult>): void => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', onAbort);
-      resolve({
-        code: payload.code ?? -1,
-        stdout: stripBom(payload.stdout ?? stdout),
-        stderr: stripBom(payload.stderr ?? stderr),
-        timedOut: Boolean(payload.timedOut),
-        aborted: Boolean(payload.aborted),
-        notFound: Boolean(payload.notFound),
-        error: payload.error || null,
-        errorCode: payload.errorCode || null,
-      });
-    };
-
-    const onAbort = (): void => {
-      aborted = true;
-      killProcessTree(child);
-      finish({ code: -1, aborted: true, error: 'Vorgang abgebrochen.', errorCode: 'ABORT_ERR' });
-    };
-
-    try {
-      child = spawn(spec.command, spec.args, {
-        windowsHide,
-        cwd,
-        ...spec.spawnOptions,
-      });
-    } catch (err: unknown) {
-      const errCode = getErrorCode(err);
-      finish({
-        code: -1,
-        notFound: errCode === 'ENOENT',
-        error: getErrorMessage(err, 'Prozess konnte nicht gestartet werden.'),
-        errorCode: errCode,
-      });
-      return;
-    }
-
-    if (timeoutMs > 0) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        killProcessTree(child);
-        finish({
-          code: -1,
-          timedOut: true,
-          stderr: stderr || `Zeitueberschreitung nach ${timeoutMs} ms.`,
-          error: `Zeitueberschreitung nach ${timeoutMs} ms.`,
-          errorCode: 'ETIMEDOUT',
-        });
-      }, timeoutMs);
-    }
-
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      stdout += chunk.toString('utf8');
-    });
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      stderr += chunk.toString('utf8');
-    });
-    child.on('error', (err: unknown) => {
-      const errCode = getErrorCode(err);
-      const errMsg = getErrorMessage(err, 'Prozessfehler.');
-      finish({
-        code: -1,
-        notFound: errCode === 'ENOENT',
-        stderr: stderr || errMsg,
-        error: errMsg,
-        errorCode: errCode,
-      });
-    });
-    child.on('close', (code) => {
-      finish({
-        code: code ?? -1,
-        timedOut,
-        aborted,
-        error: code === 0 ? null : (stderr || '').trim() || null,
-      });
-    });
+  const spec = buildSafeSpawnSpec(cleanCommand, Array.isArray(args) ? args : [], {
+    platform: process.platform,
+    shell: Boolean(shell),
   });
+  let child: ChildProcess;
+  try {
+    child = spawn(spec.command, spec.args, {
+      windowsHide,
+      cwd,
+      ...spec.spawnOptions,
+    });
+  } catch (err: unknown) {
+    const errCode = getErrorCode(err);
+    return {
+      code: -1,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+      aborted: false,
+      notFound: errCode === 'ENOENT',
+      error: getErrorMessage(err, 'Prozess konnte nicht gestartet werden.'),
+      errorCode: errCode,
+    };
+  }
+
+  const outcome = await waitForChildProcessExit(child, {
+    signal,
+    releaseSignal,
+    timeoutMs,
+    onAbortKill: () => killProcessTree(child),
+    onTimeoutKill: () => killProcessTree(child),
+  });
+  return {
+    code: outcome.code,
+    stdout: outcome.stdout,
+    stderr: outcome.stderr,
+    timedOut: outcome.timedOut,
+    aborted: outcome.aborted,
+    releasedManually: outcome.releasedManually,
+    notFound: outcome.notFound,
+    error: outcome.error,
+    errorCode: outcome.errorCode,
+  };
 }
 
 async function defaultDirectPowerShell(
   script: string,
-  { signal = null, timeoutMs = 45000, cwd = undefined, tempDir = os.tmpdir() }: DirectPowerShellOptions = {}
+  {
+    signal = null,
+    releaseSignal = null,
+    timeoutMs = 45000,
+    cwd = undefined,
+    tempDir = os.tmpdir(),
+  }: DirectPowerShellOptions = {}
 ): Promise<ElevatedPowerShellResult> {
   const fullScript = [
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
@@ -645,7 +686,7 @@ async function defaultDirectPowerShell(
     return await defaultDirectExec(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tempFile],
-      { signal, timeoutMs, cwd, windowsHide: true, shell: false }
+      { signal, releaseSignal, timeoutMs, cwd, windowsHide: true, shell: false }
     );
   } finally {
     try {
@@ -659,22 +700,126 @@ async function defaultDirectPowerShell(
 async function defaultDirectStartProcess(
   filePath: string,
   argumentList = '',
-  { signal = null, timeoutMs = 30 * 60 * 1000, cwd = undefined, tempDir = os.tmpdir() }: DirectPowerShellOptions = {}
+  {
+    signal = null,
+    releaseSignal = null,
+    timeoutMs = 30 * 60 * 1000,
+    cwd = undefined,
+    tempDir = os.tmpdir(),
+  }: DirectPowerShellOptions = {}
 ): Promise<ElevatedStartProcessResult> {
+  if (signal?.aborted) {
+    return {
+      code: -1,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+      aborted: true,
+      canceled: true,
+      error: 'Vorgang abgebrochen.',
+    };
+  }
+  if (releaseSignal?.aborted) {
+    return {
+      code: 0,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+      aborted: false,
+      canceled: false,
+      releasedManually: true,
+      error: null,
+    };
+  }
+
+  // Already elevated: spawn .exe / msiexec.exe directly with stdio: 'ignore' so no pipes are inherited by target apps
+  if (isDirectSpawnableExecutable(filePath)) {
+    try {
+      const child = spawn(filePath, splitWindowsArgString(argumentList), {
+        shell: false,
+        windowsHide: false,
+        stdio: 'ignore',
+        cwd,
+      });
+      const outcome = await waitForChildProcessExit(child, {
+        signal,
+        releaseSignal,
+        timeoutMs,
+        onAbortKill: () => killSingleProcess(child),
+        onTimeoutKill: () => killSingleProcess(child),
+      });
+      if (!outcome.notFound) {
+        if (outcome.aborted) {
+          return {
+            code: -1,
+            stdout: '',
+            stderr: '',
+            timedOut: false,
+            aborted: true,
+            canceled: true,
+            error: 'Vorgang abgebrochen.',
+          };
+        }
+        if (outcome.releasedManually) {
+          return {
+            code: 0,
+            stdout: '',
+            stderr: '',
+            timedOut: false,
+            aborted: false,
+            canceled: false,
+            releasedManually: true,
+            error: null,
+          };
+        }
+        if (outcome.timedOut) {
+          return {
+            code: -1,
+            stdout: outcome.stdout,
+            stderr: outcome.stderr,
+            timedOut: true,
+            aborted: false,
+            canceled: false,
+            error: outcome.error,
+          };
+        }
+        const exitCode = outcome.code;
+        const canceled = exitCode === 1602 || exitCode === 1223;
+        return {
+          code: exitCode,
+          stdout: `EXIT:${exitCode}`,
+          stderr: outcome.stderr || '',
+          timedOut: false,
+          aborted: false,
+          canceled,
+          error:
+            exitCode === 0 || exitCode === 3010 || exitCode === 1641 ? null : outcome.error || `ExitCode ${exitCode}`,
+        };
+      }
+    } catch {
+      // Fallback to PowerShell Start-Process below
+    }
+  }
+
   const safeFile = escapeSingleQuotedPs(filePath);
   const safeArgs = escapeSingleQuotedPs(argumentList);
   const argClause = safeArgs ? `-ArgumentList '${safeArgs}'` : '';
   const psScript = `
     $ErrorActionPreference = 'Stop'
     try {
-      $p = Start-Process -FilePath '${safeFile}' ${argClause} -Wait -PassThru
-      Write-Output "EXIT:$($p.ExitCode)"
+      $p = Start-Process -FilePath '${safeFile}' ${argClause} -PassThru
+      if ($null -ne $p) {
+        $p.WaitForExit()
+        Write-Output "EXIT:$($p.ExitCode)"
+      } else {
+        Write-Output "EXIT:0"
+      }
     } catch {
       Write-Output "ERR:$($_.Exception.Message)"
     }
   `;
 
-  const res = await defaultDirectPowerShell(psScript, { signal, timeoutMs, cwd, tempDir });
+  const res = await defaultDirectPowerShell(psScript, { signal, releaseSignal, timeoutMs, cwd, tempDir });
   if (res.aborted) {
     return {
       code: -1,
@@ -684,6 +829,18 @@ async function defaultDirectStartProcess(
       aborted: true,
       canceled: true,
       error: 'Vorgang abgebrochen.',
+    };
+  }
+  if (res.releasedManually) {
+    return {
+      code: 0,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+      aborted: false,
+      canceled: false,
+      releasedManually: true,
+      error: null,
     };
   }
   if (res.timedOut) {
@@ -996,7 +1153,11 @@ export function createElevatedHelperService(deps: CreateElevatedHelperDeps = {})
     pipeName: string,
     token: string,
     payloadParams: ElevatedCommandPayloadParams,
-    { signal = null, timeoutMs = 0 }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+    {
+      signal = null,
+      releaseSignal = null,
+      timeoutMs = 0,
+    }: { signal?: AbortSignal | null; releaseSignal?: AbortSignal | null; timeoutMs?: number } = {}
   ): Promise<PipeRequestResult> {
     const payload = buildElevatedCommandPayload({ ...payloadParams, token });
     const serialized = serializePipeMessage(payload);
@@ -1016,6 +1177,21 @@ export function createElevatedHelperService(deps: CreateElevatedHelperDeps = {})
       });
     }
 
+    if (releaseSignal?.aborted) {
+      return Promise.resolve({
+        ok: true,
+        code: 0,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+        aborted: false,
+        canceled: false,
+        releasedManually: true,
+        notFound: false,
+        error: null,
+      });
+    }
+
     return new Promise((resolve) => {
       let settled = false;
       let buffer = '';
@@ -1027,6 +1203,7 @@ export function createElevatedHelperService(deps: CreateElevatedHelperDeps = {})
         settled = true;
         if (timer) clearTimeout(timer);
         if (signal) signal.removeEventListener('abort', onAbort);
+        if (releaseSignal) releaseSignal.removeEventListener('abort', onRelease);
         try {
           socket?.destroy();
         } catch {
@@ -1055,8 +1232,26 @@ export function createElevatedHelperService(deps: CreateElevatedHelperDeps = {})
         });
       };
 
+      const onRelease = (): void => {
+        finish({
+          ok: true,
+          code: 0,
+          stdout: '',
+          stderr: '',
+          timedOut: false,
+          aborted: false,
+          canceled: false,
+          releasedManually: true,
+          notFound: false,
+          error: null,
+        });
+      };
+
       if (signal) {
         signal.addEventListener('abort', onAbort, { once: true });
+      }
+      if (releaseSignal) {
+        releaseSignal.addEventListener('abort', onRelease, { once: true });
       }
 
       if (timeoutMs > 0) {
@@ -1199,7 +1394,11 @@ export function createElevatedHelperService(deps: CreateElevatedHelperDeps = {})
 
   async function sendRequest(
     payloadParams: ElevatedCommandPayloadParams,
-    { signal = null, timeoutMs = 0 }: { signal?: AbortSignal | null; timeoutMs?: number } = {}
+    {
+      signal = null,
+      releaseSignal = null,
+      timeoutMs = 0,
+    }: { signal?: AbortSignal | null; releaseSignal?: AbortSignal | null; timeoutMs?: number } = {}
   ): Promise<PipeRequestResult> {
     if (!isSessionActive()) {
       return {
@@ -1216,7 +1415,7 @@ export function createElevatedHelperService(deps: CreateElevatedHelperDeps = {})
       };
     }
 
-    const res = await sendPipeRaw(activePipeName, activeToken, payloadParams, { signal, timeoutMs });
+    const res = await sendPipeRaw(activePipeName, activeToken, payloadParams, { signal, releaseSignal, timeoutMs });
     if (res.pipeErrorCode === 'ENOENT' || res.pipeErrorCode === 'EPIPE' || res.pipeErrorCode === 'ECONNREFUSED') {
       resetSessionState();
       return {
@@ -1361,7 +1560,11 @@ export function createElevatedHelperService(deps: CreateElevatedHelperDeps = {})
         windowsHide: opts?.windowsHide ?? true,
         shell: Boolean(opts?.shell),
       },
-      { signal: opts?.signal || null, timeoutMs: opts?.timeoutMs ? opts.timeoutMs + 5000 : 0 }
+      {
+        signal: opts?.signal || null,
+        releaseSignal: opts?.releaseSignal || null,
+        timeoutMs: opts?.timeoutMs ? opts.timeoutMs + 5000 : 0,
+      }
     );
 
     return {
@@ -1370,6 +1573,7 @@ export function createElevatedHelperService(deps: CreateElevatedHelperDeps = {})
       stderr: res.stderr || '',
       timedOut: Boolean(res.timedOut),
       aborted: Boolean(res.aborted),
+      releasedManually: Boolean(res.releasedManually),
       notFound: Boolean(res.notFound),
       notElevated: Boolean(res.notElevated),
       error: res.error || null,
@@ -1448,7 +1652,11 @@ export function createElevatedHelperService(deps: CreateElevatedHelperDeps = {})
         cwd: opts?.cwd || '',
         timeoutMs: opts?.timeoutMs ?? 30 * 60 * 1000,
       },
-      { signal: opts?.signal || null, timeoutMs: opts?.timeoutMs ? opts.timeoutMs + 5000 : 0 }
+      {
+        signal: opts?.signal || null,
+        releaseSignal: opts?.releaseSignal || null,
+        timeoutMs: opts?.timeoutMs ? opts.timeoutMs + 5000 : 0,
+      }
     );
 
     return {
@@ -1458,6 +1666,7 @@ export function createElevatedHelperService(deps: CreateElevatedHelperDeps = {})
       timedOut: Boolean(res.timedOut),
       aborted: Boolean(res.aborted),
       canceled: Boolean(res.canceled),
+      releasedManually: Boolean(res.releasedManually),
       notElevated: Boolean(res.notElevated),
       error: res.error || null,
     };

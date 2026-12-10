@@ -10,6 +10,7 @@ import { hasConfiguredArchive } from '../shared/multi-archive-logic.ts';
 import {
   type CancelAllQueueResult,
   type CancelQueueItemResult,
+  type ConfirmQueueInstallerResult,
   createUpdateQueueManager,
   type EnqueueUpdatesResult,
   type ReorderQueueResult,
@@ -326,6 +327,10 @@ export function cancelQueueItem(queueId: string): CancelQueueItemResult {
 
 export function cancelAllQueue(): CancelAllQueueResult {
   return queueManager.cancelAllQueue();
+}
+
+export function confirmQueueInstallerFinished(queueId?: string): ConfirmQueueInstallerResult {
+  return queueManager.confirmActiveInstallerFinished(queueId);
 }
 
 export function getQueueState(): UpdateQueueState {

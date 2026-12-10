@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { createProviderCircuitBreaker, shouldTripProviderCircuit } from '../../shared/circuit-breaker-logic.ts';
+import type { InstallerWatchMeta } from '../../shared/installer-watch-logic.ts';
 import type { ProviderBinding, ProviderInfo, ProviderSearchResult } from '../../shared/ipc-contract.ts';
 import { resolveUpdateExecutionTarget } from '../../shared/multi-provider-logic.ts';
 import {
@@ -216,6 +217,8 @@ export interface ProviderUninstallOptions {
   silent?: boolean;
   itemName?: string;
   signal?: AbortSignal | null;
+  confirmFinishedSignal?: AbortSignal | null;
+  onProgress?: ((pct: number | null, detail: string, meta?: Partial<InstallerWatchMeta>) => void) | null;
   useJob?: boolean;
   [key: string]: unknown;
 }
@@ -238,6 +241,8 @@ export interface ProviderInstallOptions {
   installedProviderBindings?: ProviderBinding[];
   allowOriginOverride?: boolean;
   signal?: AbortSignal | null;
+  confirmFinishedSignal?: AbortSignal | null;
+  onProgress?: ((pct: number | null, detail: string, meta?: Partial<InstallerWatchMeta>) => void) | null;
   useJob?: boolean;
   [key: string]: unknown;
 }

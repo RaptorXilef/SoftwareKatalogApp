@@ -1,4 +1,5 @@
 import { detectAdwareSignals, type InstallMode, normalizeInstallMode, type TranslateFn } from './installer-logic.ts';
+import { FORCE_CANCEL_RELEASE_MS, type InstallerWatchMeta } from './installer-watch-logic.ts';
 import type { ActiveProviderResolutionSummary, ProviderBindingLike } from './multi-provider-logic.ts';
 
 type UpdateQueueExecutionMode = 'interactive' | 'silent';
@@ -82,6 +83,10 @@ export interface UpdateQueueEntry {
   lockedToOriginProvider: string | null;
   activeProviderResolution: QueueProviderResolution | null;
   providerBindings: QueueProviderBinding[];
+  waitingForInstaller?: boolean;
+  canVerifyManually?: boolean;
+  stalledHint?: boolean;
+  installerWaitingSince?: number | null;
 }
 
 export interface UpdateQueueState {
@@ -102,14 +107,21 @@ interface UpdateQueueDrainedSummary {
   state: UpdateQueueState;
 }
 
+type UpdateQueueProgressMeta = Partial<InstallerWatchMeta>;
+
 export interface UpdateQueueExecutorContext {
   signal: AbortSignal;
-  onProgress: (pct: number | null, detailText?: string) => void;
+  confirmFinishedSignal?: AbortSignal;
+  onProgress: (pct: number | null, detailText?: string, meta?: UpdateQueueProgressMeta) => void;
 }
 
 export interface UpdateQueueExecutionResult {
   success?: boolean;
   canceled?: boolean;
+  manualVerify?: boolean;
+  verified?: boolean;
+  newVersion?: string | null;
+  detail?: string;
   error?: string;
   [key: string]: unknown;
 }
@@ -125,6 +137,7 @@ export interface UpdateQueueManagerOptions {
   onItemFinished?: ((entry: UpdateQueueEntry, state: UpdateQueueState) => void) | null;
   onQueueDrained?: ((summary: UpdateQueueDrainedSummary) => void) | null;
   generateId?: () => string;
+  forceCancelReleaseMs?: number;
   t?: TranslateFn | null;
 }
 
@@ -155,6 +168,10 @@ export interface CancelAllQueueResult {
   state: UpdateQueueState;
 }
 
+export type ConfirmQueueInstallerResult =
+  | { success: true; state: UpdateQueueState }
+  | { success: false; error: string; state: UpdateQueueState };
+
 export interface UpdateQueueManager {
   enqueueUpdates(
     items?: ReadonlyArray<UpdateQueueItemInput | null | undefined>,
@@ -163,6 +180,7 @@ export interface UpdateQueueManager {
   reorderQueue(fromIndex: number, toIndex: number): ReorderQueueResult;
   cancelQueueItem(queueId: string): CancelQueueItemResult;
   cancelAllQueue(): CancelAllQueueResult;
+  confirmActiveInstallerFinished(queueId?: string): ConfirmQueueInstallerResult;
   getQueueState(): UpdateQueueState;
   waitUntilIdle(): Promise<UpdateQueueState>;
 }
@@ -293,6 +311,10 @@ function normalizeQueueItem(
       raw?.lockedToOriginProvider || raw?.activeProviderResolution?.lockedToOriginProvider || null,
     activeProviderResolution: raw?.activeProviderResolution ? { ...raw.activeProviderResolution } : null,
     providerBindings: Array.isArray(raw?.providerBindings) ? raw.providerBindings.map((b) => ({ ...b })) : [],
+    waitingForInstaller: false,
+    canVerifyManually: false,
+    stalledHint: false,
+    installerWaitingSince: null,
   };
 }
 
@@ -314,17 +336,23 @@ export function createUpdateQueueManager({
   onItemFinished = null,
   onQueueDrained = null,
   generateId = defaultGenerateId,
+  forceCancelReleaseMs = FORCE_CANCEL_RELEASE_MS,
   t = null,
 }: UpdateQueueManagerOptions = {}): UpdateQueueManager {
   const queue: UpdateQueueEntry[] = [];
   const history: UpdateQueueEntry[] = [];
   let isProcessing = false;
   let activeController: AbortController | null = null;
+  let activeConfirmController: AbortController | null = null;
   let cancelAllRequested = false;
   let completedCount = 0;
   let failedCount = 0;
   let canceledCount = 0;
   const idleWaiters: Array<(state: UpdateQueueState) => void> = [];
+  const effectiveForceCancelMs =
+    typeof forceCancelReleaseMs === 'number' && Number.isFinite(forceCancelReleaseMs) && forceCancelReleaseMs > 0
+      ? Math.trunc(forceCancelReleaseMs)
+      : FORCE_CANCEL_RELEASE_MS;
 
   const getQueueState = (): UpdateQueueState => {
     const activeCount = queue[0]?.status === 'running' ? 1 : 0;
@@ -373,9 +401,15 @@ export function createUpdateQueueManager({
         if (!current) break;
 
         const controller = new AbortController();
+        const confirmController = new AbortController();
         activeController = controller;
+        activeConfirmController = confirmController;
 
         current.status = 'running';
+        current.waitingForInstaller = false;
+        current.canVerifyManually = false;
+        current.stalledHint = false;
+        current.installerWaitingSince = null;
         current.detail = current.uninstallFirst
           ? current.mode === 'silent'
             ? `🗑️ ${tr(t, 'queue.runningUninstallSilent', {}, 'Deinstalliere & installiere still neu...')}`
@@ -389,26 +423,104 @@ export function createUpdateQueueManager({
 
         let result: UpdateQueueExecutionResult | null | undefined = null;
         let execError: unknown = null;
+        let entrySettled = false;
+        let forceReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+        let onAbortForceRelease: (() => void) | null = null;
+
         try {
           if (typeof executor === 'function') {
-            result = await executor(cloneEntry(current), {
-              signal: controller.signal,
-              onProgress: (_pct, detailText) => {
-                if (queue[0]?.queueId === current.queueId && detailText && !controller.signal.aborted) {
-                  current.detail = String(detailText);
-                  emitUpdate();
-                }
-              },
+            let execPromise: Promise<UpdateQueueExecutionResult | null | undefined>;
+            try {
+              execPromise = Promise.resolve(
+                executor(cloneEntry(current), {
+                  signal: controller.signal,
+                  confirmFinishedSignal: confirmController.signal,
+                  onProgress: (_pct, detailText, meta) => {
+                    if (entrySettled || queue[0]?.queueId !== current.queueId || controller.signal.aborted) {
+                      return;
+                    }
+                    let changed = false;
+                    if (detailText) {
+                      current.detail = String(detailText);
+                      changed = true;
+                    }
+                    if (meta && typeof meta === 'object') {
+                      if (meta.waitingForInstaller !== undefined) {
+                        current.waitingForInstaller = Boolean(meta.waitingForInstaller);
+                        changed = true;
+                      }
+                      if (meta.canVerifyManually !== undefined) {
+                        current.canVerifyManually = Boolean(meta.canVerifyManually);
+                        changed = true;
+                      }
+                      if (meta.stalledHint !== undefined) {
+                        current.stalledHint = Boolean(meta.stalledHint);
+                        changed = true;
+                      }
+                      if (meta.installerWaitingSince !== undefined) {
+                        current.installerWaitingSince = meta.installerWaitingSince;
+                        changed = true;
+                      }
+                    }
+                    if (changed) {
+                      emitUpdate();
+                    }
+                  },
+                })
+              );
+            } catch (syncErr) {
+              execPromise = Promise.reject(syncErr);
+            }
+
+            // Prevent unhandled rejections if force-release moves the queue forward before a stuck worker exits
+            execPromise.catch(() => {
+              // Handled by main try/catch when still active
             });
+
+            const forceReleasePromise = new Promise<UpdateQueueExecutionResult>((resolve) => {
+              const armForceRelease = (): void => {
+                if (entrySettled || forceReleaseTimer) return;
+                forceReleaseTimer = setTimeout(() => {
+                  forceReleaseTimer = null;
+                  if (entrySettled) return;
+                  resolve({ success: false, canceled: true, forcedRelease: true });
+                }, effectiveForceCancelMs);
+              };
+
+              if (controller.signal.aborted) {
+                armForceRelease();
+              } else {
+                onAbortForceRelease = armForceRelease;
+                controller.signal.addEventListener('abort', armForceRelease, { once: true });
+              }
+            });
+
+            result = await Promise.race([execPromise, forceReleasePromise]);
           } else {
             result = { success: true };
           }
         } catch (err) {
           execError = err;
         } finally {
+          entrySettled = true;
+          if (forceReleaseTimer) {
+            clearTimeout(forceReleaseTimer);
+            forceReleaseTimer = null;
+          }
+          if (onAbortForceRelease) {
+            controller.signal.removeEventListener('abort', onAbortForceRelease);
+            onAbortForceRelease = null;
+          }
           if (activeController === controller) {
             activeController = null;
           }
+          if (activeConfirmController === confirmController) {
+            activeConfirmController = null;
+          }
+          current.waitingForInstaller = false;
+          current.canVerifyManually = false;
+          current.stalledHint = false;
+          current.installerWaitingSince = null;
         }
 
         const wasAborted = controller.signal.aborted || result?.canceled || getErrorName(execError) === 'AbortError';
@@ -424,9 +536,12 @@ export function createUpdateQueueManager({
           failedCount++;
         } else {
           current.status = 'done';
-          current.detail = current.uninstallFirst
-            ? tr(t, 'queue.statusDoneReinstalled', {}, 'Erfolgreich neu installiert')
-            : tr(t, 'queue.statusDoneUpdated', {}, 'Erfolgreich aktualisiert');
+          current.detail =
+            typeof result?.detail === 'string' && result.detail.trim()
+              ? result.detail.trim()
+              : current.uninstallFirst
+                ? tr(t, 'queue.statusDoneReinstalled', {}, 'Erfolgreich neu installiert')
+                : tr(t, 'queue.statusDoneUpdated', {}, 'Erfolgreich aktualisiert');
           completedCount++;
         }
 
@@ -447,6 +562,7 @@ export function createUpdateQueueManager({
     } finally {
       isProcessing = false;
       activeController = null;
+      activeConfirmController = null;
       cancelAllRequested = false;
       const summary: UpdateQueueDrainedSummary = {
         completed: completedCount,
@@ -567,6 +683,10 @@ export function createUpdateQueueManager({
     }
 
     if (idx === 0 && queue[0].status === 'running') {
+      queue[0].waitingForInstaller = false;
+      queue[0].canVerifyManually = false;
+      queue[0].stalledHint = false;
+      queue[0].installerWaitingSince = null;
       queue[0].detail = tr(t, 'queue.statusCanceling', {}, 'Wird abgebrochen...');
       emitUpdate();
       activeController?.abort();
@@ -596,6 +716,10 @@ export function createUpdateQueueManager({
     }
 
     if (queue[0]?.status === 'running') {
+      queue[0].waitingForInstaller = false;
+      queue[0].canVerifyManually = false;
+      queue[0].stalledHint = false;
+      queue[0].installerWaitingSince = null;
       queue[0].detail = tr(t, 'queue.statusCanceling', {}, 'Wird abgebrochen...');
       emitUpdate();
       activeController?.abort();
@@ -613,6 +737,34 @@ export function createUpdateQueueManager({
     return { success: true, state: getQueueState() };
   };
 
+  const confirmActiveInstallerFinished = (queueId = ''): ConfirmQueueInstallerResult => {
+    const cleanId = String(queueId || '').trim();
+    const active = queue[0];
+    if (active?.status !== 'running' || !activeConfirmController) {
+      return {
+        success: false,
+        error: 'Kein laufender Queue-Vorgang vorhanden.',
+        state: getQueueState(),
+      };
+    }
+    if (cleanId && active.queueId !== cleanId) {
+      return {
+        success: false,
+        error: 'Angegebenes Update ist derzeit nicht der aktive Vorgang.',
+        state: getQueueState(),
+      };
+    }
+
+    active.waitingForInstaller = false;
+    active.canVerifyManually = false;
+    active.stalledHint = false;
+    active.installerWaitingSince = null;
+    active.detail = tr(t, 'queue.statusVerifyingInstaller', {}, 'Prüfe Installationsstatus...');
+    emitUpdate();
+    activeConfirmController.abort();
+    return { success: true, state: getQueueState() };
+  };
+
   const waitUntilIdle = (): Promise<UpdateQueueState> => {
     if (!isProcessing && queue.length === 0) {
       return Promise.resolve(getQueueState());
@@ -627,6 +779,7 @@ export function createUpdateQueueManager({
     reorderQueue,
     cancelQueueItem,
     cancelAllQueue,
+    confirmActiveInstallerFinished,
     getQueueState,
     waitUntilIdle,
   };

@@ -36,6 +36,7 @@ import type { CatalogViewMode, DefaultSortModes } from './unified-packages.ts';
 import type {
   CancelAllQueueResult,
   CancelQueueItemResult,
+  ConfirmQueueInstallerResult,
   EnqueueUpdatesOptions,
   ReorderQueueResult,
   UpdateQueueEntry,
@@ -217,6 +218,10 @@ export interface JobSnapshot {
   progress: number | null;
   status: 'running' | 'done' | 'error' | 'canceled';
   cancelable: boolean;
+  waitingForInstaller?: boolean;
+  canVerifyManually?: boolean;
+  stalledHint?: boolean;
+  installerWaitingSince?: number | null;
   action: { label: string; type: string; itemId?: string } | null;
 }
 
@@ -893,15 +898,16 @@ export interface ApplyFolderOnboardingResult extends IpcResultBase {
 }
 
 /**
- * Vollstaendige, lueckenlose Zuordnung aller 168 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
+ * Vollstaendige, lueckenlose Zuordnung aller 170 `ipcMain.handle` / `ipcRenderer.invoke` Channels.
  */
 export interface IpcInvokeMap {
-  // Multi-Job-Manager (3)
+  // Multi-Job-Manager (4)
   'get-jobs': { args: []; return: JobSnapshot[] };
   'cancel-job': { args: [jobId: string]; return: boolean };
   'dismiss-job': { args: [jobId: string]; return: undefined };
+  'confirm-job-installer-finished': { args: [jobId: string]; return: IpcResultBase };
 
-  // Sequentielle Update-Warteschlange (5)
+  // Sequentielle Update-Warteschlange (6)
   'queue-enqueue': {
     args: [items: EnqueueUpdatesItem[], opts?: EnqueueUpdatesIpcOptions];
     return: EnqueueUpdatesResult;
@@ -912,6 +918,10 @@ export interface IpcInvokeMap {
   };
   'queue-cancel-item': { args: [queueId: string]; return: CancelQueueItemResult | IpcResultBase };
   'queue-cancel-all': { args: []; return: CancelAllQueueResult | IpcResultBase };
+  'queue-confirm-installer-finished': {
+    args: [queueId?: string];
+    return: ConfirmQueueInstallerResult | (IpcResultBase & { state?: QueueState });
+  };
   'queue-get-state': { args: []; return: QueueState };
 
   // Ignorierliste fuer Updates (7)
@@ -1298,10 +1308,12 @@ const ALL_IPC_INVOKE_CHANNEL_MAP: Record<IpcInvokeChannel, true> = {
   'get-jobs': true,
   'cancel-job': true,
   'dismiss-job': true,
+  'confirm-job-installer-finished': true,
   'queue-enqueue': true,
   'queue-reorder': true,
   'queue-cancel-item': true,
   'queue-cancel-all': true,
+  'queue-confirm-installer-finished': true,
   'queue-get-state': true,
   'ignore-load': true,
   'ignore-add': true,
@@ -1516,10 +1528,12 @@ export const CORE_IPC_INVOKE_CHANNELS = Object.freeze([
   'get-jobs',
   'cancel-job',
   'dismiss-job',
+  'confirm-job-installer-finished',
   'queue-enqueue',
   'queue-reorder',
   'queue-cancel-item',
   'queue-cancel-all',
+  'queue-confirm-installer-finished',
   'queue-get-state',
   'load-catalog',
   'run-scan',
@@ -1576,6 +1590,7 @@ export interface ElectronAPI {
   getJobs: IpcInvokeFn<'get-jobs'>;
   cancelJob: IpcInvokeFn<'cancel-job'>;
   dismissJob: IpcInvokeFn<'dismiss-job'>;
+  confirmJobInstallerFinished: IpcInvokeFn<'confirm-job-installer-finished'>;
   onJobsUpdated: IpcEventSubscribeFn<'jobs-updated'>;
 
   // Sequentielle Update-Warteschlange
@@ -1583,6 +1598,7 @@ export interface ElectronAPI {
   reorderQueue: IpcInvokeFn<'queue-reorder'>;
   cancelQueueItem: IpcInvokeFn<'queue-cancel-item'>;
   cancelAllQueue: IpcInvokeFn<'queue-cancel-all'>;
+  confirmQueueInstallerFinished: IpcInvokeFn<'queue-confirm-installer-finished'>;
   getQueueState: IpcInvokeFn<'queue-get-state'>;
   onQueueUpdated: IpcEventSubscribeFn<'queue-updated'>;
 
